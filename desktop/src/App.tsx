@@ -42,7 +42,7 @@ export const App: React.FC = () => {
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.6.0',
+    currentVersion: '1.6.1',
     canAutoInstall: false,
   });
 
@@ -442,8 +442,8 @@ export const App: React.FC = () => {
       />
 
       <div
-        className={`flex-1 min-h-0 flex pb-3 gap-1 ${
-          snapshot.isMiniMode ? 'px-2.5' : 'pr-3'
+        className={`flex-1 min-h-0 flex pb-4 gap-3 ${
+          snapshot.isMiniMode ? 'px-3' : 'pr-4'
         }`}
       >
         {!snapshot.isMiniMode && (
@@ -469,6 +469,12 @@ export const App: React.FC = () => {
             onSetTheme={(mode) => void window.museDesk.updateSettings({ theme: mode })}
             onOpenSettings={() =>
               void openModalWithBackdrop(() => setSettingsModalOpen(true))
+            }
+            onOpenTasks={() =>
+              void openModalWithBackdrop(() => setTasksModalOpen(true))
+            }
+            onOpenExtensions={() =>
+              void openModalWithBackdrop(() => setExtensionsModalOpen(true))
             }
           />
         )}

@@ -68,7 +68,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
   return (
     <div
       ref={stageRef}
-      className="relative flex-1 min-w-0 min-h-0 rounded-[18px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden flex items-center justify-center"
+      className="relative flex-1 min-w-0 min-h-0 rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden flex items-center justify-center"
     >
       {showFrostedBackdrop && backdropImage && (
         <img
@@ -90,15 +90,15 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
             欢迎来到 Muse<em className="italic text-[var(--wf-accent)]">Desk</em>
           </h2>
           <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)] mb-5">
-            每个账号拥有完全独立的会话与本地存储空间，登录后会自动同步你的 Muse 形象与名称。
+            每位朋友拥有完全独立的会话与本地存储空间，登录后会自动同步形象与名称。
           </p>
           <button
             type="button"
             onClick={onAddAccount}
-            className="wf-press inline-flex items-center gap-1.5 h-10 px-5 rounded-full text-[13px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-accent-hover)] shadow-xs"
+            className="wf-press inline-flex items-center gap-2 h-11 px-6 rounded-full text-[14px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] shadow-xs"
           >
             <Plus className="w-4 h-4" />
-            添加第一个 Muse
+            添加第一位朋友
           </button>
         </div>
       )}
@@ -117,7 +117,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
           <button
             type="button"
             onClick={() => onRetry(activeAccount.id)}
-            className="wf-press inline-flex items-center gap-1.5 h-9 px-4 rounded-full text-[12.5px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-accent-hover)]"
+            className="wf-press inline-flex items-center gap-2 h-10 px-5 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)]"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             重新加载

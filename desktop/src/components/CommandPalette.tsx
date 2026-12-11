@@ -125,7 +125,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         : []),
       {
         id: 'action-add',
-        label: '添加新的 Muse 账号',
+        label: '添加朋友',
         badge: 'Ctrl+N',
         icon: <Plus className="w-3.5 h-3.5 text-[var(--wf-accent)]" />,
         run: onAddAccount,
@@ -242,8 +242,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[490px] rounded-[20px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
-        <div className="px-4 h-12 border-b border-[var(--wf-hairline)] flex items-center gap-2.5">
+      <div className="w-full max-w-[520px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+        <div className="px-4 h-14 border-b border-[var(--wf-hairline)] flex items-center gap-2.5">
           <Search className="w-4 h-4 text-[var(--wf-tertiary)] shrink-0" />
           <input
             type="text"
@@ -270,18 +270,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onClose();
               }
             }}
-            placeholder="快速切号、分屏或执行操作…"
-            className="flex-1 bg-transparent text-[13px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
+            placeholder="搜索朋友、切号或执行操作…"
+            className="flex-1 bg-transparent text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
           />
           <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)]">
             ESC
           </span>
         </div>
 
-        <div className="max-h-[330px] overflow-y-auto p-1.5">
+        <div className="max-h-[360px] overflow-y-auto p-2">
           {items.length === 0 ? (
             <div className="py-8 text-center text-[12.5px] text-[var(--wf-tertiary)]">
-              没有匹配的命令或账号
+              没有匹配的命令或朋友
             </div>
           ) : (
             items.map((item, idx) => (
@@ -290,7 +290,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 type="button"
                 onMouseEnter={() => setSelectedIndex(idx)}
                 onClick={() => executeItem(item)}
-                className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left transition-colors ${
+                className={`w-full min-h-9 px-3 py-1.5 rounded-[10px] flex items-center justify-between gap-2 text-left transition-colors ${
                   idx === clampedIdx
                     ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-ink)]'
                     : 'text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]'
@@ -308,11 +308,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     </span>
                   )}
                   <div className="min-w-0">
-                    <div className="text-[12.5px] font-medium text-[var(--wf-ink)] truncate">
+                    <div className="text-[14px] font-medium text-[var(--wf-ink)] truncate">
                       {item.label}
                     </div>
                     {item.sublabel && (
-                      <div className="text-[11px] text-[var(--wf-tertiary)] truncate">
+                      <div className="text-[12px] text-[var(--wf-tertiary)] truncate">
                         {item.sublabel}
                       </div>
                     )}
@@ -320,7 +320,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 </div>
 
                 {item.badge && (
-                  <span className="shrink-0 text-[10.5px] px-2 py-0.5 rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)]">
+                  <span className="shrink-0 ml-auto text-[11px] tabular-nums text-[var(--wf-tertiary)]">
                     {item.badge}
                   </span>
                 )}

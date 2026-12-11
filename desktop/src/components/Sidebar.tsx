@@ -1,19 +1,28 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Blocks,
+  CalendarClock,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Columns2,
+  MessageCircle,
   Moon,
   MoonStar,
   MoreHorizontal,
   Pin,
   Plus,
+  Search,
   Settings,
+  Star,
   Sun,
   SunMoon,
+  UserPlus,
+  Users,
   VolumeX,
 } from 'lucide-react';
-import { EDITORIAL_SWATCHES } from '../theme/tokens';
+import { DESIGN_TOKENS } from '../theme/tokens';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
 import type {
   Account,
@@ -40,6 +49,8 @@ interface SidebarProps {
   onHibernateInactive: () => void;
   onSetTheme: (mode: ThemeMode) => void;
   onOpenSettings: () => void;
+  onOpenTasks?: () => void;
+  onOpenExtensions?: () => void;
 }
 
 function extractHost(url: string): string {
@@ -55,31 +66,45 @@ function formatRemaining(ms: number): string {
   const h = Math.floor(totalSec / 3600);
   const m = Math.floor((totalSec % 3600) / 60);
   const s = totalSec % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+type ListView = 'messages' | 'contacts';
+const GROUP_ORDER: AccountPlatform[] = ['muse', 'hark', 'custom'];
+const GROUP_LABEL: Record<AccountPlatform, string> = {
+  muse: 'Muse 好友',
+  hark: 'Hark 好友',
+  custom: '自定义好友',
+};
+
 export const Sidebar: React.FC<SidebarProps> = ({
-  accounts,
-  runtime,
-  activeAccountId,
-  split,
-  collapsed,
-  theme,
-  totalMemoryMB,
-  hasUpdateAvailable,
-  onSelectAccount,
-  onOpenInSplit,
-  onReorderAccounts,
-  onAddAccount,
-  onHibernateInactive,
-  onSetTheme,
-  onOpenSettings,
+  accounts, runtime, activeAccountId, split, collapsed, theme,
+  totalMemoryMB, hasUpdateAvailable,
+  onSelectAccount, onOpenInSplit, onReorderAccounts, onAddAccount,
+  onHibernateInactive, onSetTheme, onOpenSettings, onOpenTasks, onOpenExtensions,
 }) => {
   const [query, setQuery] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | AccountPlatform>('all');
+  const [view, setView] = useState<ListView>('messages');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  const hasCooldown = accounts.some((a) => typeof a.cooldownUntil === 'number' && a.cooldownUntil > now);
+  useEffect(() => {
+    if (!hasCooldown) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hasCooldown]);
+
+  const isOnline = (a: Account) => {
+    const st = runtime[a.id]?.status;
+    return st === 'active' || st === 'loading';
+  };
+  const activeCount = accounts.filter(isOnline).length;
+
   const visibleAccounts = useMemo(() => {
     const q = query.trim().toLowerCase();
     return accounts.filter((a) => {
@@ -89,30 +114,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         .join(' ').toLowerCase().includes(q);
     });
   }, [accounts, query, platformFilter]);
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [dragOverId, setDragOverId] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
 
-  const hasCooldown = accounts.some(
-    (a) => typeof a.cooldownUntil === 'number' && a.cooldownUntil > now
-  );
-
-  useEffect(() => {
-    if (!hasCooldown) return;
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [hasCooldown]);
-
-  const activeCount = Object.values(runtime).filter(
-    (r) => r.status === 'active' || r.status === 'loading'
-  ).length;
+  const pinned = visibleAccounts.filter((a) => a.pinned);
+  const unpinned = visibleAccounts.filter((a) => !a.pinned);
 
   const handleDrop = (targetId: string) => {
-    if (!dragId || dragId === targetId) {
-      setDragId(null);
-      setDragOverId(null);
-      return;
-    }
+    if (!dragId || dragId === targetId) { setDragId(null); setDragOverId(null); return; }
     const ids = accounts.map((a) => a.id);
     const fromIdx = ids.indexOf(dragId);
     const toIdx = ids.indexOf(targetId);
@@ -121,375 +128,336 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ids.splice(toIdx, 0, dragId);
       onReorderAccounts(ids);
     }
-    setDragId(null);
-    setDragOverId(null);
+    setDragId(null); setDragOverId(null);
   };
 
-  return (
-    <aside
-      className={`shrink-0 flex flex-col justify-between pb-3 transition-[width] duration-200 ease-out ${
-        collapsed ? 'w-[74px] px-2' : 'w-[258px] px-3'
-      }`}
-    >
-      {/* Editorial Masthead + Companion Cards */}
-      <div className="flex flex-col min-h-0 flex-1">
+  const cycleTheme = () =>
+    onSetTheme(theme === 'light' ? 'dark' : theme === 'dark' ? 'system' : 'light');
+  const ThemeIcon = theme === 'light' ? Sun : theme === 'dark' ? Moon : SunMoon;
+
+  const renderRow = (acct: Account) => {
+    const index = accounts.indexOf(acct);
+    const rt = runtime[acct.id];
+    const platform = accountPlatform(acct);
+    const badge = DESIGN_TOKENS.platformBadge[platform];
+    const isPrimary = split.enabled ? split.primaryId === acct.id : activeAccountId === acct.id;
+    const isSecondary = split.enabled && split.secondaryId === acct.id;
+    const isSelected = isPrimary || isSecondary;
+    const displayName = acct.note?.trim() ? acct.note : acct.name;
+    const cooling = acct.cooldownUntil && acct.cooldownUntil > now;
+    // Quiet by default; only anomalies get loud treatment (research §6.2 P1-9)
+    const anomaly = rt?.authExpired
+      ? '登录已过期，需重新登录'
+      : rt?.status === 'error'
+        ? '连接异常'
+        : cooling
+          ? `冷却中 ${formatRemaining(acct.cooldownUntil! - now)}`
+          : null;
+    const statusText = isOnline(acct) ? '在线' : '待机';
+    const preview = acct.note?.trim()
+      ? `${acct.name} · ${extractHost(rt?.currentUrl || acct.url)}`
+      : extractHost(rt?.currentUrl || acct.url);
+    const subtitle = anomaly ?? `${statusText} · ${preview}`;
+    const statusColor =
+      rt?.status === 'active' ? 'var(--wf-wechat)'
+      : rt?.status === 'loading' ? '#C8641E'
+      : rt?.status === 'error' || rt?.authExpired ? '#E08A2E'
+      : '#B9B2A2';
+
+    return (
+      <div key={acct.id}>
         <div
-          className={`flex items-end mb-3 ${
-            collapsed ? 'justify-center pt-1' : 'justify-between px-1.5 pt-0.5'
-          }`}
+          draggable
+          onDragStart={() => setDragId(acct.id)}
+          onDragOver={(e) => { e.preventDefault(); if (dragOverId !== acct.id) setDragOverId(acct.id); }}
+          onDragLeave={() => { if (dragOverId === acct.id) setDragOverId(null); }}
+          onDrop={() => handleDrop(acct.id)}
+          onDragEnd={() => { setDragId(null); setDragOverId(null); }}
+          onClick={() => onSelectAccount(acct.id)}
+          onContextMenu={(e) => { e.preventDefault(); window.museDesk.showAccountContextMenu(acct.id); }}
+          title={`${displayName}${index < 9 ? ` (Ctrl+${index + 1})` : ''} · 右键：备注 / 置顶 / 更多`}
+          className={`group relative flex items-center gap-3 min-h-[64px] px-4 py-3 cursor-pointer transition-colors duration-150 ${
+            isSelected
+              ? 'bg-[var(--wf-list-selected)]'
+              : acct.pinned
+                ? 'bg-[var(--wf-pinned)] hover:bg-[var(--wf-list-hover)]'
+                : 'hover:bg-[var(--wf-list-hover)]'
+          } ${dragOverId === acct.id ? 'ring-2 ring-inset ring-[var(--wf-accent)]/50' : ''}`}
         >
-          {collapsed ? (
-            <div
-              className="w-9 h-9 rounded-[12px] bg-[var(--wf-accent)] text-[var(--wf-page)] font-editorial text-[17px] flex items-center justify-center shadow-xs"
-              title="MH 多开"
-            >
-              M
+          {isSelected && (
+            <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full bg-[var(--wf-primary)]" aria-hidden="true" />
+          )}
+          <div className="relative shrink-0">
+            {acct.avatarUrl ? (
+              <img src={acct.avatarUrl} alt={displayName}
+                className="w-11 h-11 rounded-[8px] object-cover bg-[var(--wf-well)]" />
+            ) : (
+              <DefaultMuseAvatar color={acct.color} size={44} className="rounded-[8px]" />
+            )}
+            <span
+              className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-[var(--wf-list)] ${rt?.status === 'loading' ? 'animate-pulse' : ''}`}
+              style={{ backgroundColor: statusColor }}
+              title={anomaly ?? statusText}
+            />
+            {rt?.hasUnread && (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--wf-flag)] ring-2 ring-[var(--wf-list)]" />
+            )}
+          </div>
+
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[15px] font-medium leading-snug text-[var(--wf-ink)] truncate">
+                {displayName}
+              </span>
+              {acct.pinned && <Star className="w-3.5 h-3.5 shrink-0 fill-[#E0A526] text-[#E0A526]" aria-label="置顶星标朋友" />}
+              {acct.muted && <VolumeX className="w-3.5 h-3.5 shrink-0 text-[var(--wf-tertiary)]" />}
             </div>
+            <div className={`mt-0.5 flex items-center gap-1 text-[12.5px] leading-snug truncate ${anomaly ? 'text-[#B96A1B]' : 'text-[var(--wf-secondary)]'}`}>
+              {anomaly && (cooling
+                ? <Clock className="w-3 h-3 shrink-0" />
+                : <AlertTriangle className="w-3 h-3 shrink-0" />)}
+              <span className="truncate">{subtitle}</span>
+            </div>
+          </div>
+
+          <div className="shrink-0 flex flex-col items-end gap-1.5 group-hover:invisible">
+            <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold leading-none"
+              style={{ color: badge.fg, backgroundColor: badge.bg }}>
+              {PLATFORM_LABEL[platform]}
+            </span>
+            <span className="text-[11px] tabular-nums text-[var(--wf-tertiary)]">
+              {isPrimary && split.enabled ? '左屏'
+                : isSecondary ? '右屏'
+                : rt?.memoryMB ? `${rt.memoryMB} MB` : statusText}
+            </span>
+          </div>
+
+          {/* Hover-only row actions, max 2 */}
+          <div className="absolute right-3 top-1/2 -translate-y-1/2 hidden group-hover:flex items-center gap-1">
+            {accounts.length > 1 && !isSecondary && (
+              <button type="button" title="在右侧分屏打开"
+                onClick={(e) => { e.stopPropagation(); onOpenInSplit(acct.id); }}
+                className="w-7 h-7 rounded-full flex items-center justify-center bg-[var(--wf-list)] border border-[var(--wf-hairline)] text-[var(--wf-secondary)] hover:text-[var(--wf-accent)]">
+                <Columns2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button type="button" title="更多操作（备注 / 置顶 / 删除）"
+              onClick={(e) => { e.stopPropagation(); window.museDesk.showAccountContextMenu(acct.id); }}
+              className="w-7 h-7 rounded-full flex items-center justify-center bg-[var(--wf-list)] border border-[var(--wf-hairline)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]">
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+        {/* WeChat hairline, inset to start after the avatar */}
+        <div className="ml-[72px] h-px bg-[var(--wf-hairline)]/70" aria-hidden="true" />
+      </div>
+    );
+  };
+
+  const renderGroup = (key: string, label: string, list: Account[], showOnline = true) => {
+    if (list.length === 0) return null;
+    const isCollapsedGroup = collapsedGroups[key];
+    const online = list.filter(isOnline).length;
+    return (
+      <div key={key}>
+        <button type="button"
+          onClick={() => setCollapsedGroups((s) => ({ ...s, [key]: !s[key] }))}
+          className="w-full flex items-center gap-1.5 px-4 pt-4 pb-2 text-left text-[12px] font-medium text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]">
+          {isCollapsedGroup ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          <span>{label}</span>
+          <span className="tabular-nums text-[var(--wf-tertiary)]">
+            {showOnline ? `${online}/${list.length} 在线` : list.length}
+          </span>
+        </button>
+        {!isCollapsedGroup && list.map(renderRow)}
+      </div>
+    );
+  };
+
+  const railButton = (
+    label: string, Icon: typeof Users, active: boolean, onClick: () => void, badgeDot = false,
+  ) => (
+    <button key={label} type="button" onClick={onClick} title={label}
+      className={`relative w-11 flex flex-col items-center gap-1 py-2 rounded-[12px] text-[10.5px] transition-colors ${
+        active ? 'bg-white/15 text-[var(--wf-rail-ink)] font-medium' : 'text-[var(--wf-rail-muted)] hover:text-[var(--wf-rail-ink)] hover:bg-white/10'
+      }`}>
+      {active && <span className="absolute -left-[10px] top-2 bottom-2 w-[3px] rounded-full bg-[var(--wf-wechat)]" aria-hidden="true" />}
+      <Icon className="w-5 h-5" />
+      <span>{label}</span>
+      {badgeDot && <span className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-[var(--wf-wechat)]" />}
+    </button>
+  );
+
+  const rail = (
+    <div className={`shrink-0 flex flex-col items-center py-4 rounded-[16px] bg-[var(--wf-rail)] ${collapsed ? 'w-[76px]' : 'w-16'}`}>
+      <div className="w-10 h-10 rounded-[10px] bg-[var(--wf-wechat)] text-white font-editorial text-[18px] flex items-center justify-center" title="MH 多开">
+        M
+      </div>
+      <nav className="mt-6 flex flex-col items-center gap-2" aria-label="主导航">
+        {railButton('消息', MessageCircle, !collapsed && view === 'messages', () => setView('messages'))}
+        {railButton('联系人', Users, !collapsed && view === 'contacts', () => setView('contacts'))}
+        {onOpenExtensions && railButton('技能', Blocks, false, onOpenExtensions)}
+        {onOpenTasks && railButton('日程', CalendarClock, false, onOpenTasks)}
+      </nav>
+
+      {collapsed && (
+        <div className="mt-4 flex-1 min-h-0 w-full overflow-y-auto flex flex-col items-center gap-2 px-2">
+          {accounts.map((acct) => {
+            const selected = activeAccountId === acct.id || (split.enabled && (split.primaryId === acct.id || split.secondaryId === acct.id));
+            return (
+              <button key={acct.id} type="button" onClick={() => onSelectAccount(acct.id)}
+                onContextMenu={(e) => { e.preventDefault(); window.museDesk.showAccountContextMenu(acct.id); }}
+                title={acct.note?.trim() || acct.name}
+                className={`relative shrink-0 rounded-[10px] p-0.5 ${selected ? 'ring-2 ring-[var(--wf-wechat)]' : ''}`}>
+                {acct.avatarUrl
+                  ? <img src={acct.avatarUrl} alt={acct.name} className="w-11 h-11 rounded-[8px] object-cover" />
+                  : <DefaultMuseAvatar color={acct.color} size={44} className="rounded-[8px]" />}
+                {runtime[acct.id]?.hasUnread && (
+                  <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[var(--wf-flag)]" />
+                )}
+              </button>
+            );
+          })}
+          <button type="button" onClick={onAddAccount} title="添加朋友"
+            className="shrink-0 w-11 h-11 rounded-[10px] flex items-center justify-center text-[var(--wf-rail-muted)] hover:text-[var(--wf-rail-ink)] hover:bg-white/10">
+            <Plus className="w-5 h-5" />
+          </button>
+        </div>
+      )}
+
+      <div className={`${collapsed ? '' : 'mt-auto'} flex flex-col items-center gap-2 pt-4`}>
+        <button type="button" onClick={cycleTheme}
+          title={theme === 'light' ? '浅色（点击切换）' : theme === 'dark' ? '深色（点击切换）' : '跟随系统（点击切换）'}
+          className="w-11 h-11 rounded-[12px] flex items-center justify-center text-[var(--wf-rail-muted)] hover:text-[var(--wf-rail-ink)] hover:bg-white/10">
+          <ThemeIcon className="w-5 h-5" />
+        </button>
+        {railButton('我的', Settings, false, onOpenSettings, hasUpdateAvailable)}
+      </div>
+    </div>
+  );
+
+  if (collapsed) {
+    return <aside className="shrink-0 flex transition-[width] duration-200 ease-out">{rail}</aside>;
+  }
+
+  return (
+    <aside className="shrink-0 flex gap-3 transition-[width] duration-200 ease-out">
+      {rail}
+
+      {/* Friend / conversation list column */}
+      <div className="w-[288px] shrink-0 flex flex-col min-h-0 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] overflow-hidden">
+        <div className="px-4 pt-4 pb-3">
+          <div className="flex items-center justify-between">
+            <div className="min-w-0">
+              <h1 className="font-editorial text-[20px] leading-tight text-[var(--wf-ink)]">
+                {view === 'messages' ? '消息' : '联系人'}
+              </h1>
+              <p className="mt-0.5 text-[12px] tabular-nums text-[var(--wf-secondary)]">
+                {activeCount}/{accounts.length} 位朋友在线
+              </p>
+            </div>
+            <button type="button" onClick={onAddAccount} title="添加朋友（Muse / Hark / 自定义）"
+              className="wf-press w-9 h-9 shrink-0 rounded-full flex items-center justify-center bg-[var(--wf-well)] text-[var(--wf-ink)] hover:bg-[var(--wf-well-hover)]">
+              <Plus className="w-5 h-5" />
+            </button>
+          </div>
+
+          <label className="mt-3 flex items-center gap-2 h-10 px-3 rounded-[10px] bg-[var(--wf-well)]/80 text-[var(--wf-tertiary)] focus-within:ring-2 focus-within:ring-[var(--wf-primary)]/40">
+            <Search className="w-4 h-4 shrink-0" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索朋友" aria-label="搜索朋友"
+              className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+          </label>
+
+          {accounts.length > 1 && (
+            <div className="mt-3 grid grid-cols-4 gap-0.5 p-0.5 rounded-full bg-[var(--wf-well)]">
+              {([
+                { id: 'all', label: '全部' },
+                { id: 'muse', label: 'Muse' },
+                { id: 'hark', label: 'Hark' },
+                { id: 'custom', label: '自定义' },
+              ] as const).map((item) => (
+                <button key={item.id} type="button" onClick={() => setPlatformFilter(item.id)}
+                  className={`h-8 rounded-full text-[12px] font-medium transition-colors ${
+                    platformFilter === item.id
+                      ? 'bg-[var(--wf-list)] text-[var(--wf-ink)] shadow-2xs'
+                      : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
+                  }`}>
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto pb-2">
+          {visibleAccounts.length === 0 ? (
+            <div className="px-6 py-12 flex flex-col items-center text-center">
+              <span className="w-12 h-12 rounded-full bg-[var(--wf-well)] flex items-center justify-center text-[var(--wf-tertiary)]">
+                <Users className="w-6 h-6" />
+              </span>
+              <p className="mt-4 text-[14px] font-medium text-[var(--wf-ink)]">
+                {accounts.length === 0 ? '还没有朋友' : '没有匹配的朋友'}
+              </p>
+              <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--wf-secondary)]">
+                {accounts.length === 0 ? '添加 Muse 或 Hark 账号，像加好友一样开始聊天。' : '换个关键词试试。'}
+              </p>
+              {accounts.length === 0 && (
+                <button type="button" onClick={onAddAccount}
+                  className="wf-press mt-5 h-10 px-5 rounded-full inline-flex items-center gap-2 text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)]">
+                  <UserPlus className="w-4 h-4" /> 添加朋友
+                </button>
+              )}
+            </div>
+          ) : view === 'contacts' && platformFilter === 'all' ? (
+            <>
+              {renderGroup('pinned', '置顶星标朋友', pinned)}
+              {GROUP_ORDER.map((p) =>
+                renderGroup(p, GROUP_LABEL[p], unpinned.filter((a) => accountPlatform(a) === p)))}
+            </>
           ) : (
             <>
-              <div className="min-w-0">
-                <div className="text-[9.5px] font-semibold uppercase tracking-[1.4px] text-[var(--wf-accent)] leading-none mb-1">
-                  COMPANION STUDIO
-                </div>
-                <div className="font-editorial text-[21px] leading-none tracking-[-0.02em] text-[var(--wf-ink)]">
-                  MH <em className="italic text-[var(--wf-accent)]">多开</em>
-                </div>
-              </div>
-              <span
-                title="当前内存中活跃的账号数"
-                className="text-[10.5px] font-medium tabular-nums px-2 py-0.5 rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)]"
-              >
-                {activeCount}/{accounts.length} 在线
-              </span>
+              {pinned.length > 0 && (
+                <>
+                  <div className="px-4 pt-3 pb-1.5 flex items-center gap-1.5 text-[12px] font-medium text-[var(--wf-secondary)]">
+                    <Pin className="w-3.5 h-3.5" /> 置顶
+                  </div>
+                  {pinned.map(renderRow)}
+                </>
+              )}
+              {unpinned.map(renderRow)}
             </>
           )}
         </div>
 
-        {!collapsed && accounts.length > 1 && (
-          <div className="mb-2 grid grid-cols-4 gap-0.5 p-0.5 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)]">
-            {([
-              { id: 'all', label: '全部' },
-              { id: 'muse', label: 'Muse' },
-              { id: 'hark', label: 'Hark' },
-              { id: 'custom', label: '自定义' },
-            ] as const).map((item) => (
-              <button key={item.id} type="button" onClick={() => setPlatformFilter(item.id)}
-                className={`h-6 rounded-full text-[10.5px] font-medium ${platformFilter === item.id ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] shadow-2xs' : 'text-[var(--wf-secondary)]'}`}>
-                {item.label}
-              </button>
-                    ))}
-          </div>
-        )}
-        {!collapsed && accounts.length > 4 && (
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索账号…"
-            aria-label="搜索账号"
-            className="mb-2 w-full rounded-[10px] border border-[var(--wf-hairline)] bg-[var(--wf-page)] px-2.5 py-1.5 text-[12px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)]"
-          />
-        )}
-        {/* Hero Companion Cards */}
-        <div className="flex-1 overflow-y-auto pr-0.5 space-y-1.5">
-          {visibleAccounts.length === 0 && (
-            <div className="px-2 py-6 text-center text-[12px] text-[var(--wf-tertiary)]">
-              没有匹配的账号
-            </div>
-          )}
-          {visibleAccounts.map((acct) => {
-            const index = accounts.indexOf(acct);
-            const rt = runtime[acct.id];
-            const swatch = EDITORIAL_SWATCHES[acct.color] ?? EDITORIAL_SWATCHES.sage;
-            const isPrimary = split.enabled
-              ? split.primaryId === acct.id
-              : activeAccountId === acct.id;
-            const isSecondary = split.enabled && split.secondaryId === acct.id;
-            const isSelected = isPrimary || isSecondary;
-            const isFocused = split.enabled
-              ? (split.focusedPane === 'primary' && isPrimary) ||
-                (split.focusedPane === 'secondary' && isSecondary)
-              : isPrimary;
-
-            const statusColor =
-              rt?.status === 'active'
-                ? '#2F855A'
-                : rt?.status === 'loading'
-                  ? '#C8641E'
-                  : rt?.status === 'error'
-                    ? '#E5484D'
-                    : '#9A9488';
-
-            return (
-              <div
-                key={acct.id}
-                draggable
-                onDragStart={() => setDragId(acct.id)}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  if (dragOverId !== acct.id) setDragOverId(acct.id);
-                }}
-                onDragLeave={() => {
-                  if (dragOverId === acct.id) setDragOverId(null);
-                }}
-                onDrop={() => handleDrop(acct.id)}
-                onDragEnd={() => {
-                  setDragId(null);
-                  setDragOverId(null);
-                }}
-                onClick={() => onSelectAccount(acct.id)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  window.museDesk.showAccountContextMenu(acct.id);
-                }}
-                title={
-                  collapsed
-                    ? `${acct.name}${index < 9 ? ` (Ctrl+${index + 1})` : ''}`
-                    : `${acct.name} · 右键更多操作`
-                }
-                className={`group relative flex items-center cursor-pointer transition-all duration-150 ${
-                  collapsed ? 'justify-center py-2 px-1' : 'gap-3 px-3 py-3'
-                } ${
-                  isSelected
-                    ? 'rounded-[16px] bg-[var(--wf-page)] shadow-[var(--wf-shadow-card)] border border-[var(--wf-hairline)]'
-                    : 'rounded-[15px] border border-transparent hover:bg-[var(--wf-page)]/55 hover:border-[var(--wf-hairline)]'
-                } ${
-                  dragOverId === acct.id ? 'ring-2 ring-[var(--wf-accent)]/50' : ''
-                }`}
-              >
-                {/* Warm Folio V-notch bookmark ribbon on active card */}
-                {isSelected && !collapsed && (
-                  <svg
-                    viewBox="0 0 12 18"
-                    className="absolute -top-[1px] right-3.5 w-2.5 h-3.5 pointer-events-none"
-                    style={{ opacity: isFocused ? 1 : 0.45 }}
-                    aria-hidden="true"
-                  >
-                    <path d="M0 0H12V17L6 12.5L0 17V0Z" fill={swatch.hex} />
-                  </svg>
-                )}
-
-                {/* Framed 52x52 Hero Muse Portrait */}
-                <div className="relative shrink-0">
-                  {acct.avatarUrl ? (
-                    <img
-                      src={acct.avatarUrl}
-                      alt={acct.name}
-                      className={`rounded-[13px] object-cover ring-2 ring-[var(--wf-page)] bg-[var(--wf-well)] shadow-xs transition-transform duration-150 group-hover:scale-[1.03] ${
-                        collapsed ? 'w-10 h-10' : 'w-[50px] h-[50px]'
-                      }`}
-                    />
-                  ) : (
-                    <DefaultMuseAvatar
-                      color={acct.color}
-                      size={collapsed ? 40 : 50}
-                      className="rounded-[13px] ring-2 ring-[var(--wf-page)] shadow-xs transition-transform duration-150 group-hover:scale-[1.03]"
-                    />
-                  )}
-                  <span
-                    className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-[var(--wf-canvas)] ${
-                      rt?.status === 'loading' ? 'animate-pulse' : ''
-                    }`}
-                    style={{ backgroundColor: statusColor }}
-                  />
-                  {rt?.hasUnread && (
-                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[var(--wf-flag)] ring-2 ring-[var(--wf-canvas)]" />
-                  )}
-                </div>
-
-                {!collapsed && (
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1 pr-2">
-                      <span className="font-editorial text-[16px] leading-snug text-[var(--wf-ink)] truncate">
-                        {acct.name}
-                      </span>
-                      {acct.pinned && (
-                        <Pin className="w-2.5 h-2.5 text-[var(--wf-tertiary)] shrink-0" />
-                      )}
-                      <span className="px-1.5 py-0.2 rounded-full text-[9px] font-semibold bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">
-                        {PLATFORM_LABEL[accountPlatform(acct)]}
-                      </span>
-                      {acct.muted && (
-                        <VolumeX className="w-2.5 h-2.5 text-[var(--wf-flag)] shrink-0" />
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1.5 text-[11px] mt-0.5 truncate">
-                      {isPrimary && split.enabled && (
-                        <span className="px-1.5 py-0.2 rounded-full text-[9.5px] font-semibold bg-[var(--wf-accent-soft)] text-[var(--wf-accent)] shrink-0">
-                          左屏
-                        </span>
-                      )}
-                      {isSecondary && split.enabled && (
-                        <span className="px-1.5 py-0.2 rounded-full text-[9.5px] font-semibold bg-[#C8641E]/15 text-[#C8641E] shrink-0">
-                          右屏
-                        </span>
-                      )}
-                      {rt?.authExpired && (
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9.5px] font-medium bg-[var(--wf-flag)]/12 text-[var(--wf-flag)] shrink-0">
-                          <AlertTriangle className="w-2.5 h-2.5" />
-                          需重登
-                        </span>
-                      )}
-                      {acct.cooldownUntil && acct.cooldownUntil > now ? (
-                        <span className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[#C8641E] tabular-nums shrink-0">
-                          <Clock className="w-2.5 h-2.5" />
-                          {formatRemaining(acct.cooldownUntil - now)}
-                        </span>
-                      ) : rt?.memoryMB ? (
-                        <span className="text-[10.5px] tabular-nums text-[var(--wf-tertiary)] shrink-0">
-                          {rt.memoryMB} MB
-                        </span>
-                      ) : (
-                        <span className="text-[10.5px] text-[var(--wf-tertiary)] shrink-0">
-                          待机
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-1 mt-0.5">
-                      <span className="text-[11px] text-[var(--wf-secondary)] truncate">
-                        {acct.note || extractHost(rt?.currentUrl || acct.url)}
-                      </span>
-
-                      <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5 shrink-0 transition-opacity">
-                        {accounts.length > 1 && !isSecondary && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenInSplit(acct.id);
-                            }}
-                            title="在右侧分屏打开"
-                            className="w-5 h-5 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:text-[var(--wf-accent)] hover:bg-[var(--wf-well)]"
-                          >
-                            <Columns2 className="w-3 h-3" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            window.museDesk.showAccountContextMenu(acct.id);
-                          }}
-                          title="更多操作"
-                          className="w-5 h-5 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
-                        >
-                          <MoreHorizontal className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Structured Studio Dock */}
-      <div className="pt-3 mt-2 border-t border-[var(--wf-hairline)] flex flex-col gap-2">
-        {!collapsed && (
-          <button
-            type="button"
-            onClick={onHibernateInactive}
-            title="休眠所有非当前显示的后台账号"
-            className="wf-press h-8 px-3 rounded-full bg-[var(--wf-well)]/85 hover:bg-[var(--wf-well)] border border-[var(--wf-hairline)] flex items-center justify-between text-[11.5px] font-medium text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <MoonStar className="w-3.5 h-3.5 text-[var(--wf-accent)] shrink-0" />
-              <span>休眠后台账号</span>
-            </span>
-            <span className="tabular-nums text-[10.5px] text-[var(--wf-tertiary)]">
-              {totalMemoryMB > 0 ? `${totalMemoryMB} MB` : '省电模式'}
-            </span>
+        {/* Bottom dock: one primary + one quiet icon row */}
+        <div className="px-4 pt-3 pb-4 border-t border-[var(--wf-hairline)]">
+          <button type="button" onClick={onAddAccount}
+            title="添加朋友：选择 Muse / Hark 后登录 (Ctrl+N)"
+            className="wf-press w-full h-11 rounded-[12px] flex items-center justify-center gap-2 text-[14px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)]">
+            <UserPlus className="w-4.5 h-4.5" />
+            <span>添加朋友</span>
           </button>
-        )}
-
-        <button
-          type="button"
-          onClick={onAddAccount}
-          title="添加 Muse / Hark / 自定义账号 (Ctrl+N)"
-          className={`wf-press h-9.5 rounded-full flex items-center justify-center gap-1.5 text-[12.5px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-accent-hover)] shadow-xs ${
-            collapsed ? 'w-full px-0' : 'px-4'
-          }`}
-        >
-          <Plus className="w-4 h-4" />
-          {!collapsed && <span>添加账号</span>}
-        </button>
-
-        {/* Warm Folio Floating Segmented Capsule Dock */}
-        <div
-          className={`flex items-center gap-1.5 ${
-            collapsed ? 'flex-col' : 'justify-between'
-          }`}
-        >
-          {collapsed ? (
-            <button
-              type="button"
-              onClick={() =>
-                onSetTheme(
-                  theme === 'light' ? 'dark' : theme === 'dark' ? 'system' : 'light'
-                )
-              }
-              title="切换主题"
-              className="wf-press w-full h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] bg-[var(--wf-well)]"
-            >
-              {theme === 'light' ? (
-                <Sun className="w-3.5 h-3.5" />
-              ) : theme === 'dark' ? (
-                <Moon className="w-3.5 h-3.5" />
-              ) : (
-                <SunMoon className="w-3.5 h-3.5" />
+          <div className="mt-2 flex items-center justify-between">
+            <button type="button" onClick={cycleTheme} title="切换主题（浅色 / 深色 / 跟随系统）"
+              className="wf-press w-9 h-9 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]">
+              <ThemeIcon className="w-4.5 h-4.5" />
+            </button>
+            <button type="button" onClick={onHibernateInactive}
+              title={`休眠后台账号${totalMemoryMB > 0 ? `（当前占用 ${totalMemoryMB} MB）` : ''}`}
+              className="wf-press h-9 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] tabular-nums text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]">
+              <MoonStar className="w-4 h-4 text-[var(--wf-accent)]" />
+              <span>{totalMemoryMB > 0 ? `${totalMemoryMB} MB` : '休眠后台'}</span>
+            </button>
+            <button type="button" onClick={onOpenSettings}
+              title={hasUpdateAvailable ? '发现新版本，点击前往设置更新 (Ctrl+,)' : '设置 (Ctrl+,)'}
+              className="wf-press relative w-9 h-9 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]">
+              <Settings className="w-4.5 h-4.5" />
+              {hasUpdateAvailable && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--wf-wechat)] ring-2 ring-[var(--wf-list)]" />
               )}
             </button>
-          ) : (
-            <div className="flex-1 p-0.5 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)] grid grid-cols-3 gap-0.5">
-              {(
-                [
-                  { id: 'light', icon: Sun, title: '浅色纸感' },
-                  { id: 'dark', icon: Moon, title: '深色浓缩' },
-                  { id: 'system', icon: SunMoon, title: '跟随系统' },
-                ] as const
-              ).map((item) => {
-                const Icon = item.icon;
-                const active = theme === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onSetTheme(item.id)}
-                    title={item.title}
-                    className={`h-7 rounded-full flex items-center justify-center gap-1 text-[11px] transition-all ${
-                      active
-                        ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-medium shadow-2xs'
-                        : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
-                    }`}
-                  >
-                    <Icon className="w-3 h-3" />
-                    <span>{item.id === 'light' ? '浅' : item.id === 'dark' ? '深' : '系'}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            title={
-              hasUpdateAvailable
-                ? '发现新版本，点击前往设置更新 (Ctrl+,)'
-                : '应用设置 (Ctrl+,)'
-            }
-            className={`wf-press relative h-8 rounded-full flex items-center justify-center bg-[var(--wf-well)] border border-[var(--wf-hairline)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] ${
-              collapsed ? 'w-full' : 'w-9 shrink-0'
-            }`}
-          >
-            <Settings className="w-3.5 h-3.5" />
-            {hasUpdateAvailable && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--wf-accent)] ring-2 ring-[var(--wf-canvas)]" />
-            )}
-          </button>
+          </div>
         </div>
       </div>
     </aside>

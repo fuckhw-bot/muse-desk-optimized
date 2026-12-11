@@ -1,0 +1,4 @@
+app/src/main/java/cc/musedesk/android/MainActivity.java
+app/src/main/java/cc/musedesk/android/ApkFileProvider.java
+app/src/main/java/cc/musedesk/android/UpdateManager.java
+/home/hatch/workspace/projects/muse-desk-monorepo/android/build-manual/gen/cc/musedesk/android/R.java

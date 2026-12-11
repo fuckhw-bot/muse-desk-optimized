@@ -102,3 +102,17 @@ export const EDITORIAL_SWATCHES: Record<AccentColorKey, EditorialSwatch> = {
 };
 
 export const SWATCH_LIST = Object.values(EDITORIAL_SWATCHES);
+
+/** Spacing / type / radius scale (4pt grid) + WeChat-blended Warm Folio tokens. */
+export const DESIGN_TOKENS = {
+  spacing: { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 },
+  type: { xs: 12, sm: 13, base: 14, lg: 16, xl: 20 },
+  radius: { sm: 8, md: 12, lg: 16, pill: 999 },
+  layout: { railWidth: 64, railCollapsedWidth: 76, listWidth: 300, rowMinHeight: 68, pagePadding: 16 },
+  wechat: { green: '#07C160', primary: '#177A4C', primaryHover: '#12663F', rail: '#2F5D46' },
+  platformBadge: {
+    muse: { fg: 'var(--wf-coral)', bg: 'var(--wf-coral-soft)' },
+    hark: { fg: 'var(--wf-teal)', bg: 'var(--wf-teal-soft)' },
+    custom: { fg: 'var(--wf-neutral-badge)', bg: 'var(--wf-neutral-soft)' },
+  },
+} as const;

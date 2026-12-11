@@ -1,27 +1,12 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- MH 多开: stacked account cards (coral / amber / warm paper) -->
-    <group android:pivotX="54" android:pivotY="54" android:rotation="-9">
-        <path android:fillColor="#E07856"
-            android:pathData="M34,22 h40 a8,8 0 0 1 8,8 v56 a8,8 0 0 1 -8,8 h-40 a8,8 0 0 1 -8,-8 v-56 a8,8 0 0 1 8,-8 z"/>
+    <!-- MH 多开 minimalist: two overlapping chat bubbles (coral + teal) -->
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.78" android:scaleY="0.78">
+        <path android:fillColor="#2AB7A9"
+            android:pathData="M61,15.4 H76.7 A14.7,14.7 0 0 1 91.4,30.1 V43 A14.7,14.7 0 0 1 89.5,54 L87.5,71.4 L75.7,57.7 H61 A14.7,14.7 0 0 1 46.4,43 V30.1 A14.7,14.7 0 0 1 61,15.4 Z"/>
+        <path android:fillColor="#E07856" android:strokeColor="#234636"
+            android:strokeWidth="3.8" android:strokeLineJoin="round"
+            android:pathData="M31.3,38.8 H53.7 A14.7,14.7 0 0 1 68.4,53.5 V66.5 A14.7,14.7 0 0 1 53.7,81.1 H44.3 L27.6,94.6 L31.6,81.1 H31.3 A14.7,14.7 0 0 1 16.7,66.5 V53.5 A14.7,14.7 0 0 1 31.3,38.8 Z"/>
     </group>
-    <group android:pivotX="54" android:pivotY="54" android:rotation="6">
-        <path android:fillColor="#E3A72F"
-            android:pathData="M34,22 h40 a8,8 0 0 1 8,8 v56 a8,8 0 0 1 -8,8 h-40 a8,8 0 0 1 -8,-8 v-56 a8,8 0 0 1 8,-8 z"/>
-    </group>
-    <path android:fillColor="#FBF6EC"
-        android:pathData="M34,22 h40 a8,8 0 0 1 8,8 v56 a8,8 0 0 1 -8,8 h-40 a8,8 0 0 1 -8,-8 v-56 a8,8 0 0 1 8,-8 z"/>
-    <path android:fillColor="#2F5D46"
-        android:pathData="M40,36 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0"/>
-    <path android:fillColor="#E3A72F"
-        android:pathData="M54,36 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0"/>
-    <path android:fillColor="#E07856"
-        android:pathData="M68,36 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0"/>
-    <path android:fillColor="#234636"
-        android:pathData="M38,52 h32 a3,3 0 0 1 0,6 h-32 a3,3 0 0 1 0,-6 z"/>
-    <path android:fillColor="#9A9488"
-        android:pathData="M38,64 h22 a3,3 0 0 1 0,6 h-22 a3,3 0 0 1 0,-6 z"/>
-    <path android:fillColor="#C9BFA3"
-        android:pathData="M38,76 h26 a3,3 0 0 1 0,6 h-26 a3,3 0 0 1 0,-6 z"/>
 </vector>

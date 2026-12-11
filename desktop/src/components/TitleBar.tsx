@@ -12,6 +12,7 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   Minus,
   PanelLeft,
   Pin,
@@ -101,6 +102,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   );
   const [isEditingUrl, setIsEditingUrl] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [overflowOpen, setOverflowOpen] = useState(false);
 
   useEffect(() => {
     if (!isEditingUrl) {
@@ -142,10 +144,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     }
   };
 
+  const iconBtn =
+    'wf-press h-8 w-8 shrink-0 rounded-[10px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] disabled:opacity-30 disabled:pointer-events-none';
+  const iconBtnActive =
+    'wf-press h-8 w-8 shrink-0 rounded-[10px] flex items-center justify-center text-[var(--wf-accent)] bg-[var(--wf-accent-soft)] disabled:opacity-30';
+  const menuItem =
+    'w-full h-9 px-3 rounded-[10px] flex items-center gap-2.5 text-[13px] text-[var(--wf-ink)] hover:bg-[var(--wf-well)] disabled:opacity-40 disabled:pointer-events-none text-left';
+
   if (isMiniMode) {
     return (
-      <header className="app-drag h-11 shrink-0 px-2.5 flex items-center justify-between gap-2">
-        <div className="app-no-drag flex items-center gap-1 overflow-x-auto">
+      <header className="app-drag h-12 shrink-0 px-3 flex items-center justify-between gap-3">
+        <div className="app-no-drag flex items-center gap-2 overflow-x-auto">
           {accounts.map((acct) => {
             const active = acct.id === focusedAccount?.id;
             return (
@@ -153,53 +162,43 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 key={acct.id}
                 type="button"
                 onClick={() => onSelectAccount(acct.id)}
-                title={acct.name}
-                className={`wf-press h-7 pl-1 pr-2 rounded-full flex items-center gap-1.5 text-[11.5px] shrink-0 transition-all ${
+                title={acct.note?.trim() || acct.name}
+                className={`wf-press h-8 pl-1.5 pr-3 rounded-full flex items-center gap-2 text-[12.5px] shrink-0 transition-colors ${
                   active
                     ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-medium shadow-2xs border border-[var(--wf-accent)]'
                     : 'bg-[var(--wf-well)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
                 }`}
               >
                 {acct.avatarUrl ? (
-                  <img
-                    src={acct.avatarUrl}
-                    alt={acct.name}
-                    className="w-5 h-5 rounded-full object-cover"
-                  />
+                  <img src={acct.avatarUrl} alt={acct.name} className="w-6 h-6 rounded-full object-cover" />
                 ) : (
-                  <DefaultMuseAvatar color={acct.color} size={20} className="rounded-full" />
+                  <DefaultMuseAvatar color={acct.color} size={24} className="rounded-full" />
                 )}
-                <span className="font-editorial max-w-[74px] truncate">{acct.name}</span>
+                <span className="max-w-[88px] truncate">{acct.note?.trim() || acct.name}</span>
               </button>
             );
           })}
         </div>
-
-        <div className="app-no-drag flex items-center gap-1 shrink-0">
+        <div className="app-no-drag flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onToggleMiniMode}
             title="还原主窗口 (Ctrl+M)"
-            className="wf-press h-7 px-2.5 rounded-full bg-[var(--wf-accent)] text-[var(--wf-page)] hover:bg-[var(--wf-accent-hover)] inline-flex items-center gap-1 text-[11px] font-medium"
+            className="wf-press h-8 px-3 rounded-full bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5 text-[12px] font-medium"
           >
-            <Maximize2 className="w-3 h-3" />
+            <Maximize2 className="w-3.5 h-3.5" />
             <span>还原</span>
           </button>
-          <button
-            type="button"
-            onClick={() => window.museDesk.windowMinimize()}
-            title="最小化"
-            className="h-7 w-7 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
-          >
-            <Minus className="w-3.5 h-3.5" />
+          <button type="button" onClick={() => window.museDesk.windowMinimize()} title="最小化" className={iconBtn}>
+            <Minus className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => window.museDesk.windowClose()}
             title="关闭"
-            className="h-7 w-7 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-flag)]"
+            className="h-8 w-8 rounded-[10px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-flag)]"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       </header>
@@ -207,333 +206,227 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   }
 
   return (
-    <header className="app-drag h-12 shrink-0 px-3 flex items-center justify-between gap-2">
-      {/* Left compact navigation well */}
-      <div className="app-no-drag flex items-center gap-1">
+    <header className="app-drag h-14 shrink-0 px-4 flex items-center justify-between gap-3">
+      {/* Left navigation */}
+      <div className="app-no-drag flex items-center gap-2">
         <button
           type="button"
           onClick={onToggleSidebar}
           title={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
-          className="wf-press h-7 w-7 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
+          className={iconBtn}
         >
           <PanelLeft className="w-4 h-4" />
         </button>
-
-        <div className="flex items-center rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)] p-0.5">
-          <button
-            type="button"
-            disabled={!focusedRuntime?.canGoBack}
-            onClick={() => window.museDesk.goBack(focusedAccount?.id)}
-            title="后退"
-            className="wf-press h-6 w-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] disabled:opacity-30 disabled:pointer-events-none"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            disabled={!focusedRuntime?.canGoForward}
-            onClick={() => window.museDesk.goForward(focusedAccount?.id)}
-            title="前进"
-            className="wf-press h-6 w-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] disabled:opacity-30 disabled:pointer-events-none"
-          >
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            disabled={!focusedAccount}
-            onClick={() => window.museDesk.reload(focusedAccount?.id, false)}
-            title="刷新当前账号 (Ctrl+R)"
-            className="wf-press h-6 w-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] disabled:opacity-30 disabled:pointer-events-none"
-          >
-            <RotateCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={!focusedRuntime?.canGoBack}
+          onClick={() => window.museDesk.goBack(focusedAccount?.id)}
+          title="后退"
+          className={iconBtn}
+        >
+          <ArrowLeft className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          disabled={!focusedRuntime?.canGoForward}
+          onClick={() => window.museDesk.goForward(focusedAccount?.id)}
+          title="前进"
+          className={iconBtn}
+        >
+          <ArrowRight className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          disabled={!focusedAccount}
+          onClick={() => window.museDesk.reload(focusedAccount?.id, false)}
+          title="刷新当前账号 (Ctrl+R)"
+          className={iconBtn}
+        >
+          <RotateCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+        </button>
       </div>
 
-      {/* Center: Editorial Active Muse Identity Pill (expands to URL input on click) */}
-      <div className="flex-1 max-w-[460px] flex items-center justify-center px-2">
+      {/* Center: persistent current-account identity pill (anti mix-up) */}
+      <div className="flex-1 max-w-[480px] flex items-center justify-center px-2">
         {isEditingUrl ? (
           <form
             onSubmit={handleUrlSubmit}
-            className="app-no-drag relative w-full h-8 rounded-full bg-[var(--wf-page)] border border-[var(--wf-accent)] shadow-[var(--wf-shadow-card)] flex items-center gap-2 px-3 overflow-hidden"
+            className="app-no-drag relative w-full h-9 rounded-full bg-[var(--wf-page)] border border-[var(--wf-accent)] shadow-[var(--wf-shadow-card)] flex items-center gap-2 px-3.5 overflow-hidden"
           >
-            <Globe className="w-3.5 h-3.5 text-[var(--wf-accent)] shrink-0" />
+            <Globe className="w-4 h-4 text-[var(--wf-accent)] shrink-0" />
             <input
               ref={inputRef}
               type="text"
               value={urlInput}
               onBlur={() => setIsEditingUrl(false)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setIsEditingUrl(false);
-                }
-              }}
+              onKeyDown={(e) => { if (e.key === 'Escape') setIsEditingUrl(false); }}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="输入 Muse 网址或搜索…"
-              className="flex-1 min-w-0 bg-transparent text-[12px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
+              placeholder="输入网址或搜索…"
+              className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
             />
-            <span className="text-[10px] text-[var(--wf-tertiary)] shrink-0">Enter</span>
+            <span className="text-[11px] text-[var(--wf-tertiary)] shrink-0">Enter</span>
           </form>
         ) : (
           <div
             onClick={startEditingUrl}
-            title="点击输入或修改当前账号网址"
-            className="app-no-drag relative h-8 max-w-full rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[0_1px_3px_rgba(35,37,29,0.04)] hover:border-[var(--wf-border-strong)] flex items-center gap-2 pl-1.5 pr-2 cursor-text overflow-hidden transition-colors"
+            title="当前账号 · 点击输入或修改网址"
+            className="app-no-drag relative h-9 max-w-full rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:border-[var(--wf-border-strong)] flex items-center gap-2 pl-1.5 pr-2 cursor-text overflow-hidden transition-colors"
           >
             {focusedAccount ? (
               <>
                 {focusedAccount.avatarUrl ? (
-                  <img
-                    src={focusedAccount.avatarUrl}
-                    alt={focusedAccount.name}
-                    className="w-5 h-5 rounded-full object-cover border border-[var(--wf-hairline)] shrink-0"
-                  />
+                  <img src={focusedAccount.avatarUrl} alt={focusedAccount.name}
+                    className="w-6 h-6 rounded-full object-cover border border-[var(--wf-hairline)] shrink-0" />
                 ) : (
-                  <DefaultMuseAvatar
-                    color={focusedAccount.color}
-                    size={20}
-                    className="rounded-full"
-                  />
+                  <DefaultMuseAvatar color={focusedAccount.color} size={24} className="rounded-full" />
                 )}
-
-                <span className="font-editorial text-[13.5px] text-[var(--wf-ink)] truncate max-w-[160px]">
-                  {focusedAccount.name}
+                <span className="text-[13px] font-medium text-[var(--wf-ink)] truncate max-w-[180px]">
+                  {focusedAccount.note?.trim() || focusedAccount.name}
                 </span>
-
                 <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    isLoading ? 'animate-pulse' : ''
-                  }`}
+                  className={`w-2 h-2 rounded-full shrink-0 ${isLoading ? 'animate-pulse' : ''}`}
                   style={{ backgroundColor: swatch?.hex ?? 'var(--wf-accent)' }}
                 />
-
-                <span className="hidden sm:inline text-[11px] text-[var(--wf-tertiary)] truncate max-w-[110px]">
+                <span className="hidden sm:inline text-[12px] text-[var(--wf-tertiary)] truncate max-w-[130px]">
                   {extractHost(focusedRuntime?.currentUrl || focusedAccount.url)}
                 </span>
               </>
             ) : (
-              <span className="text-[12px] text-[var(--wf-tertiary)] px-2">
-                MH 多开 Studio
-              </span>
+              <span className="text-[13px] text-[var(--wf-tertiary)] px-2">MH 多开</span>
             )}
-
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenCommandPalette();
-              }}
+              onClick={(e) => { e.stopPropagation(); onOpenCommandPalette(); }}
               title="快速命令面板 (Ctrl+K)"
-              className="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium text-[var(--wf-secondary)] bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] transition-colors"
+              className="shrink-0 inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium text-[var(--wf-secondary)] bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] transition-colors"
             >
               Ctrl K
             </button>
-
             {isLoading && (
               <div className="absolute bottom-0 left-3 right-3 h-[2px] overflow-hidden bg-transparent">
-                <div
-                  className="h-full w-1/3 rounded-full loading-shimmer"
-                  style={{ backgroundColor: swatch?.hex ?? 'var(--wf-accent)' }}
-                />
+                <div className="h-full w-1/3 rounded-full loading-shimmer"
+                  style={{ backgroundColor: swatch?.hex ?? 'var(--wf-accent)' }} />
               </div>
             )}
           </div>
         )}
       </div>
 
-      {/* Right cohesive instrument capsule + window controls */}
-      <div className="app-no-drag flex items-center gap-1.5">
+      {/* Right: ≤5 visible actions + overflow */}
+      <div className="app-no-drag flex items-center gap-2">
         {zoomPct !== 100 && focusedAccount && (
           <button
             type="button"
             onClick={() => window.museDesk.setZoom('reset', focusedAccount.id)}
             title="点击重置缩放 (Ctrl+0)"
-            className="wf-press h-7 px-2.5 rounded-full text-[11px] font-medium tabular-nums text-[var(--wf-secondary)] bg-[var(--wf-well)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-well-hover)]"
+            className="wf-press h-8 px-3 rounded-full text-[12px] font-medium tabular-nums text-[var(--wf-secondary)] bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)]"
           >
             {zoomPct}%
           </button>
         )}
-
         {updateDownloadedVersion && (
           <button
             type="button"
             onClick={onInstallUpdate}
             title={`v${updateDownloadedVersion} 已就绪，点击立即重启安装`}
-            className="wf-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium bg-[var(--wf-accent)] text-[var(--wf-page)] hover:bg-[var(--wf-accent-hover)]"
+            className="wf-press h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)]"
           >
-            <ArrowUpCircle className="w-3.5 h-3.5" />
+            <ArrowUpCircle className="w-4 h-4" />
             <span className="hidden lg:inline">重启升级</span>
           </button>
         )}
 
-        {/* Unified Warm Folio Instrument Capsule */}
-        <div className="flex items-center rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)] p-0.5 gap-0.5">
-          <button
-            type="button"
-            disabled={!focusedAccount}
-            onClick={onCreateTab}
-            title="当前账号新建子标签页 (Ctrl+T)"
-            className="wf-press h-6 w-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] disabled:opacity-30"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            disabled={!focusedAccount}
-            onClick={onToggleFind}
-            title="页内查找 (Ctrl+F)"
-            className={`wf-press h-6 w-6 rounded-full flex items-center justify-center disabled:opacity-30 ${
-              findOpen
-                ? 'text-[var(--wf-accent)] bg-[var(--wf-page)] shadow-2xs'
-                : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]'
-            }`}
-          >
-            <Search className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            disabled={accounts.length < 2}
-            onClick={handleSplitClick}
-            title={split.enabled ? '关闭分屏 (Ctrl+\\)' : '双账号并排分屏 (Ctrl+\\)'}
-            className={`wf-press h-6 px-2 rounded-full flex items-center gap-1 text-[11px] font-medium disabled:opacity-30 ${
-              split.enabled
-                ? 'text-[var(--wf-accent)] bg-[var(--wf-page)] shadow-2xs'
-                : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]'
-            }`}
-          >
-            <Columns2 className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">{split.enabled ? '分屏中' : '分屏'}</span>
-          </button>
-
-          {focusedAccount && (
-            <button
-              type="button"
-              onClick={() => window.museDesk.toggleMute(focusedAccount.id)}
-              title={focusedAccount.muted ? '取消静音' : '静音此账号'}
-              className={`wf-press h-6 w-6 rounded-full flex items-center justify-center ${
-                focusedAccount.muted
-                  ? 'text-[var(--wf-flag)] bg-[var(--wf-page)]'
-                  : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]'
-              }`}
-            >
-              {focusedAccount.muted ? (
-                <VolumeX className="w-3.5 h-3.5" />
-              ) : (
-                <Volume2 className="w-3.5 h-3.5" />
-              )}
-            </button>
+        <button type="button" disabled={!focusedAccount} onClick={onCreateTab}
+          title="当前账号新建子标签页 (Ctrl+T)" className={iconBtn}>
+          <Plus className="w-4 h-4" />
+        </button>
+        <button type="button" disabled={!focusedAccount} onClick={onToggleFind}
+          title="页内查找 (Ctrl+F)" className={findOpen ? iconBtnActive : iconBtn}>
+          <Search className="w-4 h-4" />
+        </button>
+        <button type="button" disabled={accounts.length < 2} onClick={handleSplitClick}
+          title={split.enabled ? '关闭分屏 (Ctrl+\\)' : '双账号并排分屏 (Ctrl+\\)'}
+          className={split.enabled ? iconBtnActive : iconBtn}>
+          <Columns2 className="w-4 h-4" />
+        </button>
+        <button type="button" onClick={onOpenTasks} title="多号预定任务看板"
+          className={`${iconBtn} relative`}>
+          <CalendarClock className="w-4 h-4" />
+          {totalTaskCount > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-semibold tabular-nums bg-[var(--wf-accent-soft)] text-[var(--wf-accent)] flex items-center justify-center">
+              {totalTaskCount}
+            </span>
           )}
-
-          <button
-            type="button"
-            onClick={onOpenTasks}
-            title="多号预定任务看板"
-            className="wf-press relative h-6 px-2 rounded-full flex items-center gap-1 text-[11px] font-medium text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]"
-          >
-            <CalendarClock className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">日程</span>
-            {totalTaskCount > 0 && (
-              <span className="px-1 rounded-full text-[9.5px] font-semibold tabular-nums bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]">
-                {totalTaskCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenExtensions}
-            title="技能 & MCP 共享中心"
-            className="wf-press relative h-6 px-2 rounded-full flex items-center gap-1 text-[11px] font-medium text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]"
-          >
-            <Blocks className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">技能</span>
-            {extensionsCount > 0 && (
-              <span className="px-1 rounded-full text-[9.5px] font-semibold tabular-nums bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]">
-                {extensionsCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleAlwaysOnTop}
-            title={isAlwaysOnTop ? '取消窗口置顶' : '窗口置顶'}
-            className={`wf-press h-6 w-6 rounded-full flex items-center justify-center ${
-              isAlwaysOnTop
-                ? 'text-[var(--wf-accent)] bg-[var(--wf-page)] shadow-2xs'
-                : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]'
-            }`}
-          >
-            <Pin className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleMiniMode}
-            title="桌面迷你伴侣小窗 (Ctrl+M)"
-            className="wf-press h-6 w-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-accent)] hover:bg-[var(--wf-page)]"
-          >
-            <Minimize2 className="w-3.5 h-3.5" />
-          </button>
-
-          {hasPin && (
-            <button
-              type="button"
-              onClick={onLockApp}
-              title="立即锁定 MH 多开 (Ctrl+L)"
-              className="wf-press h-6 w-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]"
-            >
-              <Lock className="w-3.5 h-3.5" />
-            </button>
+        </button>
+        <button type="button" onClick={onOpenExtensions} title="技能 & MCP 共享中心"
+          className={`${iconBtn} relative`}>
+          <Blocks className="w-4 h-4" />
+          {extensionsCount > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-semibold tabular-nums bg-[var(--wf-accent-soft)] text-[var(--wf-accent)] flex items-center justify-center">
+              {extensionsCount}
+            </span>
           )}
+        </button>
 
-          {hasDownloads && (
-            <button
-              type="button"
-              onClick={onToggleDownloads}
-              title="下载列表"
-              className={`wf-press h-6 w-6 rounded-full flex items-center justify-center ${
-                downloadsOpen
-                  ? 'text-[var(--wf-accent)] bg-[var(--wf-page)] shadow-2xs'
-                  : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]'
-              }`}
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
+        <div className="relative">
+          <button type="button" onClick={() => setOverflowOpen((v) => !v)} title="更多"
+            aria-haspopup="menu" aria-expanded={overflowOpen}
+            className={overflowOpen ? iconBtnActive : iconBtn}>
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
+          {overflowOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setOverflowOpen(false)} />
+              <div role="menu"
+                className="absolute right-0 top-10 z-50 w-56 p-1.5 rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)]">
+                {focusedAccount && (
+                  <button type="button" role="menuitem" className={menuItem}
+                    onClick={() => { setOverflowOpen(false); window.museDesk.toggleMute(focusedAccount.id); }}>
+                    {focusedAccount.muted ? <VolumeX className="w-4 h-4 text-[var(--wf-flag)]" /> : <Volume2 className="w-4 h-4" />}
+                    {focusedAccount.muted ? '取消静音' : '静音此账号'}
+                  </button>
+                )}
+                <button type="button" role="menuitem" className={menuItem}
+                  onClick={() => { setOverflowOpen(false); onToggleAlwaysOnTop(); }}>
+                  <Pin className={`w-4 h-4 ${isAlwaysOnTop ? 'text-[var(--wf-accent)]' : ''}`} />
+                  {isAlwaysOnTop ? '取消窗口置顶' : '窗口置顶'}
+                </button>
+                <button type="button" role="menuitem" className={menuItem}
+                  onClick={() => { setOverflowOpen(false); onToggleMiniMode(); }}>
+                  <Minimize2 className="w-4 h-4" />
+                  迷你小窗
+                  <span className="ml-auto text-[11px] text-[var(--wf-tertiary)]">Ctrl+M</span>
+                </button>
+                {hasPin && (
+                  <button type="button" role="menuitem" className={menuItem}
+                    onClick={() => { setOverflowOpen(false); onLockApp(); }}>
+                    <Lock className="w-4 h-4" />
+                    立即锁定
+                    <span className="ml-auto text-[11px] text-[var(--wf-tertiary)]">Ctrl+L</span>
+                  </button>
+                )}
+                <button type="button" role="menuitem" className={menuItem} disabled={!hasDownloads}
+                  onClick={() => { setOverflowOpen(false); onToggleDownloads(); }}>
+                  <Download className={`w-4 h-4 ${downloadsOpen ? 'text-[var(--wf-accent)]' : ''}`} />
+                  下载列表
+                </button>
+              </div>
+            </>
           )}
         </div>
 
-        <div className="w-px h-3.5 bg-[var(--wf-hairline)] mx-0.5" />
+        <div className="w-px h-5 bg-[var(--wf-hairline)] mx-1" />
 
-        <button
-          type="button"
-          onClick={() => window.museDesk.windowMinimize()}
-          title="最小化"
-          className="h-7 w-7 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] transition-colors"
-        >
-          <Minus className="w-3.5 h-3.5" />
+        <button type="button" onClick={() => window.museDesk.windowMinimize()} title="最小化" className={iconBtn}>
+          <Minus className="w-4 h-4" />
         </button>
-
-        <button
-          type="button"
-          onClick={() => window.museDesk.windowToggleMaximize()}
-          title={isMaximized ? '还原' : '最大化'}
-          className="h-7 w-7 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] transition-colors"
-        >
-          {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
+        <button type="button" onClick={() => window.museDesk.windowToggleMaximize()}
+          title={isMaximized ? '还原' : '最大化'} className={iconBtn}>
+          {isMaximized ? <Copy className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
         </button>
-
-        <button
-          type="button"
-          onClick={() => window.museDesk.windowClose()}
-          title="关闭"
-          className="h-7 w-7 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-flag)] transition-colors"
-        >
-          <X className="w-3.5 h-3.5" />
+        <button type="button" onClick={() => window.museDesk.windowClose()} title="关闭"
+          className="h-8 w-8 rounded-[10px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-flag)] transition-colors">
+          <X className="w-4 h-4" />
         </button>
       </div>
     </header>

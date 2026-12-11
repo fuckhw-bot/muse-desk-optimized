@@ -196,38 +196,38 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[476px] rounded-[22px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between">
+      <div className="w-full max-w-[520px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+        <div className="px-7 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between">
           <div>
-            <h2 className="font-editorial text-[19px] text-[var(--wf-ink)]">
-              {editingAccount ? `编辑「${editingAccount.name}」` : '添加独立账号'}
+            <h2 className="font-editorial text-[20px] text-[var(--wf-ink)]">
+              {editingAccount ? `编辑朋友「${editingAccount.note?.trim() || editingAccount.name}」` : '添加朋友'}
             </h2>
-            <p className="text-[11.5px] text-[var(--wf-secondary)] mt-0.5">
-              Muse / Hark / 自定义站点均使用独立分区，Cookie 完全隔离、不串号
+            <p className="text-[12.5px] text-[var(--wf-secondary)] mt-1">
+              选择 Muse / Hark / 自定义站点后登录；每位朋友独立分区，Cookie 完全隔离、不串号
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="wf-press w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
+            className="wf-press w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4 max-h-[76vh] overflow-y-auto">
+        <form onSubmit={(e) => void handleSubmit(e)} className="px-7 py-6 space-y-4 max-h-[76vh] overflow-y-auto">
           <div>
-            <label className="block text-[12px] font-medium text-[var(--wf-secondary)] mb-1.5">平台</label>
+            <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">平台</label>
             <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)]">
               {PLATFORM_REGISTRY.map((def) => (
                 <button key={def.id} type="button" onClick={() => choosePlatform(def.id)}
-                  className={`h-8 rounded-full text-[12px] font-medium ${platform === def.id ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] shadow-2xs' : 'text-[var(--wf-secondary)]'}`}>
+                  className={`h-9 rounded-full text-[13px] font-medium ${platform === def.id ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] shadow-2xs' : 'text-[var(--wf-secondary)]'}`}>
                   {def.label}
                 </button>
               ))}
             </div>
             {platform === 'hark' && (
-              <p className="text-[11px] text-[var(--wf-secondary)] mt-1.5 leading-relaxed">
+              <p className="text-[12px] text-[var(--wf-secondary)] mt-2 leading-relaxed">
                 Hark 的 Google/Apple 登录在内嵌窗口中可能被拦截，邮箱登录更可靠；也可粘贴 Cookie 登录。形象同步、剧场、技能/MCP 同步仅支持 Muse，Hark 会自动跳过。
               </p>
             )}
@@ -263,7 +263,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between mb-1">
-                <label className="text-[12px] font-medium text-[var(--wf-secondary)]">
+                <label className="text-[13px] font-medium text-[var(--wf-secondary)]">
                   {platform === 'muse' ? 'Muse 名称（留默认则登录后自动同步）' : '账号名称'}
                 </label>
                 {editingAccount && platform === 'muse' && (customName || customAvatar) && (
@@ -286,7 +286,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   setCustomName(true);
                 }}
                 placeholder={`${PLATFORM_LABEL[platform]} ${nextIndex}`}
-                className="w-full h-9 px-3.5 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[13px] text-[var(--wf-ink)] outline-none select-text transition-all"
+                className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[13.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
               />
             </div>
           </div>
@@ -294,7 +294,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           {/* URL & Presets */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
-              <label className="text-[12px] font-medium text-[var(--wf-secondary)]">
+              <label className="text-[13px] font-medium text-[var(--wf-secondary)]">
                 访问网址
               </label>
               <div className="flex items-center gap-1">
@@ -319,13 +319,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder={PLATFORM_HOME_URL[platform]}
-              className="w-full h-9 px-3.5 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[12.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
+              className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[13.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
             />
           </div>
 
           {/* Flat Editorial Swatch Palette */}
           <div>
-            <label className="block text-[12px] font-medium text-[var(--wf-secondary)] mb-2">
+            <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
               底色徽标（未同步形象时使用）
             </label>
             <div className="flex items-center gap-2">
@@ -353,9 +353,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </div>
 
           {/* Note & Optional Proxy */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-[12px] font-medium text-[var(--wf-secondary)] mb-1.5">
+              <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
                 备注 / 邮箱（可选）
               </label>
               <input
@@ -363,13 +363,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="例如：个人 / 工作"
-                className="w-full h-9 px-3.5 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[12.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
+                className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[13.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
               />
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="text-[12px] font-medium text-[var(--wf-secondary)]">
+                <label className="text-[13px] font-medium text-[var(--wf-secondary)]">
                   独立代理（可选）
                 </label>
                 <button
@@ -398,7 +398,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   setProxyResult(null);
                 }}
                 placeholder="http://127.0.0.1:7890"
-                className="w-full h-9 px-3.5 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[12.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
+                className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[13.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
               />
               {proxyResult && (
                 <p
@@ -415,7 +415,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-[12px] font-medium text-[var(--wf-secondary)] mb-1.5">
+            <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
               Cookie 登录（可选，绕过 Google/Apple 内嵌登录拦截）
             </label>
             <textarea
@@ -425,7 +425,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               autoComplete="off"
               spellCheck={false}
               placeholder="粘贴浏览器中的 Cookie 请求头（仅写入该账号隔离分区，不保存到配置、不导出）"
-              className="w-full px-3.5 py-2 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] text-[11.5px] text-[var(--wf-ink)] outline-none select-text resize-y"
+              className="w-full px-3.5 py-2.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] text-[13px] text-[var(--wf-ink)] outline-none select-text resize-y"
             />
             <p className="text-[10.5px] text-[var(--wf-flag)] mt-1">
               Cookie 等同登录凭证：只从你自己的浏览器复制，不要分享给任何人。
@@ -434,14 +434,14 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </div>
 
           {/* Pin toggle */}
-          <label className="flex items-center justify-between py-2 border-t border-[var(--wf-hairline)] cursor-pointer">
+          <label className="flex items-center justify-between py-3 border-t border-[var(--wf-hairline)] cursor-pointer">
             <div className="flex items-center gap-2">
               <Pin className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />
               <div>
-                <div className="text-[12.5px] font-medium text-[var(--wf-ink)]">
+                <div className="text-[14px] font-medium text-[var(--wf-ink)]">
                   置顶防休眠
                 </div>
-                <div className="text-[11px] text-[var(--wf-tertiary)]">
+                <div className="text-[12px] text-[var(--wf-tertiary)]">
                   开启后不参与自动或一键后台休眠，保持随时在线
                 </div>
               </div>
@@ -454,7 +454,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             />
           </label>
 
-          <div className="pt-2 border-t border-[var(--wf-hairline)] flex items-center justify-between">
+          <div className="pt-4 border-t border-[var(--wf-hairline)] flex items-center justify-between">
             <span className="inline-flex items-center gap-1 text-[11px] text-[var(--wf-tertiary)]">
               <ShieldCheck className="w-3.5 h-3.5 text-[var(--wf-accent)]" />
               独立沙盒分区，绝不串号
@@ -463,16 +463,16 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="wf-press h-9 px-4 rounded-full text-[12.5px] font-medium text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]"
+                className="wf-press h-10 px-5 rounded-full text-[13px] font-medium text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="wf-press h-9 px-5 rounded-full text-[12.5px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-accent-hover)] disabled:opacity-60"
+                className="wf-press h-10 px-5 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] disabled:opacity-60"
               >
-                {saving ? '保存中…' : editingAccount ? '保存修改' : '创建并打开'}
+                {saving ? '保存中…' : editingAccount ? '保存修改' : '添加并登录'}
               </button>
             </div>
           </div>

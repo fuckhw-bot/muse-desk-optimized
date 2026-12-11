@@ -1,13 +1,13 @@
 # MH 多开 for Android
 
-Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.0），源自桌面版 [Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）的产品思路与 Warm Folio 暖纸视觉。
+Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.1），源自桌面版 [Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）的产品思路与 Warm Folio 暖纸视觉。
 
 ## 功能
 
-- 多账号列表：新增时选择平台（Muse https://muse.ai / Hark https://hark.com / 自定义站点），长按可重命名、Cookie 登录导入、清除登录状态、删除账号；顶部可按平台筛选
-- 账号条显示平台徽标，一键切换；每账号独立 WebView profile
+- 微信/QQ 模式三 Tab（消息 / 联系人 / 我的）：每个账号像一位好友——消息页按置顶与最近使用排序、可搜索；联系人页按 Muse 好友 / Hark 好友 / 自定义站点分组折叠并显示在线数；点好友进入对话式 WebView，长按底部菜单可备注、置顶、Cookie 登录导入、清除登录状态、删除好友
+- 右上角「＋」添加朋友时选择平台（Muse https://muse.ai / Hark https://hark.com / 自定义站点）；平台筛选、检查更新、技能·MCP、隔离状态在「我的」页；每账号独立 WebView profile
 - Hark 提示：Google/Apple 登录在内嵌 WebView 中可能被拦截，邮箱登录更可靠，也可长按账号用 Cookie 导入登录（只写该账号 profile，不保存/不导出）
-- 应用内更新：顶部「检查更新」查 GitHub Releases，下载 APK、校验 SHA-256（Release 提供时）并打开系统安装器
+- 应用内更新：「我的」页「检查更新」查 GitHub Releases，下载 APK、校验 SHA-256（Release 提供时）并打开系统安装器
 - 每账号代理：安卓 WebView 无可靠的 per-profile 代理 API，本版不提供；请用系统 VPN/代理（全机生效）
 - 账号隔离：使用 AndroidX WebKit 多配置（ProfileStore / `WebViewCompat.setProfile`），每个账号独立 Cookie 与站点存储
 - 内存控制：最多同时保留 2 个活 WebView（LRU），其余销毁休眠，登录态保留在各自 profile 中，切回自动恢复
@@ -15,7 +15,7 @@ Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.0），源自�
 - 技能 & MCP 共享中心：导入/导出桌面版盘点 JSON
   `[{"kind":"skill","name":…,"description":…,"skillContent":…},{"kind":"mcp","name":…,"mcpUrl":…,"mcpTransport":…,"mcpCommand":…,"mcpAuth":…}]`
   支持文件导入、文件导出、粘贴校验保存、复制到剪贴板；内容只存本机
-- 返回键优先在 WebView 内后退；暖纸配色与桌面版一致
+- 返回键优先在 WebView 内后退、再回消息列表；浅暖灰底 + 白色列表面，深绿与微信绿点缀
 
 ## 架构与隔离说明（重要）
 

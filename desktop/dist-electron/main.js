@@ -1,0 +1,4206 @@
+"use strict";
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+
+// electron/main.ts
+var import_electron9 = require("electron");
+var import_node_fs3 = __toESM(require("node:fs"));
+var import_node_path3 = __toESM(require("node:path"));
+
+// electron/menu.ts
+var import_electron = require("electron");
+
+// src/types.ts
+var PLATFORM_REGISTRY = [
+  { id: "muse", label: "Muse", homeUrl: "https://muse.ai", cookieDomain: ".muse.ai", museSpecificFeatures: true },
+  { id: "hark", label: "Hark", homeUrl: "https://hark.com", cookieDomain: ".hark.com", museSpecificFeatures: false },
+  { id: "custom", label: "\u81EA\u5B9A\u4E49\u7AD9\u70B9", homeUrl: "https://example.com", cookieDomain: "", museSpecificFeatures: false }
+];
+function accountPlatform(account) {
+  if (account.platform === "hark" || account.platform === "muse" || account.platform === "custom") return account.platform;
+  try {
+    const host = new URL(account.url).hostname.toLowerCase();
+    if (host === "hark.com" || host.endsWith(".hark.com")) return "hark";
+  } catch {
+  }
+  return "muse";
+}
+
+// electron/menu.ts
+function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
+  const account = store2.getAccount(accountId);
+  if (!account) return;
+  const runtime = viewManager2.getSnapshot().runtime[accountId];
+  const split = store2.getSplit();
+  const isSleeping = !runtime || runtime.status === "sleeping";
+  const isSecondary = split.enabled && split.secondaryId === accountId;
+  const setCooldown = (minutes, label) => {
+    void viewManager2.setAccountCooldown(accountId, minutes, label);
+  };
+  const template = [
+    {
+      label: isSecondary ? "\u5173\u95ED\u53F3\u4FA7\u5206\u5C4F" : "\u5728\u53F3\u4FA7\u5206\u5C4F\u6253\u5F00",
+      enabled: store2.getAccounts().length > 1,
+      click: () => {
+        if (isSecondary) {
+          void viewManager2.setSplitEnabled(false);
+        } else {
+          void viewManager2.setSplitEnabled(true, accountId);
+        }
+      }
+    },
+    {
+      label: "\u5728\u72EC\u7ACB\u7A97\u53E3\u6253\u5F00\uFF08\u526F\u5C4F\uFF09",
+      click: () => void viewManager2.popOutAccount(accountId)
+    },
+    {
+      label: "\u65B0\u5EFA\u5B50\u6807\u7B7E\u9875 (Ctrl+T)",
+      click: () => void viewManager2.createTab(accountId)
+    },
+    { type: "separator" },
+    {
+      label: "\u5237\u65B0\u9875\u9762",
+      click: () => viewManager2.reload(accountId, false)
+    },
+    {
+      label: "\u5F3A\u5236\u5237\u65B0\uFF08\u5FFD\u7565\u7F13\u5B58\uFF09",
+      click: () => viewManager2.reload(accountId, true)
+    },
+    {
+      label: account.muted ? "\u53D6\u6D88\u9759\u97F3" : "\u9759\u97F3\u6B64\u8D26\u53F7",
+      click: () => viewManager2.toggleMute(accountId)
+    },
+    {
+      label: account.pinned ? "\u53D6\u6D88\u9632\u4F11\u7720\u7F6E\u9876" : "\u7F6E\u9876\u9632\u4F11\u7720",
+      click: () => void viewManager2.updateAccount(accountId, { pinned: !account.pinned })
+    },
+    {
+      label: "\u989D\u5EA6\u51B7\u5374\u5012\u8BA1\u65F6",
+      submenu: [
+        { label: "30 \u5206\u949F\u540E\u63D0\u9192", click: () => setCooldown(30, "30 \u5206\u949F\u51B7\u5374") },
+        { label: "1 \u5C0F\u65F6\u540E\u63D0\u9192", click: () => setCooldown(60, "1 \u5C0F\u65F6\u51B7\u5374") },
+        { label: "3 \u5C0F\u65F6\u540E\u63D0\u9192", click: () => setCooldown(180, "3 \u5C0F\u65F6\u51B7\u5374") },
+        { label: "5 \u5C0F\u65F6\u540E\u63D0\u9192", click: () => setCooldown(300, "5 \u5C0F\u65F6\u51B7\u5374") },
+        { type: "separator" },
+        {
+          label: "\u6E05\u9664\u5012\u8BA1\u65F6",
+          enabled: Boolean(account.cooldownUntil),
+          click: () => setCooldown(null)
+        }
+      ]
+    },
+    {
+      label: isSleeping ? "\u5524\u9192\u8D26\u53F7" : "\u4F11\u7720\u91CA\u653E\u5185\u5B58",
+      click: () => {
+        if (isSleeping) {
+          void viewManager2.activateAccount(accountId);
+        } else {
+          viewManager2.hibernateAccount(accountId);
+        }
+      }
+    },
+    { type: "separator" },
+    {
+      label: accountPlatform(account) === "muse" ? "\u4ECE\u5F53\u524D\u9875\u9762\u540C\u6B65\u5F62\u8C61\u4E0E\u540D\u79F0" : "\u5F62\u8C61\u540C\u6B65\u4EC5\u652F\u6301 Muse \u8D26\u53F7",
+      enabled: !isSleeping && accountPlatform(account) === "muse",
+      click: () => void viewManager2.syncAccountProfile(accountId, true)
+    },
+    {
+      label: "\u7F16\u8F91\u8D26\u53F7\u8BBE\u7F6E\u2026",
+      click: () => {
+        mainWindow2.webContents.send("context:action", {
+          action: "edit",
+          accountId
+        });
+      }
+    },
+    {
+      label: "\u590D\u5236\u5907\u6CE8 / \u8D26\u53F7\u4FE1\u606F",
+      enabled: Boolean(account.note),
+      click: () => {
+        if (account.note) import_electron.clipboard.writeText(account.note);
+      }
+    },
+    {
+      label: "\u6253\u5F00\u5F00\u53D1\u8005\u5DE5\u5177",
+      enabled: !isSleeping,
+      click: () => viewManager2.openDevTools(accountId)
+    },
+    { type: "separator" },
+    {
+      label: "\u6E05\u9664\u6B64\u8D26\u53F7\u767B\u5F55\u7F13\u5B58\u2026",
+      click: async () => {
+        const res = await import_electron.dialog.showMessageBox(mainWindow2, {
+          type: "warning",
+          buttons: ["\u53D6\u6D88", "\u786E\u8BA4\u6E05\u9664"],
+          defaultId: 0,
+          cancelId: 0,
+          title: "\u6E05\u9664\u767B\u5F55\u7F13\u5B58",
+          message: `\u786E\u5B9A\u8981\u6E05\u9664\u300C${account.name}\u300D\u7684 Cookie \u4E0E\u672C\u5730\u7F13\u5B58\u5417\uFF1F`,
+          detail: "\u6E05\u9664\u540E\u9700\u8981\u91CD\u65B0\u767B\u5F55\u8BE5\u8D26\u53F7\uFF0C\u4E0D\u5F71\u54CD\u5176\u4ED6\u8D26\u53F7\u3002"
+        });
+        if (res.response === 1) {
+          await viewManager2.clearAccountSession(accountId);
+        }
+      }
+    },
+    {
+      label: "\u5220\u9664\u8D26\u53F7\u2026",
+      click: async () => {
+        const res = await import_electron.dialog.showMessageBox(mainWindow2, {
+          type: "warning",
+          buttons: ["\u53D6\u6D88", "\u5220\u9664"],
+          defaultId: 0,
+          cancelId: 0,
+          title: "\u5220\u9664\u8D26\u53F7",
+          message: `\u786E\u5B9A\u8981\u5220\u9664\u300C${account.name}\u300D\u5417\uFF1F`,
+          detail: "\u6B64\u64CD\u4F5C\u5C06\u4ECE\u5217\u8868\u79FB\u9664\u8BE5\u8D26\u53F7\u5E76\u5173\u95ED\u5176\u9875\u9762\u5B9E\u4F8B\u3002"
+        });
+        if (res.response === 1) {
+          viewManager2.deleteAccount(accountId);
+        }
+      }
+    }
+  ];
+  const menu = import_electron.Menu.buildFromTemplate(template);
+  menu.popup({ window: mainWindow2 });
+}
+function showWebContextMenu(ownerWindow, viewManager2, accountId, wc, params, allowSplitAndSubtab) {
+  const items = [];
+  if (params.isEditable) {
+    items.push(
+      { label: "\u64A4\u9500", role: "undo", enabled: params.editFlags.canUndo },
+      { label: "\u91CD\u505A", role: "redo", enabled: params.editFlags.canRedo },
+      { type: "separator" },
+      { label: "\u526A\u5207", role: "cut", enabled: params.editFlags.canCut },
+      { label: "\u590D\u5236", role: "copy", enabled: params.editFlags.canCopy },
+      { label: "\u7C98\u8D34", role: "paste", enabled: params.editFlags.canPaste },
+      { label: "\u5168\u9009", role: "selectAll" }
+    );
+  } else if (params.selectionText) {
+    items.push(
+      { label: "\u590D\u5236\u9009\u4E2D\u6587\u672C", role: "copy" },
+      { type: "separator" }
+    );
+  }
+  if (params.linkURL) {
+    if (allowSplitAndSubtab) {
+      items.push({
+        label: "\u5728\u5F53\u524D\u8D26\u53F7\u65B0\u6807\u7B7E\u9875\u6253\u5F00\u94FE\u63A5",
+        click: () => void viewManager2.createTab(accountId, params.linkURL)
+      });
+    }
+    items.push(
+      {
+        label: "\u5728\u7CFB\u7EDF\u9ED8\u8BA4\u6D4F\u89C8\u5668\u4E2D\u6253\u5F00\u94FE\u63A5",
+        click: () => void import_electron.shell.openExternal(params.linkURL)
+      },
+      {
+        label: "\u590D\u5236\u94FE\u63A5\u5730\u5740",
+        click: () => import_electron.clipboard.writeText(params.linkURL)
+      },
+      { type: "separator" }
+    );
+  }
+  if (params.mediaType === "image" && params.srcURL) {
+    items.push(
+      {
+        label: "\u590D\u5236\u56FE\u7247",
+        click: () => wc.copyImageAt(params.x, params.y)
+      },
+      {
+        label: "\u56FE\u7247\u53E6\u5B58\u4E3A\u2026",
+        click: () => wc.downloadURL(params.srcURL)
+      },
+      {
+        label: "\u590D\u5236\u56FE\u7247\u5730\u5740",
+        click: () => import_electron.clipboard.writeText(params.srcURL)
+      },
+      { type: "separator" }
+    );
+  }
+  items.push(
+    {
+      label: "\u540E\u9000",
+      enabled: wc.navigationHistory.canGoBack(),
+      click: () => wc.navigationHistory.goBack()
+    },
+    {
+      label: "\u524D\u8FDB",
+      enabled: wc.navigationHistory.canGoForward(),
+      click: () => wc.navigationHistory.goForward()
+    },
+    {
+      label: "\u91CD\u65B0\u52A0\u8F7D\u9875\u9762",
+      click: () => wc.reload()
+    },
+    { type: "separator" },
+    {
+      label: "\u68C0\u67E5\u5143\u7D20",
+      click: () => wc.inspectElement(params.x, params.y)
+    }
+  );
+  const menu = import_electron.Menu.buildFromTemplate(items);
+  menu.popup({ window: ownerWindow });
+}
+function buildTrayMenu(mainWindow2, store2, viewManager2, onLockApp, onQuit) {
+  const accounts = store2.getAccounts();
+  const activeId = store2.getAll().activeAccountId;
+  const hasPin = Boolean(store2.getSettings().pinHash);
+  const accountItems = accounts.map((acct) => ({
+    label: acct.name,
+    type: "radio",
+    checked: acct.id === activeId,
+    click: () => {
+      if (mainWindow2.isMinimized()) mainWindow2.restore();
+      mainWindow2.show();
+      mainWindow2.focus();
+      void viewManager2.activateAccount(acct.id);
+    }
+  }));
+  return import_electron.Menu.buildFromTemplate([
+    {
+      label: "\u663E\u793A MuseDesk \u4E3B\u7A97\u53E3",
+      click: () => {
+        if (mainWindow2.isMinimized()) mainWindow2.restore();
+        mainWindow2.show();
+        mainWindow2.focus();
+      }
+    },
+    { type: "separator" },
+    ...accountItems.length > 0 ? accountItems : [{ label: "\u6682\u65E0\u8D26\u53F7", enabled: false }],
+    { type: "separator" },
+    {
+      label: "\u4F11\u7720\u6240\u6709\u540E\u53F0\u8D26\u53F7",
+      click: () => viewManager2.hibernateInactive()
+    },
+    ...hasPin ? [
+      {
+        label: "\u7ACB\u5373\u9501\u5B9A\u5E94\u7528",
+        click: onLockApp
+      }
+    ] : [],
+    {
+      label: "\u68C0\u67E5\u66F4\u65B0\u2026",
+      click: () => {
+        if (mainWindow2.isMinimized()) mainWindow2.restore();
+        mainWindow2.show();
+        mainWindow2.focus();
+        mainWindow2.webContents.send("context:action", { action: "check-updates" });
+      }
+    },
+    {
+      label: "\u9000\u51FA MuseDesk",
+      click: onQuit
+    }
+  ]);
+}
+
+// electron/privacy.ts
+var import_electron2 = require("electron");
+var import_node_child_process = require("node:child_process");
+var import_node_crypto = __toESM(require("node:crypto"));
+var import_node_fs = __toESM(require("node:fs"));
+var import_node_os = __toESM(require("node:os"));
+var import_node_path = __toESM(require("node:path"));
+var import_node_util = require("node:util");
+var execFileAsync = (0, import_node_util.promisify)(import_node_child_process.execFile);
+var SKIPPED_PARTITION_DIRS = /* @__PURE__ */ new Set([
+  "Cache",
+  "Code Cache",
+  "GPUCache",
+  "DawnCache",
+  "GrShaderCache",
+  "ShaderCache",
+  "blob_storage"
+]);
+function hashPin(pin) {
+  const salt = import_node_crypto.default.randomBytes(16).toString("hex");
+  const derived = import_node_crypto.default.scryptSync(pin, salt, 32).toString("hex");
+  return `${salt}:${derived}`;
+}
+function verifyPin(pin, storedHash) {
+  if (!storedHash || !storedHash.includes(":")) return false;
+  const [salt, expectedHex] = storedHash.split(":");
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = import_node_crypto.default.scryptSync(pin, salt, 32);
+    const expected = Buffer.from(expectedHex, "hex");
+    if (derived.length !== expected.length) return false;
+    return import_node_crypto.default.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+function copyFilteredDir(src, dest) {
+  if (!import_node_fs.default.existsSync(src)) return;
+  import_node_fs.default.mkdirSync(dest, { recursive: true });
+  for (const entry of import_node_fs.default.readdirSync(src, { withFileTypes: true })) {
+    if (entry.isDirectory() && SKIPPED_PARTITION_DIRS.has(entry.name)) {
+      continue;
+    }
+    const srcPath = import_node_path.default.join(src, entry.name);
+    const destPath = import_node_path.default.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyFilteredDir(srcPath, destPath);
+    } else if (entry.isFile()) {
+      try {
+        import_node_fs.default.copyFileSync(srcPath, destPath);
+      } catch {
+      }
+    }
+  }
+}
+function escapePsLiteral(val) {
+  return val.replace(/'/g, "''");
+}
+async function backupEnvironment(mainWindow2) {
+  const defaultName = `MH-Env-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.zip`;
+  const saveRes = await import_electron2.dialog.showSaveDialog(mainWindow2, {
+    title: "\u5BFC\u51FA\u5B8C\u6574\u73AF\u5883\u5907\u4EFD\uFF08\u542B\u8D26\u53F7\u914D\u7F6E\u4E0E\u767B\u5F55\u72B6\u6001\uFF09",
+    defaultPath: import_node_path.default.join(import_electron2.app.getPath("documents"), defaultName),
+    filters: [{ name: "ZIP \u538B\u7F29\u5305", extensions: ["zip"] }]
+  });
+  if (saveRes.canceled || !saveRes.filePath) {
+    return { ok: false };
+  }
+  const userData = import_electron2.app.getPath("userData");
+  const tempRoot = import_node_fs.default.mkdtempSync(import_node_path.default.join(import_node_os.default.tmpdir(), "mh-backup-"));
+  try {
+    const cfgSrc = import_node_path.default.join(userData, "musedesk-config.json");
+    if (import_node_fs.default.existsSync(cfgSrc)) {
+      import_node_fs.default.copyFileSync(cfgSrc, import_node_path.default.join(tempRoot, "musedesk-config.json"));
+    }
+    const partSrc = import_node_path.default.join(userData, "Partitions");
+    if (import_node_fs.default.existsSync(partSrc)) {
+      copyFilteredDir(partSrc, import_node_path.default.join(tempRoot, "Partitions"));
+    }
+    if (import_node_fs.default.existsSync(saveRes.filePath)) {
+      import_node_fs.default.unlinkSync(saveRes.filePath);
+    }
+    const psCmd = `Compress-Archive -Path '${escapePsLiteral(tempRoot)}\\*' -DestinationPath '${escapePsLiteral(saveRes.filePath)}' -Force`;
+    await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psCmd], {
+      windowsHide: true
+    });
+    return { ok: true, path: saveRes.filePath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "\u73AF\u5883\u5907\u4EFD\u5931\u8D25"
+    };
+  } finally {
+    import_node_fs.default.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+async function restoreEnvironment(mainWindow2) {
+  const openRes = await import_electron2.dialog.showOpenDialog(mainWindow2, {
+    title: "\u9009\u62E9 MuseDesk \u5B8C\u6574\u73AF\u5883\u5907\u4EFD (.zip)",
+    filters: [{ name: "ZIP \u538B\u7F29\u5305", extensions: ["zip"] }],
+    properties: ["openFile"]
+  });
+  if (openRes.canceled || !openRes.filePaths[0]) {
+    return { ok: false };
+  }
+  const zipPath = openRes.filePaths[0];
+  const tempRoot = import_node_fs.default.mkdtempSync(import_node_path.default.join(import_node_os.default.tmpdir(), "musedesk-restore-"));
+  try {
+    const psCmd = `Expand-Archive -Path '${escapePsLiteral(zipPath)}' -DestinationPath '${escapePsLiteral(tempRoot)}' -Force`;
+    await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psCmd], {
+      windowsHide: true
+    });
+    const cfgExtracted = import_node_path.default.join(tempRoot, "musedesk-config.json");
+    if (!import_node_fs.default.existsSync(cfgExtracted)) {
+      return { ok: false, error: "\u65E0\u6548\u7684\u5907\u4EFD\u5305\uFF1A\u7F3A\u5C11 musedesk-config.json" };
+    }
+    try {
+      const parsed = JSON.parse(import_node_fs.default.readFileSync(cfgExtracted, "utf-8"));
+      if (!Array.isArray(parsed.accounts)) throw new Error("bad schema");
+    } catch {
+      return { ok: false, error: "\u65E0\u6548\u7684\u5907\u4EFD\u5305\uFF1A\u914D\u7F6E\u6587\u4EF6\u635F\u574F\u6216\u683C\u5F0F\u4E0D\u5BF9" };
+    }
+    const confirm = await import_electron2.dialog.showMessageBox(mainWindow2, {
+      type: "warning",
+      buttons: ["\u53D6\u6D88", "\u786E\u8BA4\u6062\u590D\u5E76\u91CD\u542F"],
+      defaultId: 0,
+      cancelId: 0,
+      title: "\u6062\u590D\u5B8C\u6574\u73AF\u5883",
+      message: "\u786E\u8BA4\u7528\u8BE5\u5907\u4EFD\u8986\u76D6\u5F53\u524D\u7684\u8D26\u53F7\u914D\u7F6E\u4E0E\u767B\u5F55\u72B6\u6001\u5417\uFF1F",
+      detail: "\u6062\u590D\u5B8C\u6210\u540E MuseDesk \u5C06\u81EA\u52A8\u91CD\u542F\u4EE5\u52A0\u8F7D\u65B0\u7684\u4F1A\u8BDD\u5206\u533A\u3002"
+    });
+    if (confirm.response !== 1) {
+      return { ok: false };
+    }
+    const userData = import_electron2.app.getPath("userData");
+    const currentCfg = import_node_path.default.join(userData, "musedesk-config.json");
+    if (import_node_fs.default.existsSync(currentCfg)) {
+      import_node_fs.default.copyFileSync(currentCfg, `${currentCfg}.pre-restore-${Date.now()}`);
+    }
+    import_node_fs.default.copyFileSync(cfgExtracted, currentCfg);
+    const partExtracted = import_node_path.default.join(tempRoot, "Partitions");
+    if (import_node_fs.default.existsSync(partExtracted)) {
+      const partDest = import_node_path.default.join(userData, "Partitions");
+      import_node_fs.default.rmSync(partDest, { recursive: true, force: true });
+      copyFilteredDir(partExtracted, partDest);
+    }
+    import_electron2.app.relaunch();
+    import_electron2.app.exit(0);
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "\u6062\u590D\u5907\u4EFD\u5931\u8D25"
+    };
+  } finally {
+    import_node_fs.default.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+var ENCRYPTED_CONFIG_FORMAT = "musedesk-encrypted-config";
+function encryptConfigJson(plainJson, password) {
+  if (!password || password.length < 8) throw new Error("\u52A0\u5BC6\u5BC6\u7801\u81F3\u5C11 8 \u4F4D");
+  const salt = import_node_crypto.default.randomBytes(16);
+  const iv = import_node_crypto.default.randomBytes(12);
+  const key = import_node_crypto.default.scryptSync(password, salt, 32);
+  const cipher = import_node_crypto.default.createCipheriv("aes-256-gcm", key, iv);
+  const data = Buffer.concat([cipher.update(plainJson, "utf-8"), cipher.final()]);
+  return JSON.stringify({
+    format: ENCRYPTED_CONFIG_FORMAT,
+    version: 1,
+    kdf: "scrypt",
+    cipher: "aes-256-gcm",
+    salt: salt.toString("base64"),
+    iv: iv.toString("base64"),
+    tag: cipher.getAuthTag().toString("base64"),
+    data: data.toString("base64")
+  }, null, 2);
+}
+function decryptConfigJson(envelopeJson, password) {
+  const parsed = JSON.parse(envelopeJson);
+  if (parsed.format !== ENCRYPTED_CONFIG_FORMAT) throw new Error("\u4E0D\u662F MH \u591A\u5F00\u52A0\u5BC6\u914D\u7F6E\u6587\u4EF6");
+  if (!password) throw new Error("\u8BF7\u8F93\u5165\u52A0\u5BC6\u5907\u4EFD\u5BC6\u7801");
+  const key = import_node_crypto.default.scryptSync(password, Buffer.from(parsed.salt, "base64"), 32);
+  const decipher = import_node_crypto.default.createDecipheriv("aes-256-gcm", key, Buffer.from(parsed.iv, "base64"));
+  decipher.setAuthTag(Buffer.from(parsed.tag, "base64"));
+  return Buffer.concat([
+    decipher.update(Buffer.from(parsed.data, "base64")),
+    decipher.final()
+  ]).toString("utf-8");
+}
+
+// electron/proxyTest.ts
+var import_electron3 = require("electron");
+async function testProxy(proxyUrl) {
+  const partition = "proxy-test";
+  const ses = import_electron3.session.fromPartition(partition);
+  try {
+    const trimmed = proxyUrl.trim();
+    if (trimmed) {
+      await ses.setProxy({ proxyRules: trimmed });
+    } else {
+      await ses.setProxy({ mode: "system" });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7e3);
+    const start = Date.now();
+    try {
+      const res = await ses.fetch("https://ipwho.is/", {
+        signal: controller.signal,
+        headers: { "User-Agent": "MuseDesk-ProxyCheck/1.1" }
+      });
+      const latencyMs = Date.now() - start;
+      if (!res.ok) {
+        return { ok: false, error: `HTTP ${res.status}` };
+      }
+      const data = await res.json();
+      const regionParts = [data.country_code || data.country, data.city].filter(Boolean);
+      return {
+        ok: true,
+        latencyMs,
+        ip: data.ip,
+        region: regionParts.join(" \xB7 ") || void 0
+      };
+    } catch {
+      const fallbackStart = Date.now();
+      const res2 = await ses.fetch("https://api.ipify.org?format=json", {
+        signal: controller.signal
+      });
+      const latencyMs = Date.now() - fallbackStart;
+      if (!res2.ok) {
+        return { ok: false, error: `HTTP ${res2.status}` };
+      }
+      const data2 = await res2.json();
+      return {
+        ok: true,
+        latencyMs,
+        ip: data2.ip
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "\u4EE3\u7406\u8FDE\u63A5\u5931\u8D25"
+    };
+  } finally {
+    try {
+      await ses.clearStorageData();
+    } catch {
+    }
+  }
+}
+
+// electron/store.ts
+var import_electron4 = require("electron");
+var import_node_crypto2 = __toESM(require("node:crypto"));
+var import_node_fs2 = __toESM(require("node:fs"));
+var import_node_path2 = __toESM(require("node:path"));
+var DEFAULT_SETTINGS = {
+  theme: "light",
+  sidebarCollapsed: false,
+  defaultUrl: "https://muse.ai",
+  globalProxyUrl: "",
+  autoHibernateMinutes: 30,
+  minimizeToTray: true,
+  globalShortcut: "Alt+Shift+M",
+  muteNotifications: false,
+  autoCheckUpdates: true,
+  enableMica: true,
+  pinHash: "",
+  autoLockMinutes: 0,
+  preloadAccounts: true,
+  dynamicAccent: true,
+  maxActiveAccounts: 6,
+  onlyKeepCurrentAlive: false
+};
+var DEFAULT_SPLIT = {
+  enabled: false,
+  primaryId: null,
+  secondaryId: null,
+  focusedPane: "primary",
+  ratio: 0.5
+};
+function createStarterAccounts() {
+  const now = Date.now();
+  return [
+    {
+      id: import_node_crypto2.default.randomUUID(),
+      platform: "muse",
+      name: "Muse 1",
+      url: "https://muse.ai",
+      color: "sage",
+      avatarText: "1",
+      note: "",
+      pinned: true,
+      proxyUrl: "",
+      zoomFactor: 1,
+      muted: false,
+      createdAt: now
+    },
+    {
+      id: import_node_crypto2.default.randomUUID(),
+      platform: "muse",
+      name: "Muse 2",
+      url: "https://muse.ai",
+      color: "amber",
+      avatarText: "2",
+      note: "",
+      pinned: false,
+      proxyUrl: "",
+      zoomFactor: 1,
+      muted: false,
+      createdAt: now + 1
+    }
+  ];
+}
+var ConfigStore = class {
+  filePath;
+  data;
+  constructor() {
+    this.filePath = import_node_path2.default.join(import_electron4.app.getPath("userData"), "musedesk-config.json");
+    this.data = this.load();
+  }
+  load() {
+    try {
+      if (import_node_fs2.default.existsSync(this.filePath)) {
+        const raw = import_node_fs2.default.readFileSync(this.filePath, "utf-8");
+        const parsed = JSON.parse(raw);
+        const accounts = (Array.isArray(parsed.accounts) ? parsed.accounts : []).map(
+          (a) => ({ ...a, platform: accountPlatform(a) })
+        );
+        const settings = { ...DEFAULT_SETTINGS, ...parsed.settings ?? {} };
+        const extensions = Array.isArray(parsed.extensions) ? parsed.extensions : [];
+        const split = { ...DEFAULT_SPLIT, ...parsed.split ?? {} };
+        const windowBounds = {
+          width: 1320,
+          height: 840,
+          ...parsed.windowBounds ?? {}
+        };
+        const activeAccountId = parsed.activeAccountId && accounts.some((a) => a.id === parsed.activeAccountId) ? parsed.activeAccountId : accounts[0]?.id ?? null;
+        return {
+          version: 1,
+          accounts,
+          settings,
+          extensions,
+          activeAccountId,
+          split,
+          windowBounds
+        };
+      }
+    } catch {
+      try {
+        if (import_node_fs2.default.existsSync(this.filePath)) {
+          import_node_fs2.default.renameSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`);
+        }
+      } catch {
+      }
+    }
+    const starter = createStarterAccounts();
+    const initial = {
+      version: 1,
+      accounts: starter,
+      settings: { ...DEFAULT_SETTINGS },
+      extensions: [],
+      activeAccountId: starter[0].id,
+      split: { ...DEFAULT_SPLIT, primaryId: starter[0].id, secondaryId: starter[1].id },
+      windowBounds: { width: 1320, height: 840 }
+    };
+    this.persist(initial);
+    return initial;
+  }
+  persist(target = this.data) {
+    try {
+      const dir = import_node_path2.default.dirname(this.filePath);
+      import_node_fs2.default.mkdirSync(dir, { recursive: true });
+      const tmpPath = `${this.filePath}.tmp`;
+      import_node_fs2.default.writeFileSync(tmpPath, JSON.stringify(target, null, 2), "utf-8");
+      import_node_fs2.default.renameSync(tmpPath, this.filePath);
+    } catch (err) {
+      console.error("Failed to persist MuseDesk config:", err);
+    }
+  }
+  getAll() {
+    return this.data;
+  }
+  getAccounts() {
+    return this.data.accounts;
+  }
+  getAccount(id) {
+    return this.data.accounts.find((a) => a.id === id);
+  }
+  createAccount(draft) {
+    const account = {
+      ...draft,
+      platform: accountPlatform(draft),
+      id: import_node_crypto2.default.randomUUID(),
+      createdAt: Date.now()
+    };
+    this.data.accounts = [...this.data.accounts, account];
+    this.persist();
+    return account;
+  }
+  updateAccount(id, patch) {
+    let updated;
+    this.data.accounts = this.data.accounts.map((a) => {
+      if (a.id !== id) return a;
+      updated = { ...a, ...patch, platform: accountPlatform({ ...a, ...patch }), id: a.id, createdAt: a.createdAt };
+      return updated;
+    });
+    if (updated) this.persist();
+    return updated;
+  }
+  deleteAccount(id) {
+    const prevLen = this.data.accounts.length;
+    this.data.accounts = this.data.accounts.filter((a) => a.id !== id);
+    if (this.data.accounts.length === prevLen) return false;
+    if (this.data.activeAccountId === id) {
+      this.data.activeAccountId = this.data.accounts[0]?.id ?? null;
+    }
+    if (this.data.split.primaryId === id) {
+      this.data.split.primaryId = this.data.accounts[0]?.id ?? null;
+    }
+    if (this.data.split.secondaryId === id) {
+      this.data.split.secondaryId = this.data.accounts.find((a) => a.id !== this.data.split.primaryId)?.id ?? null;
+      if (!this.data.split.secondaryId) {
+        this.data.split.enabled = false;
+      }
+    }
+    this.data.extensions = (this.data.extensions ?? []).map((ext) => ({
+      ...ext,
+      installedAccountIds: ext.installedAccountIds.filter((aid) => aid !== id)
+    }));
+    this.persist();
+    return true;
+  }
+  reorderAccounts(orderedIds) {
+    const map = new Map(this.data.accounts.map((a) => [a.id, a]));
+    const reordered = [];
+    for (const id of orderedIds) {
+      const item = map.get(id);
+      if (item) {
+        reordered.push(item);
+        map.delete(id);
+      }
+    }
+    for (const remaining of map.values()) {
+      reordered.push(remaining);
+    }
+    this.data.accounts = reordered;
+    this.persist();
+  }
+  setActiveAccountId(id) {
+    this.data.activeAccountId = id;
+    this.persist();
+  }
+  getSettings() {
+    return this.data.settings;
+  }
+  updateSettings(patch) {
+    this.data.settings = { ...this.data.settings, ...patch };
+    this.persist();
+    return this.data.settings;
+  }
+  getSplit() {
+    return this.data.split;
+  }
+  updateSplit(patch) {
+    const nextRatio = typeof patch.ratio === "number" ? Math.min(0.75, Math.max(0.25, patch.ratio)) : this.data.split.ratio;
+    this.data.split = { ...this.data.split, ...patch, ratio: nextRatio };
+    this.persist();
+    return this.data.split;
+  }
+  getWindowBounds() {
+    return this.data.windowBounds;
+  }
+  setWindowBounds(bounds) {
+    this.data.windowBounds = bounds;
+    this.persist();
+  }
+  exportConfig() {
+    return JSON.stringify(
+      {
+        version: 1,
+        accounts: this.data.accounts,
+        settings: this.data.settings,
+        extensions: this.data.extensions ?? []
+      },
+      null,
+      2
+    );
+  }
+  getExtensions() {
+    return this.data.extensions ?? [];
+  }
+  getExtension(id) {
+    return (this.data.extensions ?? []).find((e) => e.id === id);
+  }
+  addExtension(draft) {
+    const now = Date.now();
+    const ext = {
+      ...draft,
+      id: import_node_crypto2.default.randomUUID(),
+      createdAt: now,
+      updatedAt: now
+    };
+    this.data.extensions = [...this.data.extensions ?? [], ext];
+    this.persist();
+    return ext;
+  }
+  updateExtension(id, patch) {
+    let updated;
+    this.data.extensions = (this.data.extensions ?? []).map((ext) => {
+      if (ext.id !== id) return ext;
+      updated = {
+        ...ext,
+        ...patch,
+        id: ext.id,
+        createdAt: ext.createdAt,
+        updatedAt: Date.now()
+      };
+      return updated;
+    });
+    if (updated) this.persist();
+    return updated;
+  }
+  deleteExtension(id) {
+    const prev = this.data.extensions?.length ?? 0;
+    this.data.extensions = (this.data.extensions ?? []).filter((e) => e.id !== id);
+    if (this.data.extensions.length === prev) return false;
+    this.persist();
+    return true;
+  }
+  upsertExtensionsFromAudit(accountId, items) {
+    if (items.length === 0) return 0;
+    const current = [...this.data.extensions ?? []];
+    const now = Date.now();
+    let count = 0;
+    for (const draft of items) {
+      const idx = current.findIndex(
+        (e) => e.kind === draft.kind && e.name.trim().toLowerCase() === draft.name.trim().toLowerCase()
+      );
+      if (idx >= 0) {
+        const existing = current[idx];
+        const mergedIds = Array.from(
+          /* @__PURE__ */ new Set([...existing.installedAccountIds, accountId])
+        );
+        current[idx] = {
+          ...existing,
+          description: draft.description || existing.description,
+          mcpUrl: draft.mcpUrl || existing.mcpUrl,
+          mcpTransport: draft.mcpTransport || existing.mcpTransport,
+          mcpAuth: draft.mcpAuth || existing.mcpAuth,
+          mcpCommand: draft.mcpCommand || existing.mcpCommand,
+          skillContent: draft.skillContent || existing.skillContent,
+          installedAccountIds: mergedIds,
+          updatedAt: now
+        };
+      } else {
+        current.push({
+          ...draft,
+          id: import_node_crypto2.default.randomUUID(),
+          installedAccountIds: [accountId],
+          sourceAccountId: accountId,
+          createdAt: now,
+          updatedAt: now
+        });
+      }
+      count += 1;
+    }
+    this.data.extensions = current;
+    this.persist();
+    return count;
+  }
+  importConfig(jsonText) {
+    try {
+      const parsed = JSON.parse(jsonText);
+      if (!Array.isArray(parsed.accounts)) {
+        return { ok: false, error: "\u914D\u7F6E\u6587\u4EF6\u4E2D\u7F3A\u5C11 accounts \u6570\u7EC4" };
+      }
+      const imported = parsed.accounts.map((item, idx) => ({
+        id: typeof item.id === "string" && item.id ? item.id : import_node_crypto2.default.randomUUID(),
+        platform: accountPlatform({
+          platform: item.platform,
+          url: typeof item.url === "string" ? item.url : ""
+        }),
+        name: typeof item.name === "string" && item.name ? item.name : `Muse ${idx + 1}`,
+        url: typeof item.url === "string" && item.url ? item.url : DEFAULT_SETTINGS.defaultUrl,
+        color: item.color ?? "sage",
+        avatarText: typeof item.avatarText === "string" && item.avatarText ? item.avatarText.slice(0, 2) : String(idx + 1),
+        avatarUrl: typeof item.avatarUrl === "string" ? item.avatarUrl : void 0,
+        accentHexLight: typeof item.accentHexLight === "string" ? item.accentHexLight : void 0,
+        accentHexDark: typeof item.accentHexDark === "string" ? item.accentHexDark : void 0,
+        scheduledTasks: Array.isArray(item.scheduledTasks) ? item.scheduledTasks : void 0,
+        customName: Boolean(item.customName),
+        customAvatar: Boolean(item.customAvatar),
+        note: typeof item.note === "string" ? item.note : "",
+        pinned: Boolean(item.pinned),
+        proxyUrl: typeof item.proxyUrl === "string" ? item.proxyUrl : "",
+        zoomFactor: typeof item.zoomFactor === "number" ? item.zoomFactor : 1,
+        muted: Boolean(item.muted),
+        createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now() + idx
+      }));
+      this.data.accounts = imported;
+      if (parsed.settings && typeof parsed.settings === "object") {
+        this.data.settings = { ...this.data.settings, ...parsed.settings };
+      }
+      if (Array.isArray(parsed.extensions)) {
+        this.data.extensions = parsed.extensions;
+      }
+      this.data.activeAccountId = imported[0]?.id ?? null;
+      this.data.split = {
+        ...DEFAULT_SPLIT,
+        primaryId: imported[0]?.id ?? null,
+        secondaryId: imported[1]?.id ?? null
+      };
+      this.persist();
+      return { ok: true, count: imported.length };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "JSON \u89E3\u6790\u5931\u8D25"
+      };
+    }
+  }
+};
+
+// electron/updater.ts
+var import_electron5 = require("electron");
+var import_electron_updater = require("electron-updater");
+var GITHUB_OWNER = "fuckhw-bot";
+var GITHUB_REPO = "muse-desk-optimized";
+var RELEASES_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+var RELEASES_PAGE = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+function parseSemver(ver) {
+  const clean = ver.trim().replace(/^v/i, "").split("-")[0] ?? "0.0.0";
+  const parts = clean.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+}
+function isNewerVersion(candidate, current) {
+  const a = parseSemver(candidate);
+  const b = parseSemver(current);
+  for (let i = 0; i < 3; i++) {
+    if (a[i] > b[i]) return true;
+    if (a[i] < b[i]) return false;
+  }
+  return false;
+}
+function formatReleaseNotes(raw) {
+  if (!raw) return void 0;
+  let text = "";
+  if (typeof raw === "string") {
+    text = raw;
+  } else if (Array.isArray(raw)) {
+    text = raw.map(
+      (entry) => typeof entry === "object" && entry !== null && "note" in entry ? String(entry.note ?? "") : ""
+    ).filter(Boolean).join("\n");
+  }
+  const formatted = text.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li|h[1-6])>/gi, "\n").replace(/<li[^>]*>/gi, "\u2022 ").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, " ").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!formatted) return void 0;
+  return formatted.length > 1200 ? `${formatted.slice(0, 1200)}\u2026` : formatted;
+}
+var UpdateService = class {
+  mainWindow;
+  onBeforeInstall;
+  startupTimer = null;
+  state;
+  constructor(mainWindow2, onBeforeInstall) {
+    this.mainWindow = mainWindow2;
+    this.onBeforeInstall = onBeforeInstall;
+    const canAutoInstall = import_electron5.app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR;
+    this.state = {
+      status: "idle",
+      currentVersion: import_electron5.app.getVersion(),
+      canAutoInstall
+    };
+    if (canAutoInstall) {
+      this.wireAutoUpdater();
+    }
+  }
+  emitState(patch) {
+    this.state = { ...this.state, ...patch };
+    if (!this.mainWindow.isDestroyed()) {
+      this.mainWindow.webContents.send("update:state", this.state);
+    }
+    return this.state;
+  }
+  wireAutoUpdater() {
+    import_electron_updater.autoUpdater.autoDownload = false;
+    import_electron_updater.autoUpdater.autoInstallOnAppQuit = true;
+    import_electron_updater.autoUpdater.allowPrerelease = false;
+    import_electron_updater.autoUpdater.allowDowngrade = false;
+    import_electron_updater.autoUpdater.setFeedURL({
+      provider: "github",
+      owner: GITHUB_OWNER,
+      repo: GITHUB_REPO
+    });
+    import_electron_updater.autoUpdater.on("checking-for-update", () => {
+      this.emitState({ status: "checking", errorMessage: void 0 });
+    });
+    import_electron_updater.autoUpdater.on("update-available", (info) => {
+      this.emitState({
+        status: "available",
+        latestVersion: info.version,
+        releaseNotes: formatReleaseNotes(info.releaseNotes),
+        releaseUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/v${info.version}`,
+        checkedAt: Date.now(),
+        errorMessage: void 0
+      });
+    });
+    import_electron_updater.autoUpdater.on("update-not-available", (info) => {
+      this.emitState({
+        status: "up-to-date",
+        latestVersion: info.version,
+        releaseNotes: formatReleaseNotes(info.releaseNotes) ?? this.state.releaseNotes,
+        releaseUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/v${info.version}`,
+        checkedAt: Date.now(),
+        errorMessage: void 0
+      });
+    });
+    import_electron_updater.autoUpdater.on("download-progress", (progress) => {
+      this.emitState({
+        status: "downloading",
+        downloadPercent: Math.min(100, Math.max(0, Math.round(progress.percent))),
+        bytesPerSecond: progress.bytesPerSecond
+      });
+    });
+    import_electron_updater.autoUpdater.on("update-downloaded", (info) => {
+      this.emitState({
+        status: "downloaded",
+        latestVersion: info.version,
+        releaseNotes: formatReleaseNotes(info.releaseNotes) ?? this.state.releaseNotes,
+        downloadPercent: 100
+      });
+    });
+    import_electron_updater.autoUpdater.on("error", (err) => {
+      this.emitState({
+        status: "error",
+        errorMessage: err instanceof Error ? err.message : String(err),
+        checkedAt: Date.now()
+      });
+    });
+  }
+  getState() {
+    return this.state;
+  }
+  scheduleStartupCheck(enabled) {
+    if (!enabled) return;
+    if (this.startupTimer) clearTimeout(this.startupTimer);
+    this.startupTimer = setTimeout(() => {
+      void this.checkForUpdates(true);
+    }, 6e3);
+  }
+  async checkForUpdates(silentOnError = false) {
+    if (this.state.status === "downloading" || this.state.status === "downloaded") {
+      return this.state;
+    }
+    this.emitState({ status: "checking", errorMessage: void 0 });
+    if (this.state.canAutoInstall) {
+      try {
+        await import_electron_updater.autoUpdater.checkForUpdates();
+        return this.state;
+      } catch (err) {
+        if (silentOnError) {
+          return this.emitState({ status: "idle", errorMessage: void 0 });
+        }
+        return this.emitState({
+          status: "error",
+          errorMessage: err instanceof Error ? err.message : "\u68C0\u67E5\u66F4\u65B0\u5931\u8D25",
+          checkedAt: Date.now()
+        });
+      }
+    }
+    try {
+      const res = await import_electron5.net.fetch(RELEASES_API, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "MuseDesk-Updater"
+        }
+      });
+      if (!res.ok) {
+        throw new Error(`GitHub API HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const latest = (data.tag_name ?? "").replace(/^v/i, "");
+      if (latest && isNewerVersion(latest, this.state.currentVersion)) {
+        return this.emitState({
+          status: "available",
+          latestVersion: latest,
+          releaseNotes: formatReleaseNotes(data.body),
+          releaseUrl: data.html_url || RELEASES_PAGE,
+          checkedAt: Date.now(),
+          errorMessage: void 0
+        });
+      }
+      return this.emitState({
+        status: "up-to-date",
+        latestVersion: latest || this.state.currentVersion,
+        releaseNotes: formatReleaseNotes(data.body),
+        releaseUrl: data.html_url || RELEASES_PAGE,
+        checkedAt: Date.now(),
+        errorMessage: void 0
+      });
+    } catch (err) {
+      if (silentOnError) {
+        return this.emitState({ status: "idle", errorMessage: void 0 });
+      }
+      return this.emitState({
+        status: "error",
+        errorMessage: err instanceof Error ? err.message : "\u65E0\u6CD5\u8FDE\u63A5 GitHub \u68C0\u67E5\u66F4\u65B0\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u4EE3\u7406",
+        checkedAt: Date.now()
+      });
+    }
+  }
+  async downloadUpdate() {
+    if (!this.state.canAutoInstall) {
+      this.openReleasesPage(this.state.releaseUrl);
+      return;
+    }
+    if (this.state.status === "downloading" || this.state.status === "downloaded") {
+      return;
+    }
+    if (this.state.status !== "available") {
+      await this.checkForUpdates(false);
+      if (this.getState().status !== "available") return;
+    }
+    this.emitState({ status: "downloading", downloadPercent: 0, errorMessage: void 0 });
+    try {
+      await import_electron_updater.autoUpdater.downloadUpdate();
+    } catch (err) {
+      this.emitState({
+        status: "error",
+        errorMessage: err instanceof Error ? err.message : "\u4E0B\u8F7D\u66F4\u65B0\u5931\u8D25"
+      });
+    }
+  }
+  installUpdate() {
+    if (!this.state.canAutoInstall || this.state.status !== "downloaded") return;
+    this.onBeforeInstall();
+    import_electron_updater.autoUpdater.quitAndInstall(true, true);
+  }
+  openReleasesPage(url) {
+    const target = url || this.state.releaseUrl || RELEASES_PAGE;
+    const allowedPrefix = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
+    void import_electron5.shell.openExternal(target.startsWith(allowedPrefix) ? target : RELEASES_PAGE);
+  }
+  dispose() {
+    if (this.startupTimer) {
+      clearTimeout(this.startupTimer);
+      this.startupTimer = null;
+    }
+  }
+};
+
+// electron/viewManager.ts
+var import_electron8 = require("electron");
+var import_node_crypto3 = __toESM(require("node:crypto"));
+var import_node_os2 = __toESM(require("node:os"));
+
+// electron/colorExtract.ts
+var import_electron6 = require("electron");
+function rgbToHsl(r, g, b) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  switch (max) {
+    case rn:
+      h = (gn - bn) / d + (gn < bn ? 6 : 0);
+      break;
+    case gn:
+      h = (bn - rn) / d + 2;
+      break;
+    default:
+      h = (rn - gn) / d + 4;
+      break;
+  }
+  return [h / 6, s, l];
+}
+function hslToHex(h, s, l) {
+  const hue2rgb = (p, q, t) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  let r;
+  let g;
+  let b;
+  if (s === 0) {
+    r = g = b = l;
+  } else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    r = hue2rgb(p, q, h + 1 / 3);
+    g = hue2rgb(p, q, h);
+    b = hue2rgb(p, q, h - 1 / 3);
+  }
+  const toHex = (v) => Math.round(Math.max(0, Math.min(255, v * 255))).toString(16).padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+function extractAccentFromDataUrl(dataUrl) {
+  if (!dataUrl || !dataUrl.startsWith("data:image/")) return null;
+  try {
+    const img = import_electron6.nativeImage.createFromDataURL(dataUrl);
+    if (img.isEmpty()) return null;
+    const thumb = img.resize({ width: 24, height: 24 });
+    const bitmap = thumb.toBitmap();
+    if (!bitmap || bitmap.length < 4) return null;
+    const BINS = 24;
+    const weights = new Float64Array(BINS);
+    const hueSin = new Float64Array(BINS);
+    const hueCos = new Float64Array(BINS);
+    const satSum = new Float64Array(BINS);
+    for (let i = 0; i + 3 < bitmap.length; i += 4) {
+      const b = bitmap[i];
+      const g = bitmap[i + 1];
+      const r = bitmap[i + 2];
+      const a = bitmap[i + 3];
+      if (a < 180) continue;
+      const [h, s, l] = rgbToHsl(r, g, b);
+      if (l > 0.88 || l < 0.14 || s < 0.18) continue;
+      const bin = Math.min(BINS - 1, Math.floor(h * BINS));
+      const weight = s * (1 - Math.abs(l - 0.5) * 0.6);
+      const rad = h * Math.PI * 2;
+      weights[bin] += weight;
+      hueSin[bin] += Math.sin(rad) * weight;
+      hueCos[bin] += Math.cos(rad) * weight;
+      satSum[bin] += s * weight;
+    }
+    let bestBin = -1;
+    let bestWeight = 0;
+    for (let i = 0; i < BINS; i++) {
+      if (weights[i] > bestWeight) {
+        bestWeight = weights[i];
+        bestBin = i;
+      }
+    }
+    if (bestBin === -1 || bestWeight <= 0) return null;
+    let avgAngle = Math.atan2(hueSin[bestBin], hueCos[bestBin]);
+    if (avgAngle < 0) avgAngle += Math.PI * 2;
+    const avgHue = avgAngle / (Math.PI * 2);
+    const avgSat = satSum[bestBin] / bestWeight;
+    const lightHex = hslToHex(avgHue, clamp(avgSat, 0.36, 0.56), 0.37);
+    const darkHex = hslToHex(avgHue, clamp(avgSat, 0.36, 0.52), 0.7);
+    return { lightHex, darkHex };
+  } catch {
+    return null;
+  }
+}
+
+// electron/extensions.ts
+var AUDIT_EXTENSIONS_PROMPT = [
+  "\u8BF7\u76D8\u70B9\u4F60\u5F53\u524D\u8D26\u53F7\u73AF\u5883\u4E0B\u5DF2\u7ECF\u5B89\u88C5\u6216\u914D\u7F6E\u7684\u6240\u6709\u81EA\u5B9A\u4E49\u5DE5\u5177\u3001Skill\uFF08\u6280\u80FD\u6587\u6863\uFF09\u4EE5\u53CA\u81EA\u5B9A\u4E49 Connector / MCP \u670D\u52A1\uFF08\u4E0D\u8981\u5305\u542B\u5B98\u65B9\u81EA\u5E26\u9ED8\u8BA4\u80FD\u529B\uFF0C\u4E5F\u7EDD\u4E0D\u8981\u8F93\u51FA\u4EFB\u4F55 API Key\u3001Token\u3001Cookie\u3001\u5BC6\u7801\u7B49\u654F\u611F\u51ED\u8BC1\uFF09\u3002",
+  "\u8BF7\u4E25\u683C\u4EC5\u7528\u4E00\u4E2A ```json \u4EE3\u7801\u5757\u8F93\u51FA JSON \u6570\u7EC4\uFF08\u4E0D\u8981\u6709\u591A\u4F59\u8BF4\u660E\uFF09\uFF0C\u6BCF\u4E00\u9879\u683C\u5F0F\u5982\u4E0B\uFF1A",
+  "```json",
+  "[",
+  "  {",
+  '    "kind": "skill",',
+  '    "name": "\u6280\u80FD\u540D\u79F0",',
+  '    "description": "\u4E00\u53E5\u8BDD\u7528\u9014\u8BF4\u660E",',
+  '    "skillContent": "\u5B8C\u6574\u7684 SKILL.md \u6216\u6838\u5FC3\u6307\u4EE4\u6B65\u9AA4\uFF08\u82E5\u65E0\u8BE6\u7EC6\u6587\u672C\u53EF\u586B\u7B80\u8981\u6D41\u7A0B\uFF09"',
+  "  },",
+  "  {",
+  '    "kind": "mcp",',
+  '    "name": "MCP \u6216 Connector \u540D\u79F0",',
+  '    "description": "\u4E00\u53E5\u8BDD\u7528\u9014\u8BF4\u660E",',
+  '    "mcpUrl": "\u8FDC\u7A0B\u670D\u52A1\u586B https://...\uFF0C\u672C\u5730 VM \u5B89\u88C5\u7684\u5DE5\u5177\u7559\u7A7A",',
+  '    "mcpTransport": "streamable-http | sse | stdio",',
+  '    "mcpCommand": "\u82E5\u4E3A stdio/\u672C\u5730\u5DE5\u5177\u53EF\u586B\u5B89\u88C5\u6216\u542F\u52A8\u547D\u4EE4\uFF08\u5982 npx / \u4E8C\u8FDB\u5236\u8DEF\u5F84\uFF09\uFF0C\u8FDC\u7A0B\u7559\u7A7A",',
+  '    "mcpAuth": "oauth"',
+  "  }",
+  "]",
+  "```",
+  "\u5982\u679C\u5F53\u524D\u6CA1\u6709\u5B89\u88C5\u4EFB\u4F55\u81EA\u5B9A\u4E49 Skill \u6216 MCP\uFF0C\u8BF7\u8F93\u51FA\u7A7A\u6570\u7EC4 `[]`\u3002"
+].join("\n");
+function parseAuditReply(replyText, accountId) {
+  const trimmed = replyText.trim();
+  if (!trimmed) return [];
+  let jsonCandidate = "";
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    jsonCandidate = fenced[1].trim();
+  } else {
+    const start = trimmed.indexOf("[");
+    const end = trimmed.lastIndexOf("]");
+    if (start !== -1 && end > start) {
+      jsonCandidate = trimmed.slice(start, end + 1);
+    }
+  }
+  if (!jsonCandidate) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonCandidate);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const results = [];
+  for (const raw of parsed) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw;
+    const kind = item.kind === "mcp" || item.kind === "skill" ? item.kind : null;
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    if (!kind || !name) continue;
+    const description = typeof item.description === "string" ? item.description.trim() : "";
+    const mcpUrl = kind === "mcp" && typeof item.mcpUrl === "string" && item.mcpUrl.trim() ? item.mcpUrl.trim() : void 0;
+    const mcpTransport = kind === "mcp" && (item.mcpTransport === "streamable-http" || item.mcpTransport === "sse" || item.mcpTransport === "stdio") ? item.mcpTransport : kind === "mcp" ? mcpUrl ? "streamable-http" : "stdio" : void 0;
+    const mcpAuth = kind === "mcp" && (item.mcpAuth === "oauth" || item.mcpAuth === "api-key" || item.mcpAuth === "none") ? item.mcpAuth : kind === "mcp" ? mcpUrl ? "oauth" : "none" : void 0;
+    const mcpCommand = kind === "mcp" && typeof item.mcpCommand === "string" && item.mcpCommand.trim() ? item.mcpCommand.trim() : void 0;
+    const skillContent = kind === "skill" && typeof item.skillContent === "string" ? item.skillContent.trim() : void 0;
+    results.push({
+      kind,
+      name,
+      description,
+      mcpUrl,
+      mcpTransport,
+      mcpAuth,
+      mcpCommand,
+      skillContent,
+      installedAccountIds: [accountId],
+      sourceAccountId: accountId
+    });
+  }
+  return results;
+}
+function buildSyncPrompt(ext) {
+  if (ext.kind === "mcp") {
+    if (ext.mcpUrl?.trim()) {
+      const transportLabel = ext.mcpTransport === "sse" ? "remote SSE" : "remote streamable HTTP";
+      const authLabel = ext.mcpAuth === "api-key" ? "API Key / Bearer Token" : ext.mcpAuth === "none" ? "None" : "OAuth";
+      return [
+        "Create a Custom Connector for a new remote MCP server, then connect to it:",
+        `Name: ${ext.name}`,
+        `Transport: ${transportLabel}`,
+        `URL: ${ext.mcpUrl}`,
+        `Auth: ${authLabel}`,
+        ext.description ? `Purpose: ${ext.description}` : ""
+      ].filter(Boolean).join("\n");
+    }
+    return [
+      `\u8BF7\u5E2E\u6211\u5728\u4F60\u5F53\u524D\u7684\u4E91\u7AEF\u73AF\u5883\u4E2D\u5B89\u88C5\u5E76\u914D\u7F6E\u540C\u540D\u672C\u5730 / stdio MCP \u5DE5\u5177\uFF1A\u300C${ext.name}\u300D`,
+      ext.description ? `\u529F\u80FD\u4E0E\u7248\u672C\u8BF4\u660E\uFF1A${ext.description}` : "",
+      ext.mcpCommand ? `\u5B89\u88C5/\u542F\u52A8\u65B9\u5F0F\u53C2\u8003\uFF1A${ext.mcpCommand}` : "",
+      "\u8BF7\u4F60\u5728\u5F53\u524D\u73AF\u5883\u4E2D\u81EA\u52A8\u68C0\u7D22\u6216\u5B89\u88C5\u8BE5\u5DE5\u5177\u5E76\u5B8C\u6210 MCP \u6CE8\u518C\uFF0C\u914D\u7F6E\u5B8C\u6210\u540E\u544A\u8BC9\u6211\u72B6\u6001\u3002"
+    ].filter(Boolean).join("\n");
+  }
+  return [
+    `\u8BF7\u5E2E\u6211\u5728\u4F60\u5F53\u524D\u7684\u73AF\u5883\u4E2D\u5B89\u88C5\u5E76\u4FDD\u5B58\u4EE5\u4E0B\u81EA\u5B9A\u4E49\u6280\u80FD\uFF08Skill\uFF09\uFF1A\u300C${ext.name}\u300D`,
+    ext.description ? `\u7528\u9014\u8BF4\u660E\uFF1A${ext.description}` : "",
+    "\u8BF7\u5C06\u4E0B\u9762\u5B8C\u6574\u7684 SKILL.md \u89C4\u5219\u4FDD\u5B58\u4E3A\u6301\u4E45\u5316 Skill\uFF0C\u5E76\u5728\u540E\u7EED\u5BF9\u8BDD\u4E2D\u6309\u6B64\u89C4\u8303\u89E6\u53D1\u6267\u884C\uFF1A",
+    "```markdown",
+    ext.skillContent?.trim() || `# ${ext.name}
+
+${ext.description}`,
+    "```"
+  ].filter(Boolean).join("\n");
+}
+function buildBatchSyncPrompt(extensions) {
+  const remoteMcps = extensions.filter(
+    (e) => e.kind === "mcp" && Boolean(e.mcpUrl?.trim())
+  );
+  const localMcps = extensions.filter(
+    (e) => e.kind === "mcp" && !e.mcpUrl?.trim()
+  );
+  const skills = extensions.filter((e) => e.kind === "skill");
+  const sections = [
+    `\u8BF7\u5E2E\u6211\u6279\u91CF\u5728\u4F60\u5F53\u524D\u8D26\u53F7\u73AF\u5883\u4E2D\u5B89\u88C5\u5E76\u914D\u7F6E\u4EE5\u4E0B ${remoteMcps.length + localMcps.length + skills.length} \u9879\u6269\u5C55\u80FD\u529B\uFF08\u5982\u9700 OAuth \u6388\u6743\u6216\u786E\u8BA4\u5B89\u88C5\u8BF7\u63D0\u793A\u6211\uFF09\uFF1A`
+  ];
+  if (remoteMcps.length > 0) {
+    sections.push(
+      "",
+      `### \u4E00\u3001\u8FDC\u7A0B MCP / Custom Connectors\uFF08\u5171 ${remoteMcps.length} \u9879\uFF09`
+    );
+    remoteMcps.forEach((ext, i) => {
+      const transportLabel = ext.mcpTransport === "sse" ? "remote SSE" : "remote streamable HTTP";
+      const authLabel = ext.mcpAuth === "api-key" ? "API Key / Bearer Token" : ext.mcpAuth === "none" ? "None" : "OAuth";
+      sections.push(
+        `${i + 1}. Name: ${ext.name}`,
+        `   Transport: ${transportLabel}`,
+        `   URL: ${ext.mcpUrl}`,
+        `   Auth: ${authLabel}`,
+        ...ext.description ? [`   Purpose: ${ext.description}`] : []
+      );
+    });
+  }
+  if (localMcps.length > 0) {
+    sections.push(
+      "",
+      `### \u672C\u5730 / VM \u5185\u7F6E MCP \u5DE5\u5177\uFF08\u5171 ${localMcps.length} \u9879\uFF0C\u8BF7\u5728\u5F53\u524D\u73AF\u5883\u5185\u5B89\u88C5\u5E76\u914D\u7F6E\u597D\uFF09`
+    );
+    localMcps.forEach((ext, i) => {
+      sections.push(
+        `${i + 1}. \u540D\u79F0\uFF1A${ext.name}`,
+        ...ext.description ? [`   \u8BF4\u660E\uFF1A${ext.description}`] : [],
+        ...ext.mcpCommand ? [`   \u5B89\u88C5/\u542F\u52A8\u65B9\u5F0F\uFF1A${ext.mcpCommand}`] : []
+      );
+    });
+  }
+  if (skills.length > 0) {
+    sections.push(
+      "",
+      `### \u81EA\u5B9A\u4E49 Skills\uFF08\u5171 ${skills.length} \u9879\uFF0C\u8BF7\u4FDD\u5B58\u4E3A\u6301\u4E45\u5316 Skill\uFF09`
+    );
+    skills.forEach((ext, i) => {
+      sections.push(
+        `${i + 1}. Skill \u540D\u79F0\uFF1A${ext.name}`,
+        ...ext.description ? [`   \u7528\u9014\u8BF4\u660E\uFF1A${ext.description}`] : [],
+        "```markdown",
+        ext.skillContent?.trim() || `# ${ext.name}
+
+${ext.description}`,
+        "```"
+      );
+    });
+  }
+  return sections.join("\n");
+}
+
+// electron/profileSync.ts
+var import_electron7 = require("electron");
+var EXTRACT_PROFILE_SCRIPT = `(() => {
+  const BAD_NAME_RE = /^(muse|muse\\s*ai|musedam|home|settings|profile|account|login|sign\\s*in|sign\\s*up|register|welcome|chat|new\\s*chat|connected|disconnected|connecting|online|offline|\u5DF2\u8FDE\u63A5|\u672A\u8FDE\u63A5|\u8FDE\u63A5\u4E2D|\u5728\u7EBF|\u79BB\u7EBF|\u804A\u5929|\u901A\u8BDD|\u9080\u8BF7|\u6D88\u606F|\u767B\u5F55|\u6CE8\u518C|\u9996\u9875|\u8BBE\u7F6E|\u4E2A\u4EBA\u4E2D\u5FC3|\u8D26\u53F7|\u6211\u7684|\u6574\u7406\u90AE\u4EF6|\u5199\u4E00\u5C01\u90AE\u4EF6|\u603B\u7ED3\u6587\u6863|\u7FFB\u8BD1|\u6DA6\u8272)$/i;
+  const SLOGAN_RE = /^(muse[\\s,\uFF0C\\-\xB7:\uFF1A]|.*\u52A9\u4F60\u529E\u59A5|.*personal\\s*ai)/i;
+  const STATUS_RE = /^(\u5DF2\u8FDE\u63A5|\u672A\u8FDE\u63A5|\u8FDE\u63A5\u4E2D|\u5728\u7EBF|\u79BB\u7EBF|Connected|Disconnected|Connecting|Online|Offline)$/i;
+
+  const CLEAN = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+  const isValidName = (s) => {
+    const t = CLEAN(s);
+    if (!t || t.length < 1 || t.length > 28) return false;
+    if (BAD_NAME_RE.test(t) || SLOGAN_RE.test(t)) return false;
+    if (/[\uFF0C\u3002\uFF01\uFF1F!?]/.test(t)) return false;
+    if (/^https?:\\/\\//i.test(t)) return false;
+    if (/^\\d+$/.test(t)) return false;
+    return true;
+  };
+
+  const isVisibleEl = (el) => {
+    if (!el) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+
+  const hasCircularRadius = (el, w, h) => {
+    let cur = el;
+    for (let i = 0; i < 4 && cur; i++) {
+      const br = window.getComputedStyle(cur).borderRadius || '';
+      if (br.includes('%')) {
+        const pct = parseFloat(br);
+        if (pct >= 40) return true;
+      }
+      const px = parseFloat(br);
+      if (!Number.isNaN(px) && px >= Math.min(w, h) * 0.38) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+
+  const getBgImageUrl = (el) => {
+    const bg = window.getComputedStyle(el).backgroundImage || '';
+    const m = bg.match(/url\\(["']?([^"')]+)["']?\\)/i);
+    if (!m) return '';
+    try {
+      return new URL(m[1], window.location.href).href;
+    } catch {
+      return m[1];
+    }
+  };
+
+  const toRectObj = (r) => ({
+    x: Math.max(0, Math.round(r.left)),
+    y: Math.max(0, Math.round(r.top)),
+    width: Math.round(r.width),
+    height: Math.round(r.height),
+  });
+
+  const captureMedia = (el, rect) => {
+    const tag = el.tagName.toLowerCase();
+    const avatarRect = toRectObj(rect);
+    if (tag === 'img') {
+      const rawSrc = el.currentSrc || el.getAttribute('src') || '';
+      if (!rawSrc || rawSrc.startsWith('data:image/svg+xml')) return { avatarRect };
+      let resolvedSrc = rawSrc;
+      try {
+        resolvedSrc = new URL(rawSrc, window.location.href).href;
+      } catch {}
+      if (el.complete && el.naturalWidth > 0) {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = 128;
+          canvas.height = 128;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            const scale = Math.max(128 / el.naturalWidth, 128 / el.naturalHeight);
+            const dw = el.naturalWidth * scale;
+            const dh = el.naturalHeight * scale;
+            ctx.drawImage(el, (128 - dw) / 2, (128 - dh) / 2, dw, dh);
+            return { avatarDataUrl: canvas.toDataURL('image/jpeg', 0.9), avatarRect };
+          }
+        } catch {
+          // Cross-origin tainted canvas: fall back to main-process fetch or capturePage
+        }
+      }
+      return { avatarSrc: resolvedSrc, avatarRect };
+    }
+    if (tag === 'canvas' || tag === 'video') {
+      try {
+        if (tag === 'video' && el.readyState < 2) return { avatarRect };
+        const sw = tag === 'video' ? el.videoWidth : el.width;
+        const sh = tag === 'video' ? el.videoHeight : el.height;
+        if (!sw || !sh) return { avatarRect };
+        const canvas = document.createElement('canvas');
+        canvas.width = 128;
+        canvas.height = 128;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const scale = Math.max(128 / sw, 128 / sh);
+          const dw = sw * scale;
+          const dh = sh * scale;
+          ctx.drawImage(el, (128 - dw) / 2, (128 - dh) / 2, dw, dh);
+          return { avatarDataUrl: canvas.toDataURL('image/jpeg', 0.9), avatarRect };
+        }
+      } catch {}
+      return { avatarRect };
+    }
+    const bgUrl = getBgImageUrl(el);
+    if (bgUrl && !bgUrl.startsWith('data:image/svg+xml')) {
+      return { avatarSrc: bgUrl, avatarRect };
+    }
+    return { avatarRect };
+  };
+
+  const getMediaCandidates = (root, minSize = 40, maxSize = 280) => {
+    const out = [];
+    const nodes = root.querySelectorAll('img, canvas, video, [style*="background-image"]');
+    for (const el of nodes) {
+      if (!isVisibleEl(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < minSize || r.height < minSize || r.width > maxSize || r.height > maxSize) continue;
+      const ratio = r.width / r.height;
+      if (ratio < 0.7 || ratio > 1.4) continue;
+      const sig = ((el.alt || '') + ' ' + (el.className || '') + ' ' + (el.getAttribute('src') || '')).toLowerCase();
+      if (/favicon|brand-logo|site-logo|wordmark|qr-code|qrcode/i.test(sig)) continue;
+      const circular = hasCircularRadius(el, r.width, r.height);
+      const area = r.width * r.height;
+      out.push({ el, rect: r, circular, area });
+    }
+    return out;
+  };
+
+  // Enumerate all visible text nodes via TreeWalker (handles siblings like <svg> + "\u5DF2\u8FDE\u63A5")
+  const collectTextNodes = (root) => {
+    const items = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || !isVisibleEl(parent)) continue;
+      const text = CLEAN(node.nodeValue);
+      if (!text) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rect = range.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      items.push({ el: parent, text, rect });
+    }
+    return items;
+  };
+
+  const allTextNodes = collectTextNodes(document.body);
+
+  // Extract scheduled tasks from right-hand panel ("2\u9879\u9884\u5B9A\u4EFB\u52A1" / "Scheduled tasks")
+  let scheduledTasks = undefined;
+  try {
+    const taskHeader = allTextNodes.find((n) =>
+      /^(\\d+\\s*\u9879\u9884\u5B9A\u4EFB\u52A1|\u9884\u5B9A\u4EFB\u52A1|Scheduled\\s*tasks?)$/i.test(n.text)
+    );
+    if (taskHeader) {
+      let panel = taskHeader.el.parentElement;
+      for (let d = 0; d < 4 && panel; d++) {
+        const pr = panel.getBoundingClientRect();
+        if (pr.height >= 120 && pr.width <= 520) break;
+        panel = panel.parentElement;
+      }
+      if (panel) {
+        const sectionTexts = collectTextNodes(panel)
+          .filter(
+            (n) =>
+              n.rect.top > taskHeader.rect.bottom + 2 &&
+              n.rect.top < taskHeader.rect.bottom + 360 &&
+              !/^(\u67E5\u770B\u6240\u6709\u9884\u5B9A\u4EFB\u52A1|\u4ECA\u5929|\u6628\u5929|Today|Yesterday)$/i.test(n.text)
+          )
+          .sort((a, b) => a.rect.top - b.rect.top);
+
+        // Stop if we hit "\u67E5\u770B\u6240\u6709\u9884\u5B9A\u4EFB\u52A1" or "\u4ECA\u5929"
+        const stopNode = collectTextNodes(panel).find((n) =>
+          /^(\u67E5\u770B\u6240\u6709\u9884\u5B9A\u4EFB\u52A1|\u4ECA\u5929|Today)$/i.test(n.text)
+        );
+        const maxTop = stopNode ? stopNode.rect.top - 2 : taskHeader.rect.bottom + 320;
+        const scoped = sectionTexts.filter((n) => n.rect.top < maxTop);
+
+        const tasks = [];
+        let current = null;
+        for (const item of scoped) {
+          const isTime = /(\u660E\u5929|\u4ECA\u5929|\u540E\u5929|\u5468[\u4E00\u4E8C\u4E09\u56DB\u4E94\u516D\u65E5\u5929]|\\d{1,2}:\\d{2}|\\d+\u6708\\d+\u65E5|AM|PM)/i.test(item.text);
+          const isFreq = /^(\u6BCF\u65E5|\u6BCF\u5929|\u6BCF\u5468|\u6BCF\u6708|\u4E00\u6B21|\u5DE5\u4F5C\u65E5|Daily|Weekly|Monthly|Once)$/i.test(item.text);
+          if (!isTime && !isFreq) {
+            if (current && current.title) tasks.push(current);
+            current = { title: item.text, timeText: '' };
+          } else if (current) {
+            if (isTime && !current.timeText) current.timeText = item.text;
+            else if (isFreq && !current.frequency) current.frequency = item.text;
+          }
+          if (tasks.length >= 12) break;
+        }
+        if (current && current.title) tasks.push(current);
+        scheduledTasks = tasks;
+      }
+    }
+  } catch {}
+
+  // Layout A: Wide right profile panel anchored by status text ("\u5DF2\u8FDE\u63A5" / "Connected" etc.)
+  for (const item of allTextNodes) {
+    if (!STATUS_RE.test(item.text)) continue;
+    let card = item.el.parentElement;
+    for (let depth = 0; depth < 6 && card; depth++) {
+      const cr = card.getBoundingClientRect();
+      if (cr.width <= 560 && cr.height <= 520) {
+        const media = getMediaCandidates(card, 44, 260)
+          .filter((m) => m.rect.bottom <= item.rect.top + 12)
+          .sort((a, b) => (b.circular ? 1 : 0) - (a.circular ? 1 : 0) || b.area - a.area);
+
+        if (media.length > 0) {
+          const bestAvatar = media[0];
+          const captured = captureMedia(bestAvatar.el, bestAvatar.rect);
+
+          const cardTexts = collectTextNodes(card)
+            .filter(
+              (n) =>
+                n.rect.top >= bestAvatar.rect.bottom - 8 &&
+                n.rect.bottom <= item.rect.top + 6 &&
+                isValidName(n.text)
+            )
+            .sort((a, b) => a.rect.top - b.rect.top);
+
+          const matchedName = cardTexts[0]?.text || '';
+          if (captured || matchedName || scheduledTasks) {
+            return {
+              name: matchedName || undefined,
+              scheduledTasks,
+              ...(captured || {}),
+            };
+          }
+        }
+      }
+      card = card.parentElement;
+    }
+  }
+
+  // Layout B: Split-Screen / narrow header portrait + name pill (only when chat composer is present)
+  const hasComposer = Array.from(
+    document.querySelectorAll('textarea, [contenteditable="true"], input')
+  ).some((el) => {
+    if (!isVisibleEl(el)) return false;
+    const r = el.getBoundingClientRect();
+    const ph = ((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+    return r.top >= window.innerHeight * 0.45 && (el.tagName.toLowerCase() !== 'input' || /\u6D88\u606F|message|ask|chat/i.test(ph));
+  });
+
+  if (hasComposer) {
+    const centerX = window.innerWidth / 2;
+    const headerMedia = getMediaCandidates(document.body, 32, 96)
+      .filter((m) => {
+        if (!m.circular) return false;
+        if (m.rect.top < 0 || m.rect.top > 95) return false;
+        const mCenter = m.rect.left + m.rect.width / 2;
+        return Math.abs(mCenter - centerX) <= window.innerWidth * 0.28;
+      })
+      .sort((a, b) => b.area - a.area);
+
+    if (headerMedia.length > 0) {
+      const best = headerMedia[0];
+      const captured = captureMedia(best.el, best.rect);
+      const avatarCenterX = best.rect.left + best.rect.width / 2;
+
+      let bestName = '';
+      let bestDist = Infinity;
+      for (const item of allTextNodes) {
+        if (!isValidName(item.text)) continue;
+        const dy = item.rect.top - best.rect.bottom;
+        if (dy < -4 || dy > 44) continue;
+        const itemCenterX = item.rect.left + item.rect.width / 2;
+        const dx = Math.abs(itemCenterX - avatarCenterX);
+        if (dx > 110) continue;
+        const dist = dy + dx * 0.5;
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestName = item.text;
+        }
+      }
+
+      if (captured || bestName || scheduledTasks) {
+        return {
+          name: bestName || undefined,
+          scheduledTasks,
+          ...(captured || {}),
+        };
+      }
+    }
+  }
+
+  if (scheduledTasks) {
+    return { scheduledTasks };
+  }
+
+  return null;
+})()`;
+async function imageUrlToDataUrl(src, ses) {
+  try {
+    let img = null;
+    if (src.startsWith("data:image/")) {
+      img = import_electron7.nativeImage.createFromDataURL(src);
+    } else if (src.startsWith("http://") || src.startsWith("https://")) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5e3);
+      try {
+        const res = await ses.fetch(src, { signal: controller.signal });
+        if (!res.ok) return void 0;
+        const arrBuf = await res.arrayBuffer();
+        img = import_electron7.nativeImage.createFromBuffer(Buffer.from(arrBuf));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (!img || img.isEmpty()) return void 0;
+    const resized = img.resize({ width: 128, height: 128 });
+    const jpeg = resized.toJPEG(90);
+    if (jpeg.length > 0) {
+      return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+    }
+    return resized.toDataURL();
+  } catch {
+    return void 0;
+  }
+}
+async function captureAvatarRegion(wc, rect) {
+  if (wc.isDestroyed() || rect.width < 24 || rect.height < 24) return void 0;
+  try {
+    const img = await wc.capturePage({
+      x: Math.max(0, Math.round(rect.x)),
+      y: Math.max(0, Math.round(rect.y)),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height)
+    });
+    if (img.isEmpty()) return void 0;
+    const resized = img.resize({ width: 128, height: 128 });
+    const jpeg = resized.toJPEG(90);
+    if (jpeg.length > 0) {
+      return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+    }
+    return resized.toDataURL();
+  } catch {
+    return void 0;
+  }
+}
+async function extractAndSyncProfile(wc, ses) {
+  if (wc.isDestroyed()) return null;
+  try {
+    const raw = await wc.executeJavaScript(
+      EXTRACT_PROFILE_SCRIPT,
+      true
+    );
+    if (!raw) return null;
+    let avatarUrl = raw.avatarDataUrl;
+    if (!avatarUrl && raw.avatarSrc) {
+      avatarUrl = await imageUrlToDataUrl(raw.avatarSrc, ses);
+    }
+    if (!avatarUrl && raw.avatarRect) {
+      avatarUrl = await captureAvatarRegion(wc, raw.avatarRect);
+    }
+    if (!raw.name && !avatarUrl && !raw.scheduledTasks) return null;
+    return {
+      name: raw.name,
+      avatarUrl,
+      scheduledTasks: raw.scheduledTasks
+    };
+  } catch {
+    return null;
+  }
+}
+
+// electron/theater.ts
+function buildExtractLastReplyScript(maxLength) {
+  return `(() => {
+    const MAX_LEN = ${Math.max(200, Math.floor(maxLength))};
+    const SKIP_RE = /^(\u804A\u5929|\u901A\u8BDD|\u9080\u8BF7|\u65C1\u804A|\u65B0\u65C1\u804A|\u4E3B\u804A\u5929|\u6D88\u606F|\u641C\u7D22|\u5206\u4EAB\u6211\u7684\u65B0\u5F62\u8C61|\u6211\u6362\u65B0\u5F62\u8C61\u5566|\u5DF2\u8FDE\u63A5|\u672A\u8FDE\u63A5|\u8FDE\u63A5\u4E2D|\u9009\u9879\\d+|\\d{1,2}:\\d{2})$/i;
+    const CLEAN = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+
+    const isVisible = (el) => {
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) {
+        return false;
+      }
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+
+    const isFilteredBubbleText = (text) => {
+      if (!text || text.length < 1) return true;
+      if (SKIP_RE.test(CLEAN(text))) return true;
+      if (text.startsWith('[\u4EE5\u4E0B\u4E3A\u53CC Muse \u8DA3\u5473\u4E92\u52A8\u5267\u573A') || text.startsWith('\u3010\u6765\u81EA ')) return true;
+      if (text.includes('\u6211\u6362\u65B0\u5F62\u8C61\u5566') && text.includes('\u5206\u4EAB\u6211\u7684\u65B0\u5F62\u8C61')) return true;
+      return false;
+    };
+
+    const formatOut = (chosen) =>
+      chosen.length > MAX_LEN ? chosen.slice(0, MAX_LEN) + '\u2026' : chosen;
+
+    // Tier 1: Exact muse.ai assistant bubble class
+    const exactBubbles = Array.from(
+      document.querySelectorAll('[class*="hatch-agent-bubble-bg"]')
+    );
+    const tier1 = [];
+    for (let idx = 0; idx < exactBubbles.length; idx++) {
+      const el = exactBubbles[idx];
+      if (!el || el.tagName === 'BUTTON') continue;
+      if (!isVisible(el)) continue;
+      if (el.querySelector('textarea, input')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 12 || r.height < 12) continue;
+      const text = (el.innerText || '').trim();
+      if (isFilteredBubbleText(text)) continue;
+      tier1.push({ text, bottom: r.bottom, idx });
+    }
+    if (tier1.length > 0) {
+      const inView = tier1.filter((item) => item.bottom > 60 && item.bottom <= window.innerHeight + 80);
+      if (inView.length > 0) {
+        inView.sort((a, b) => b.bottom - a.bottom || b.idx - a.idx);
+        return formatOut(inView[0].text);
+      }
+      return formatOut(tier1[tier1.length - 1].text);
+    }
+
+    // Tier 2: Fallback heuristic bounded by composer column
+    const hasVisibleBg = (el) => {
+      const bg = window.getComputedStyle(el).backgroundColor;
+      return Boolean(bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent');
+    };
+
+    let composerTop = window.innerHeight - 70;
+    let colLeft = 0;
+    let colRight = window.innerWidth;
+
+    const composerCandidates = Array.from(
+      document.querySelectorAll('textarea, [contenteditable="true"], input')
+    )
+      .filter((el) => {
+        if (!isVisible(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.top >= window.innerHeight * 0.45 && r.width > 40;
+      })
+      .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+
+    const composerEl = composerCandidates[0];
+    if (composerEl) {
+      let box = composerEl;
+      let boxRect = box.getBoundingClientRect();
+      let cur = composerEl.parentElement;
+      for (let i = 0; i < 4 && cur && cur !== document.body; i++) {
+        const cr = cur.getBoundingClientRect();
+        const st = window.getComputedStyle(cur);
+        const radius = parseFloat(st.borderRadius) || 0;
+        if (
+          cr.width >= boxRect.width &&
+          cr.width <= window.innerWidth &&
+          cr.top >= window.innerHeight * 0.45 &&
+          (radius > 0 || hasVisibleBg(cur))
+        ) {
+          box = cur;
+          boxRect = cr;
+        }
+        cur = cur.parentElement;
+      }
+      composerTop = Math.min(composerTop, boxRect.top - 10);
+      colLeft = Math.max(0, boxRect.left);
+      colRight = Math.min(window.innerWidth, boxRect.right);
+    }
+
+    const colWidth = Math.max(120, colRight - colLeft);
+
+    const isRightAlignedBubble = (r) => {
+      const distLeft = Math.max(0, r.left - colLeft);
+      const distRight = Math.max(0, colRight - r.right);
+      return distRight < distLeft - 12 && r.left > colLeft + colWidth * 0.14;
+    };
+
+    const candidates = [];
+    const blocks = document.querySelectorAll('div, article, section, p');
+    for (const el of blocks) {
+      if (!isVisible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= 60 || r.top >= composerTop) continue;
+      if (r.left < colLeft - 14 || r.right > colRight + 14) continue;
+      if (r.width < 20 || r.width > colWidth * 0.96) continue;
+      if (r.height < 20 || r.height > window.innerHeight * 0.85) continue;
+
+      if (isRightAlignedBubble(r)) continue;
+
+      const text = (el.innerText || '').trim();
+      if (isFilteredBubbleText(text) || text.length > 4000) continue;
+      if (el.querySelector('textarea, input')) continue;
+
+      const descendants = el.querySelectorAll('div, article, section, p');
+      let containsUserBubble = false;
+      let wrapsSingleColoredBubble = false;
+      const area = r.width * r.height;
+
+      for (const c of descendants) {
+        if (!isVisible(c) || !hasVisibleBg(c)) continue;
+        const cr = c.getBoundingClientRect();
+        if (cr.width >= 20 && isRightAlignedBubble(cr)) {
+          containsUserBubble = true;
+          break;
+        }
+        const ct = (c.innerText || '').trim();
+        if (
+          ct.length >= Math.max(1, text.length * 0.88) &&
+          cr.width * cr.height < area * 0.96
+        ) {
+          wrapsSingleColoredBubble = true;
+        }
+      }
+      if (containsUserBubble || wrapsSingleColoredBubble) continue;
+
+      candidates.push({
+        text,
+        bottom: r.bottom,
+        hasBubbleBg: hasVisibleBg(el),
+      });
+    }
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => {
+      if (Math.abs(b.bottom - a.bottom) > 20) {
+        return b.bottom - a.bottom;
+      }
+      if (b.hasBubbleBg !== a.hasBubbleBg) {
+        return (b.hasBubbleBg ? 1 : 0) - (a.hasBubbleBg ? 1 : 0);
+      }
+      return b.text.length - a.text.length;
+    });
+
+    return formatOut(candidates[0].text);
+  })()`;
+}
+var FOCUS_COMPOSER_SCRIPT = `(() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 40 && r.height > 16;
+  };
+  const exact = document.querySelector('textarea[aria-label="\u6D88\u606F"], textarea[aria-label="Message"]');
+  if (exact && isVisible(exact)) {
+    exact.focus();
+    exact.click();
+    return true;
+  }
+  const list = Array.from(
+    document.querySelectorAll(
+      'textarea, [contenteditable="true"], input[type="text"], input:not([type])'
+    )
+  );
+  const visible = list
+    .filter((el) => isVisible(el) && el.getBoundingClientRect().top >= window.innerHeight * 0.45)
+    .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+  const target = visible[0];
+  if (!target) return false;
+  target.focus();
+  target.click();
+  return true;
+})()`;
+var FALLBACK_CLICK_SEND_SCRIPT = `(() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+
+  const exact = document.querySelector('textarea[aria-label="\u6D88\u606F"], textarea[aria-label="Message"]');
+  const list = Array.from(
+    document.querySelectorAll(
+      'textarea, [contenteditable="true"], input[type="text"], input:not([type])'
+    )
+  )
+    .filter((el) => isVisible(el) && el.getBoundingClientRect().top >= window.innerHeight * 0.45)
+    .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+
+  const composer = exact && isVisible(exact) ? exact : list[0];
+  if (!composer) return false;
+
+  const val =
+    typeof composer.value === 'string'
+      ? composer.value.trim()
+      : (composer.innerText || '').trim();
+  if (!val) return true;
+
+  let container = composer.parentElement;
+  let composerRect = composer.getBoundingClientRect();
+  for (let i = 0; i < 4 && container && container !== document.body; i++) {
+    const cr = container.getBoundingClientRect();
+    if (cr.width >= composerRect.width && cr.top >= window.innerHeight * 0.45) {
+      composerRect = cr;
+      if (container.querySelectorAll('button, [role="button"]').length > 0) {
+        break;
+      }
+    }
+    container = container.parentElement;
+  }
+
+  const scope = container || document.body;
+  const btns = Array.from(scope.querySelectorAll('button, [role="button"]')).filter((btn) => {
+    if (!isVisible(btn)) return false;
+    const r = btn.getBoundingClientRect();
+    return (
+      r.top >= composerRect.top - 16 &&
+      r.bottom <= composerRect.bottom + 16 &&
+      r.left >= composerRect.left + composerRect.width * 0.6
+    );
+  });
+  if (btns.length === 0) return false;
+  btns.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+  const sendBtn = btns[0];
+  if (typeof sendBtn.click === 'function') sendBtn.click();
+  return true;
+})()`;
+var IS_EMPTY_NEW_SIDE_CHAT_SCRIPT = `(() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+
+  let hasHeader = false;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    const t = (node.nodeValue || '').trim();
+    if (!/^(\u65B0\u65C1\u804A|New\\s*side\\s*chat)$/i.test(t)) continue;
+    const el = node.parentElement;
+    if (!el || !isVisible(el)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const r = range.getBoundingClientRect();
+    if (r.width > 0 && r.top >= 0 && r.bottom <= 76) {
+      hasHeader = true;
+      break;
+    }
+  }
+  return hasHeader;
+})()`;
+var TOP_LEFT_BACK_BTN_SCRIPT = `(() => {
+  const isVisible = (el) => {
+    if (!el) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const btns = Array.from(document.querySelectorAll('button'));
+  for (const el of btns) {
+    if (!isVisible(el)) continue;
+    if (el.getAttribute('data-testid') === 'hatch-chat-switcher-trigger') continue;
+    const r = el.getBoundingClientRect();
+    if (r.top < 64 && r.left < 64 && r.width <= 48 && r.height <= 48) {
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const topEl = document.elementFromPoint(cx, cy);
+      if (topEl && (el.contains(topEl) || topEl.contains(el))) {
+        return { x: cx, y: cy };
+      }
+    }
+  }
+  return null;
+})()`;
+async function sendRealClick(wc, x, y) {
+  if (wc.isDestroyed()) return;
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  wc.sendInputEvent({ type: "mouseDown", x: rx, y: ry, button: "left", clickCount: 1 });
+  await new Promise((r) => setTimeout(r, 25));
+  if (wc.isDestroyed()) return;
+  wc.sendInputEvent({ type: "mouseUp", x: rx, y: ry, button: "left", clickCount: 1 });
+}
+async function getClickableCenter(wc, selector) {
+  if (wc.isDestroyed()) return null;
+  const script = `(() => {
+    const els = document.querySelectorAll(${JSON.stringify(selector)});
+    for (const el of els) {
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) {
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) {
+        continue;
+      }
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const topEl = document.elementFromPoint(cx, cy);
+      if (topEl && (el.contains(topEl) || topEl.contains(el))) {
+        return { x: cx, y: cy };
+      }
+    }
+    return null;
+  })()`;
+  try {
+    return await wc.executeJavaScript(script, true);
+  } catch {
+    return null;
+  }
+}
+async function extractLastAssistantReply(wc, maxLength = 1500) {
+  if (wc.isDestroyed()) return null;
+  try {
+    const res = await wc.executeJavaScript(buildExtractLastReplyScript(maxLength), true);
+    return res && res.trim() ? res.trim() : null;
+  } catch {
+    return null;
+  }
+}
+async function injectTheaterMessage(wc, text, autoSend) {
+  if (wc.isDestroyed() || !text.trim()) return false;
+  try {
+    const focused = await wc.executeJavaScript(FOCUS_COMPOSER_SCRIPT, true);
+    if (!focused) return false;
+    wc.focus();
+    await wc.insertText(text);
+    if (autoSend) {
+      await new Promise((r) => setTimeout(r, 120));
+      if (!wc.isDestroyed()) {
+        wc.sendInputEvent({ type: "keyDown", keyCode: "Return" });
+        wc.sendInputEvent({ type: "keyUp", keyCode: "Return" });
+        await new Promise((r) => setTimeout(r, 180));
+        if (!wc.isDestroyed()) {
+          await wc.executeJavaScript(FALLBACK_CLICK_SEND_SCRIPT, true);
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function clickNewSideChat(wc) {
+  if (wc.isDestroyed()) return false;
+  try {
+    const directCompose = await getClickableCenter(wc, '[data-testid="hatch-chat-compose"]');
+    if (directCompose) {
+      await sendRealClick(wc, directCompose.x, directCompose.y);
+      return true;
+    }
+    const hasEmptyHeader = Boolean(
+      await wc.executeJavaScript(IS_EMPTY_NEW_SIDE_CHAT_SCRIPT, true)
+    );
+    if (hasEmptyHeader) {
+      const existing = await extractLastAssistantReply(wc, 400);
+      if (!existing) return true;
+    }
+    let trigger = await getClickableCenter(wc, '[data-testid="hatch-chat-switcher-trigger"]');
+    if (!trigger) {
+      const backBtn = await wc.executeJavaScript(TOP_LEFT_BACK_BTN_SCRIPT, true);
+      if (backBtn) {
+        await sendRealClick(wc, backBtn.x, backBtn.y);
+        await new Promise((r) => setTimeout(r, 380));
+        if (wc.isDestroyed()) return false;
+        trigger = await getClickableCenter(wc, '[data-testid="hatch-chat-switcher-trigger"]');
+      }
+    }
+    if (!trigger) return false;
+    await sendRealClick(wc, trigger.x, trigger.y);
+    await new Promise((r) => setTimeout(r, 380));
+    if (wc.isDestroyed()) return false;
+    const compose = await getClickableCenter(wc, '[data-testid="hatch-chat-compose"]');
+    if (compose) {
+      await sendRealClick(wc, compose.x, compose.y);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+// electron/viewManager.ts
+function cleanUserAgent(rawUa) {
+  return rawUa.replace(/\sElectron\/[^\s]+/g, "").replace(/\sMuseDesk\/[^\s]+/g, "").replace(/\smuse-desk\/[^\s]+/gi, "");
+}
+function normalizeUrl(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return "https://muse.ai";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)) return "https://muse.ai";
+  if (trimmed.includes(".") && !trimmed.includes(" ")) {
+    return `https://${trimmed}`;
+  }
+  return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
+}
+function isLoginPageUrl(url) {
+  return /\/(login|signin|sign-in|auth\/login|passport)\b/i.test(url);
+}
+function isPlaceholderAccountName(name) {
+  const t = name.trim();
+  return /^(Muse\s+\d+|主力号|备用号|新\s*Muse\s*账号|整理邮件)$/i.test(t) || /^Muse[，,\-\s]/i.test(t) || /助你办妥/i.test(t);
+}
+var ViewManager = class {
+  mainWindow;
+  store;
+  accountTabs = /* @__PURE__ */ new Map();
+  runtime = /* @__PURE__ */ new Map();
+  registeredSessions = /* @__PURE__ */ new Set();
+  appliedProxies = /* @__PURE__ */ new Map();
+  profileSyncTimers = /* @__PURE__ */ new Map();
+  prewarmTimers = [];
+  prewarmTriggered = false;
+  popoutWindows = /* @__PURE__ */ new Set();
+  stageBounds = { x: 0, y: 0, width: 0, height: 0 };
+  overlayVisible = false;
+  hibernateTimer = null;
+  metricsTimer = null;
+  cooldownTimer = null;
+  profilePollTimer = null;
+  snapshotTimer = null;
+  onStateChanged;
+  getWindowFlags;
+  constructor(mainWindow2, store2, getWindowFlags, onStateChanged) {
+    this.mainWindow = mainWindow2;
+    this.store = store2;
+    this.getWindowFlags = getWindowFlags;
+    this.onStateChanged = onStateChanged;
+    for (const acct of this.store.getAccounts()) {
+      this.runtime.set(acct.id, this.createDefaultRuntime(acct));
+      if (acct.avatarUrl && (!acct.accentHexLight || !acct.accentHexDark)) {
+        const extracted = extractAccentFromDataUrl(acct.avatarUrl);
+        if (extracted) {
+          this.store.updateAccount(acct.id, {
+            accentHexLight: extracted.lightHex,
+            accentHexDark: extracted.darkHex
+          });
+        }
+      }
+    }
+    this.hibernateTimer = setInterval(() => this.runAutoHibernate(), 6e4);
+    this.metricsTimer = setInterval(() => this.refreshMemoryMetrics(), 1e4);
+    this.cooldownTimer = setInterval(() => this.checkCooldowns(), 3e4);
+    this.profilePollTimer = setInterval(() => this.pollVisibleAccountProfiles(), 3e4);
+    import_electron8.nativeTheme.on("updated", () => this.emitSnapshot());
+  }
+  createDefaultRuntime(account) {
+    return {
+      status: "sleeping",
+      currentUrl: account.url,
+      pageTitle: account.name,
+      canGoBack: false,
+      canGoForward: false,
+      hasUnread: false,
+      lastActiveAt: Date.now(),
+      tabs: [],
+      activeTabId: null,
+      authExpired: false
+    };
+  }
+  getPartition(accountId) {
+    return `persist:muse-acct-${accountId}`;
+  }
+  getOrInitRuntime(account) {
+    let rt = this.runtime.get(account.id);
+    if (!rt) {
+      rt = this.createDefaultRuntime(account);
+      this.runtime.set(account.id, rt);
+    }
+    return rt;
+  }
+  syncTabListToRuntime(accountId) {
+    const rt = this.runtime.get(accountId);
+    const group = this.accountTabs.get(accountId);
+    if (!rt) return;
+    if (!group) {
+      rt.tabs = [];
+      rt.activeTabId = null;
+      return;
+    }
+    const serialized = group.tabs.map((t) => ({
+      id: t.id,
+      title: t.title,
+      url: t.url,
+      loading: t.loading
+    }));
+    rt.tabs = serialized;
+    rt.activeTabId = group.activeTabId;
+  }
+  getActiveTab(accountId) {
+    const group = this.accountTabs.get(accountId);
+    if (!group || group.tabs.length === 0) return null;
+    return group.tabs.find((t) => t.id === group.activeTabId) ?? group.tabs[0];
+  }
+  isAccountVisible(accountId) {
+    if (this.overlayVisible) return false;
+    const split = this.store.getSplit();
+    if (split.enabled) {
+      return split.primaryId === accountId || split.secondaryId === accountId;
+    }
+    return this.store.getAll().activeAccountId === accountId;
+  }
+  getVisibleIds() {
+    const split = this.store.getSplit();
+    if (split.enabled) {
+      const ids = [];
+      if (split.primaryId) ids.push(split.primaryId);
+      if (split.secondaryId && split.secondaryId !== split.primaryId) {
+        ids.push(split.secondaryId);
+      }
+      return ids;
+    }
+    const active = this.store.getAll().activeAccountId;
+    return active ? [active] : [];
+  }
+  getFocusedAccountId() {
+    const split = this.store.getSplit();
+    if (split.enabled) {
+      return split.focusedPane === "secondary" && split.secondaryId ? split.secondaryId : split.primaryId;
+    }
+    return this.store.getAll().activeAccountId;
+  }
+  async applyProxyForAccount(account) {
+    const partition = this.getPartition(account.id);
+    const effectiveProxy = account.proxyUrl.trim() || this.store.getSettings().globalProxyUrl.trim();
+    if (this.appliedProxies.get(partition) === effectiveProxy) {
+      return;
+    }
+    this.appliedProxies.set(partition, effectiveProxy);
+    const ses = import_electron8.session.fromPartition(partition);
+    if (effectiveProxy) {
+      await ses.setProxy({ proxyRules: effectiveProxy });
+    } else {
+      await ses.setProxy({ mode: "system" });
+    }
+  }
+  ensureDownloadListener(accountId) {
+    const partition = this.getPartition(accountId);
+    if (this.registeredSessions.has(partition)) return;
+    this.registeredSessions.add(partition);
+    const ses = import_electron8.session.fromPartition(partition);
+    ses.setPermissionRequestHandler((_wc, permission, callback) => {
+      callback(permission === "notifications");
+    });
+    ses.setPermissionCheckHandler((_wc, permission) => permission === "notifications");
+    ses.on("will-download", (_event, item) => {
+      const id = import_node_crypto3.default.randomUUID();
+      const sendUpdate = (state) => {
+        if (this.mainWindow.isDestroyed()) return;
+        const payload = {
+          id,
+          accountId,
+          filename: item.getFilename(),
+          savePath: item.getSavePath(),
+          receivedBytes: item.getReceivedBytes(),
+          totalBytes: item.getTotalBytes(),
+          state
+        };
+        this.mainWindow.webContents.send("download:updated", payload);
+      };
+      let lastSent = 0;
+      item.on("updated", (_ev, state) => {
+        const now = Date.now();
+        if (state !== "interrupted" && now - lastSent < 250) return;
+        lastSent = now;
+        sendUpdate(state === "interrupted" ? "interrupted" : "progressing");
+      });
+      item.once("done", (_ev, state) => {
+        sendUpdate(
+          state === "completed" ? "completed" : state === "cancelled" ? "cancelled" : "interrupted"
+        );
+      });
+    });
+  }
+  attachInputShortcuts(wc, accountId) {
+    wc.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown") return;
+      const isCtrl = (input.control || input.meta) && !input.alt;
+      if (!isCtrl) return;
+      const sendAccel = (cmd) => {
+        event.preventDefault();
+        if (!this.mainWindow.isDestroyed()) {
+          this.mainWindow.webContents.send("app:accelerator", cmd);
+        }
+      };
+      if (/^[1-9]$/.test(input.key) && !input.shift) {
+        sendAccel({ type: "switch-index", index: Number(input.key) - 1 });
+        return;
+      }
+      const lower = input.key.toLowerCase();
+      if (input.key === "Tab") {
+        sendAccel({ type: "cycle-account", delta: input.shift ? -1 : 1 });
+      } else if (lower === "k" && !input.shift) {
+        sendAccel({ type: "command-palette" });
+      } else if (lower === "f" && !input.shift) {
+        sendAccel({ type: "find" });
+      } else if (lower === "t" && !input.shift) {
+        sendAccel({ type: "new-tab" });
+      } else if (lower === "w" && !input.shift) {
+        sendAccel({ type: "close-tab" });
+      } else if (lower === "l" && !input.shift) {
+        sendAccel({ type: "lock-app" });
+      } else if (lower === "m" && !input.shift) {
+        sendAccel({ type: "toggle-mini" });
+      } else if (input.key === "\\" && !input.shift) {
+        sendAccel({ type: "toggle-split" });
+      } else if (lower === "r" && !input.shift) {
+        event.preventDefault();
+        this.reload(accountId, false);
+      } else if (input.key === "=" || input.key === "+") {
+        event.preventDefault();
+        this.setZoom("in", accountId);
+      } else if (input.key === "-") {
+        event.preventDefault();
+        this.setZoom("out", accountId);
+      } else if (input.key === "0" && !input.shift) {
+        event.preventDefault();
+        this.setZoom("reset", accountId);
+      } else if (lower === "n" && !input.shift) {
+        sendAccel({ type: "new-account" });
+      } else if (input.key === "," && !input.shift) {
+        sendAccel({ type: "open-settings" });
+      }
+    });
+  }
+  configurePopupRouting(wc, partition, ownerWindow, accountId) {
+    wc.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith("mailto:") || url.startsWith("tel:")) {
+        void import_electron8.shell.openExternal(url);
+        return { action: "deny" };
+      }
+      const isAuthLike = /oauth|login|signin|auth|accounts\.google|facebook|appleid|weixin|dingtalk|feishu/i.test(
+        url
+      );
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          width: isAuthLike ? 540 : 1120,
+          height: isAuthLike ? 720 : 780,
+          autoHideMenuBar: true,
+          parent: ownerWindow,
+          webPreferences: {
+            partition,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true
+          }
+        }
+      };
+    });
+    wc.on("did-create-window", (popupWindow) => {
+      popupWindow.setMenuBarVisibility(false);
+      const popWc = popupWindow.webContents;
+      popWc.setUserAgent(cleanUserAgent(popWc.getUserAgent()));
+      this.configurePopupRouting(popWc, partition, popupWindow, accountId);
+    });
+  }
+  async spawnTabView(account, targetUrl) {
+    const partition = this.getPartition(account.id);
+    this.ensureDownloadListener(account.id);
+    await this.applyProxyForAccount(account);
+    const view = new import_electron8.WebContentsView({
+      webPreferences: {
+        partition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: true
+      }
+    });
+    const tab = {
+      id: import_node_crypto3.default.randomUUID(),
+      view,
+      title: account.name,
+      url: normalizeUrl(targetUrl),
+      loading: true,
+      hadAuthenticatedPage: false
+    };
+    const wc = view.webContents;
+    wc.setUserAgent(cleanUserAgent(wc.getUserAgent()));
+    wc.setAudioMuted(account.muted);
+    wc.setZoomFactor(account.zoomFactor || 1);
+    wc.setBackgroundThrottling(false);
+    this.configurePopupRouting(wc, partition, this.mainWindow, account.id);
+    this.attachInputShortcuts(wc, account.id);
+    let crashReloads = 0;
+    wc.on("render-process-gone", (_e, details) => {
+      if (details.reason === "clean-exit" || wc.isDestroyed()) return;
+      const rt = this.runtime.get(account.id);
+      if (rt) {
+        rt.status = "error";
+        rt.errorMessage = `\u9875\u9762\u8FDB\u7A0B\u9000\u51FA\uFF08${details.reason}\uFF09\uFF0C\u6B63\u5728\u6062\u590D\u2026`;
+      }
+      this.emitSnapshot();
+      if (crashReloads < 2) {
+        crashReloads += 1;
+        setTimeout(() => {
+          if (!wc.isDestroyed()) wc.reload();
+        }, 800);
+      }
+    });
+    wc.on("unresponsive", () => {
+      const rt = this.runtime.get(account.id);
+      if (rt && rt.status === "active") {
+        rt.errorMessage = "\u9875\u9762\u6682\u65F6\u65E0\u54CD\u5E94\uFF0C\u53EF\u5C1D\u8BD5\u5237\u65B0";
+        this.emitSnapshot();
+      }
+    });
+    wc.on("context-menu", (_e, params) => {
+      if (!this.mainWindow.isDestroyed()) {
+        showWebContextMenu(this.mainWindow, this, account.id, wc, params, true);
+      }
+    });
+    const isActiveTab = () => this.getActiveTab(account.id)?.id === tab.id;
+    const syncNav = () => {
+      if (wc.isDestroyed()) return;
+      const currentUrl = wc.getURL() || tab.url;
+      tab.url = currentUrl;
+      const rt = this.runtime.get(account.id);
+      if (!rt) return;
+      if (currentUrl.startsWith("http")) {
+        if (isLoginPageUrl(currentUrl)) {
+          if (tab.hadAuthenticatedPage) {
+            rt.authExpired = true;
+          }
+        } else {
+          tab.hadAuthenticatedPage = true;
+          rt.authExpired = false;
+          if (isActiveTab()) {
+            this.scheduleProfileSync(account.id);
+          }
+        }
+      }
+      if (isActiveTab()) {
+        rt.currentUrl = currentUrl;
+        rt.canGoBack = wc.navigationHistory.canGoBack();
+        rt.canGoForward = wc.navigationHistory.canGoForward();
+      }
+      this.syncTabListToRuntime(account.id);
+      this.emitSnapshot();
+    };
+    wc.on("did-start-loading", () => {
+      tab.loading = true;
+      const rt = this.runtime.get(account.id);
+      if (rt && isActiveTab()) {
+        rt.status = "loading";
+        rt.errorMessage = void 0;
+      }
+      this.syncTabListToRuntime(account.id);
+      this.emitSnapshot();
+    });
+    wc.on("did-stop-loading", () => {
+      tab.loading = false;
+      wc.setBackgroundThrottling(true);
+      const rt = this.runtime.get(account.id);
+      if (rt && isActiveTab() && rt.status !== "error") {
+        rt.status = "active";
+      }
+      wc.setZoomFactor(this.store.getAccount(account.id)?.zoomFactor || 1);
+      syncNav();
+      if (isActiveTab()) {
+        this.scheduleProfileSync(account.id);
+      }
+    });
+    wc.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3) return;
+      tab.loading = false;
+      const rt = this.runtime.get(account.id);
+      if (rt && isActiveTab()) {
+        rt.status = "error";
+        rt.errorMessage = `${errorDescription} (${errorCode}) \xB7 ${validatedURL}`;
+      }
+      this.syncTabListToRuntime(account.id);
+      this.emitSnapshot();
+    });
+    wc.on("did-navigate", () => syncNav());
+    wc.on("did-navigate-in-page", () => syncNav());
+    wc.on("page-title-updated", (_event, title) => {
+      const changed = tab.title !== title;
+      tab.title = title || account.name;
+      const rt = this.runtime.get(account.id);
+      if (rt && isActiveTab()) {
+        rt.pageTitle = tab.title;
+      }
+      if (changed && !this.isAccountVisible(account.id) && !this.store.getSettings().muteNotifications) {
+        if (rt) rt.hasUnread = true;
+      }
+      this.syncTabListToRuntime(account.id);
+      this.emitSnapshot();
+    });
+    wc.on("focus", () => {
+      const split = this.store.getSplit();
+      if (split.enabled) {
+        if (split.primaryId === account.id && split.focusedPane !== "primary") {
+          this.store.updateSplit({ focusedPane: "primary" });
+          this.emitSnapshot();
+        } else if (split.secondaryId === account.id && split.focusedPane !== "secondary") {
+          this.store.updateSplit({ focusedPane: "secondary" });
+          this.emitSnapshot();
+        }
+      }
+    });
+    wc.on("found-in-page", (_event, result) => {
+      if (!this.mainWindow.isDestroyed()) {
+        this.mainWindow.webContents.send("find:result", {
+          activeMatchOrdinal: result.activeMatchOrdinal,
+          matches: result.matches
+        });
+      }
+    });
+    view.setVisible(false);
+    this.mainWindow.contentView.addChildView(view);
+    void wc.loadURL(tab.url);
+    return tab;
+  }
+  async ensureAccountHasTab(account) {
+    const existingGroup = this.accountTabs.get(account.id);
+    if (existingGroup && existingGroup.tabs.length > 0) {
+      return existingGroup.tabs.find((t) => t.id === existingGroup.activeTabId) ?? existingGroup.tabs[0];
+    }
+    this.enforceLiveCap(account.id);
+    const rt = this.getOrInitRuntime(account);
+    rt.status = "loading";
+    rt.errorMessage = void 0;
+    rt.lastActiveAt = Date.now();
+    const firstTab = await this.spawnTabView(account, account.url);
+    this.accountTabs.set(account.id, {
+      tabs: [firstTab],
+      activeTabId: firstTab.id
+    });
+    this.syncTabListToRuntime(account.id);
+    this.emitSnapshot();
+    return firstTab;
+  }
+  schedulePrewarm() {
+    if (this.prewarmTriggered || !this.store.getSettings().preloadAccounts) return;
+    this.prewarmTriggered = true;
+    const activeId = this.store.getAll().activeAccountId;
+    const totalGB = Math.round(import_node_os2.default.totalmem() / 1024 ** 3);
+    const prewarmCap = totalGB <= 8 ? 0 : totalGB <= 16 ? 2 : 3;
+    if (prewarmCap === 0) return;
+    const candidates = this.store.getAccounts().filter((a) => a.id !== activeId && !this.accountTabs.has(a.id)).sort((a, b) => Number(b.pinned) - Number(a.pinned)).slice(0, prewarmCap);
+    candidates.forEach((acct, idx) => {
+      const timer = setTimeout(() => {
+        if (this.mainWindow.isDestroyed()) return;
+        if (!this.store.getSettings().preloadAccounts) return;
+        if (!this.accountTabs.has(acct.id)) {
+          void this.ensureAccountHasTab(acct);
+        }
+      }, 2e3 + idx * 2500);
+      this.prewarmTimers.push(timer);
+    });
+  }
+  clearProfileSyncTimers(accountId) {
+    const timers = this.profileSyncTimers.get(accountId);
+    if (timers) {
+      for (const t of timers) clearTimeout(t);
+      this.profileSyncTimers.delete(accountId);
+    }
+  }
+  scheduleProfileSync(accountId) {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== "muse") return;
+    this.clearProfileSyncTimers(accountId);
+    const t1 = setTimeout(() => void this.syncAccountProfile(accountId, false), 2200);
+    const t2 = setTimeout(() => void this.syncAccountProfile(accountId, false), 6500);
+    this.profileSyncTimers.set(accountId, [t1, t2]);
+  }
+  pollVisibleAccountProfiles() {
+    if (this.mainWindow.isDestroyed() || !this.mainWindow.isVisible()) return;
+    for (const id of this.getVisibleIds()) {
+      const acct = this.store.getAccount(id);
+      if (!acct || accountPlatform(acct) !== "muse") continue;
+      if (acct.customName && acct.customAvatar) continue;
+      if (!isPlaceholderAccountName(acct.name) && acct.avatarUrl) continue;
+      const tab = this.getActiveTab(acct.id);
+      if (!tab || tab.loading || tab.view.webContents.isDestroyed()) continue;
+      void this.syncAccountProfile(acct.id, false);
+    }
+  }
+  async syncAccountProfile(accountId, force = false) {
+    const account = this.store.getAccount(accountId);
+    if (!account || accountPlatform(account) !== "muse") return null;
+    const activeTab = this.getActiveTab(accountId);
+    if (!activeTab || activeTab.view.webContents.isDestroyed()) return null;
+    const currentUrl = activeTab.view.webContents.getURL() || account.url;
+    if (!force && isLoginPageUrl(currentUrl)) return null;
+    const ses = import_electron8.session.fromPartition(this.getPartition(accountId));
+    const profile = await extractAndSyncProfile(activeTab.view.webContents, ses);
+    if (!profile) return null;
+    const patch = {};
+    if (profile.name && (force || !account.customName || isPlaceholderAccountName(account.name)) && profile.name !== account.name) {
+      patch.name = profile.name;
+      patch.avatarText = profile.name.slice(0, 1).toUpperCase();
+      if (force) patch.customName = false;
+    }
+    if (profile.avatarUrl && (force || !account.customAvatar) && profile.avatarUrl !== account.avatarUrl) {
+      patch.avatarUrl = profile.avatarUrl;
+      if (force) patch.customAvatar = false;
+      const extracted = extractAccentFromDataUrl(profile.avatarUrl);
+      if (extracted) {
+        patch.accentHexLight = extracted.lightHex;
+        patch.accentHexDark = extracted.darkHex;
+      }
+    }
+    if (profile.scheduledTasks) {
+      const prevJson = JSON.stringify(account.scheduledTasks ?? []);
+      const nextJson = JSON.stringify(profile.scheduledTasks);
+      if (prevJson !== nextJson) {
+        patch.scheduledTasks = profile.scheduledTasks;
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      this.store.updateAccount(accountId, patch);
+      this.emitSnapshot();
+    }
+    return profile;
+  }
+  async theaterExtractLastReply(accountId) {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== "muse") return null;
+    const tab = this.getActiveTab(accountId);
+    if (!tab || tab.view.webContents.isDestroyed()) return null;
+    return extractLastAssistantReply(tab.view.webContents);
+  }
+  async theaterSendText(accountId, text, autoSend) {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== "muse") return false;
+    const tab = this.getActiveTab(accountId);
+    if (!tab || tab.view.webContents.isDestroyed()) return false;
+    return injectTheaterMessage(tab.view.webContents, text, autoSend);
+  }
+  async theaterNewSideChat(accountId) {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== "muse") return false;
+    const tab = this.getActiveTab(accountId);
+    if (!tab || tab.view.webContents.isDestroyed()) return false;
+    return clickNewSideChat(tab.view.webContents);
+  }
+  addExtension(draft) {
+    const ext = this.store.addExtension(draft);
+    this.emitSnapshot();
+    return ext;
+  }
+  updateExtension(id, patch) {
+    this.store.updateExtension(id, patch);
+    this.emitSnapshot();
+  }
+  deleteExtension(id) {
+    this.store.deleteExtension(id);
+    this.emitSnapshot();
+  }
+  async auditAccountExtensions(accountId) {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== "muse") return false;
+    if (!this.getActiveTab(accountId)) {
+      await this.activateAccount(accountId);
+    }
+    const tab = this.getActiveTab(accountId);
+    if (!tab || tab.view.webContents.isDestroyed()) return false;
+    return injectTheaterMessage(tab.view.webContents, AUDIT_EXTENSIONS_PROMPT, true);
+  }
+  async importExtensionsFromReply(accountId) {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== "muse") {
+      return { ok: false, imported: 0, error: "\u6280\u80FD/MCP \u76D8\u70B9\u4EC5\u652F\u6301 Muse \u8D26\u53F7\uFF0CHark \u8D26\u53F7\u5DF2\u8DF3\u8FC7" };
+    }
+    const tab = this.getActiveTab(accountId);
+    if (!tab || tab.view.webContents.isDestroyed()) {
+      return { ok: false, imported: 0, error: "\u76EE\u6807\u8D26\u53F7\u5C1A\u672A\u52A0\u8F7D\u6216\u5DF2\u4F11\u7720" };
+    }
+    const reply = await extractLastAssistantReply(tab.view.webContents, 12e3);
+    if (!reply) {
+      return { ok: false, imported: 0, error: "\u672A\u6293\u53D6\u5230\u76D8\u70B9\u56DE\u590D\uFF0C\u8BF7\u786E\u8BA4 Muse \u5DF2\u56DE\u590D\u5B8C\u6210" };
+    }
+    const items = parseAuditReply(reply, accountId);
+    if (items.length === 0) {
+      return {
+        ok: false,
+        imported: 0,
+        error: "\u56DE\u590D\u4E2D\u672A\u89E3\u6790\u5230\u6709\u6548\u7684 Skill \u6216 MCP JSON \u6570\u636E"
+      };
+    }
+    const count = this.store.upsertExtensionsFromAudit(accountId, items);
+    this.emitSnapshot();
+    return { ok: true, imported: count };
+  }
+  async syncExtensionToAccount(extensionId, targetAccountId) {
+    const ext = this.store.getExtension(extensionId);
+    if (!ext) return { ok: false, error: "\u672A\u627E\u5230\u8BE5\u6269\u5C55\u8BB0\u5F55" };
+    const target = this.store.getAccount(targetAccountId);
+    if (!target || accountPlatform(target) !== "muse") {
+      return { ok: false, error: "\u6280\u80FD/MCP \u540C\u6B65\u4EC5\u652F\u6301 Muse \u8D26\u53F7\uFF0CHark \u8D26\u53F7\u5DF2\u8DF3\u8FC7" };
+    }
+    if (!this.getActiveTab(targetAccountId)) {
+      await this.activateAccount(targetAccountId);
+    }
+    const tab = this.getActiveTab(targetAccountId);
+    if (!tab || tab.view.webContents.isDestroyed()) {
+      return { ok: false, error: "\u76EE\u6807\u8D26\u53F7\u7A97\u53E3\u672A\u5C31\u7EEA" };
+    }
+    const ok = await injectTheaterMessage(
+      tab.view.webContents,
+      buildSyncPrompt(ext),
+      true
+    );
+    if (!ok) {
+      return { ok: false, error: "\u672A\u627E\u5230\u76EE\u6807\u8D26\u53F7\u8F93\u5165\u6846\uFF0C\u8BF7\u5148\u5207\u5230\u5BF9\u8BDD\u754C\u9762" };
+    }
+    this.store.updateExtension(ext.id, {
+      installedAccountIds: Array.from(
+        /* @__PURE__ */ new Set([...ext.installedAccountIds, targetAccountId])
+      )
+    });
+    this.emitSnapshot();
+    return { ok: true };
+  }
+  async syncAllExtensionsToAccount(targetAccountId, kind = "all") {
+    const target = this.store.getAccount(targetAccountId);
+    if (!target || accountPlatform(target) !== "muse") {
+      return { ok: false, count: 0, error: "\u6280\u80FD/MCP \u540C\u6B65\u4EC5\u652F\u6301 Muse \u8D26\u53F7\uFF0CHark \u8D26\u53F7\u5DF2\u8DF3\u8FC7" };
+    }
+    const pending = this.store.getExtensions().filter((ext) => {
+      if (kind !== "all" && ext.kind !== kind) return false;
+      if (ext.installedAccountIds.includes(targetAccountId)) return false;
+      return true;
+    });
+    if (pending.length === 0) {
+      return {
+        ok: false,
+        count: 0,
+        error: "\u8BE5\u8D26\u53F7\u5DF2\u5305\u542B\u5F53\u524D\u5217\u8868\u5168\u90E8\u9879\u76EE"
+      };
+    }
+    if (!this.getActiveTab(targetAccountId)) {
+      await this.activateAccount(targetAccountId);
+    }
+    const tab = this.getActiveTab(targetAccountId);
+    if (!tab || tab.view.webContents.isDestroyed()) {
+      return { ok: false, count: 0, error: "\u76EE\u6807\u8D26\u53F7\u7A97\u53E3\u672A\u5C31\u7EEA" };
+    }
+    const ok = await injectTheaterMessage(
+      tab.view.webContents,
+      buildBatchSyncPrompt(pending),
+      true
+    );
+    if (!ok) {
+      return {
+        ok: false,
+        count: 0,
+        error: "\u672A\u627E\u5230\u76EE\u6807\u8D26\u53F7\u8F93\u5165\u6846\uFF0C\u8BF7\u5148\u5207\u5230\u5BF9\u8BDD\u754C\u9762"
+      };
+    }
+    for (const ext of pending) {
+      this.store.updateExtension(ext.id, {
+        installedAccountIds: Array.from(
+          /* @__PURE__ */ new Set([...ext.installedAccountIds, targetAccountId])
+        )
+      });
+    }
+    this.emitSnapshot();
+    return { ok: true, count: pending.length };
+  }
+  async createTab(accountId, url) {
+    const targetId = accountId ?? this.getFocusedAccountId();
+    if (!targetId) return;
+    const account = this.store.getAccount(targetId);
+    if (!account) return;
+    const group = this.accountTabs.get(account.id);
+    if (!group || group.tabs.length === 0) {
+      await this.activateAccount(account.id);
+      if (url) {
+        const active = this.getActiveTab(account.id);
+        if (active && !active.view.webContents.isDestroyed()) {
+          void active.view.webContents.loadURL(normalizeUrl(url));
+        }
+      }
+      return;
+    }
+    const tab = await this.spawnTabView(account, url || account.url);
+    group.tabs.push(tab);
+    group.activeTabId = tab.id;
+    const rt = this.getOrInitRuntime(account);
+    rt.status = "loading";
+    rt.currentUrl = tab.url;
+    rt.pageTitle = tab.title;
+    rt.canGoBack = false;
+    rt.canGoForward = false;
+    rt.errorMessage = void 0;
+    rt.lastActiveAt = Date.now();
+    this.syncTabListToRuntime(account.id);
+    this.syncLayout();
+    this.emitSnapshot();
+  }
+  async switchTab(accountId, tabId) {
+    const group = this.accountTabs.get(accountId);
+    if (!group) return;
+    const target = group.tabs.find((t) => t.id === tabId);
+    if (!target) return;
+    group.activeTabId = target.id;
+    const rt = this.runtime.get(accountId);
+    if (rt && !target.view.webContents.isDestroyed()) {
+      const wc = target.view.webContents;
+      rt.status = target.loading ? "loading" : "active";
+      rt.currentUrl = wc.getURL() || target.url;
+      rt.pageTitle = target.title;
+      rt.canGoBack = wc.navigationHistory.canGoBack();
+      rt.canGoForward = wc.navigationHistory.canGoForward();
+      rt.errorMessage = void 0;
+      rt.lastActiveAt = Date.now();
+    }
+    this.syncTabListToRuntime(accountId);
+    this.syncLayout();
+    this.emitSnapshot();
+  }
+  async closeTab(accountId, tabId) {
+    const group = this.accountTabs.get(accountId);
+    if (!group || group.tabs.length <= 1) return;
+    const idx = group.tabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    const [removed] = group.tabs.splice(idx, 1);
+    try {
+      this.mainWindow.contentView.removeChildView(removed.view);
+      if (!removed.view.webContents.isDestroyed()) {
+        removed.view.webContents.close();
+      }
+    } catch {
+    }
+    if (group.activeTabId === tabId) {
+      const next = group.tabs[Math.min(idx, group.tabs.length - 1)];
+      await this.switchTab(accountId, next.id);
+    } else {
+      this.syncTabListToRuntime(accountId);
+      this.emitSnapshot();
+    }
+  }
+  syncLayout() {
+    const visibleIds = new Set(this.getVisibleIds());
+    const split = this.store.getSplit();
+    const { x, y, width, height } = this.stageBounds;
+    const canShow = !this.overlayVisible && width > 40 && height > 40;
+    for (const [acctId, group] of this.accountTabs.entries()) {
+      const acctVisible = canShow && visibleIds.has(acctId);
+      for (const tab of group.tabs) {
+        const isActiveTab = tab.id === group.activeTabId;
+        if (!acctVisible || !isActiveTab) {
+          tab.view.setVisible(false);
+          continue;
+        }
+        if (split.enabled && split.primaryId && split.secondaryId && split.primaryId !== split.secondaryId) {
+          const dividerGap = 8;
+          const leftWidth = Math.max(160, Math.floor((width - dividerGap) * split.ratio));
+          const rightWidth = Math.max(160, width - dividerGap - leftWidth);
+          if (acctId === split.primaryId) {
+            tab.view.setBounds({ x, y, width: leftWidth, height });
+          } else {
+            tab.view.setBounds({ x: x + leftWidth + dividerGap, y, width: rightWidth, height });
+          }
+        } else {
+          tab.view.setBounds({ x, y, width, height });
+        }
+        tab.view.setVisible(true);
+      }
+    }
+  }
+  setStageBounds(bounds) {
+    this.stageBounds = {
+      x: Math.round(bounds.x),
+      y: Math.round(bounds.y),
+      width: Math.round(bounds.width),
+      height: Math.round(bounds.height)
+    };
+    this.syncLayout();
+  }
+  setOverlayVisible(visible) {
+    this.overlayVisible = visible;
+    this.syncLayout();
+  }
+  async captureStageSnapshot() {
+    const focusedId = this.getFocusedAccountId();
+    if (!focusedId) return null;
+    const activeTab = this.getActiveTab(focusedId);
+    if (!activeTab || activeTab.view.webContents.isDestroyed()) return null;
+    try {
+      const img = await activeTab.view.webContents.capturePage();
+      if (img.isEmpty()) return null;
+      const resized = img.resize({ width: 960 });
+      const jpeg = resized.toJPEG(68);
+      return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+    } catch {
+      return null;
+    }
+  }
+  async popOutAccount(accountId) {
+    const account = this.store.getAccount(accountId);
+    if (!account) return;
+    const partition = this.getPartition(account.id);
+    this.ensureDownloadListener(account.id);
+    await this.applyProxyForAccount(account);
+    const activeTab = this.getActiveTab(accountId);
+    const targetUrl = activeTab && !activeTab.view.webContents.isDestroyed() ? activeTab.view.webContents.getURL() || account.url : account.url;
+    const win = new import_electron8.BrowserWindow({
+      width: 1160,
+      height: 780,
+      title: `MuseDesk \xB7 ${account.name}`,
+      autoHideMenuBar: true,
+      webPreferences: {
+        partition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: true
+      }
+    });
+    const wc = win.webContents;
+    wc.setUserAgent(cleanUserAgent(wc.getUserAgent()));
+    wc.setAudioMuted(account.muted);
+    wc.setZoomFactor(account.zoomFactor || 1);
+    this.configurePopupRouting(wc, partition, win, account.id);
+    wc.on("context-menu", (_e, params) => {
+      if (!win.isDestroyed()) {
+        showWebContextMenu(win, this, account.id, wc, params, false);
+      }
+    });
+    this.popoutWindows.add(win);
+    win.on("closed", () => this.popoutWindows.delete(win));
+    void win.loadURL(normalizeUrl(targetUrl));
+  }
+  async activateAccount(id, pane) {
+    const account = this.store.getAccount(id);
+    if (!account) return;
+    const split = this.store.getSplit();
+    if (pane === "secondary") {
+      const primaryId = split.primaryId && split.primaryId !== id ? split.primaryId : this.store.getAll().activeAccountId;
+      this.store.updateSplit({
+        enabled: true,
+        primaryId: primaryId && primaryId !== id ? primaryId : id,
+        secondaryId: id,
+        focusedPane: "secondary"
+      });
+    } else if (split.enabled) {
+      if (split.secondaryId === id) {
+        this.store.updateSplit({ focusedPane: "secondary" });
+      } else {
+        this.store.updateSplit({ primaryId: id, focusedPane: "primary" });
+      }
+      this.store.setActiveAccountId(id);
+    } else {
+      this.store.setActiveAccountId(id);
+      this.store.updateSplit({ primaryId: id });
+    }
+    const rt = this.getOrInitRuntime(account);
+    rt.hasUnread = false;
+    rt.lastActiveAt = Date.now();
+    await this.ensureAccountHasTab(account);
+    this.syncLayout();
+    this.emitSnapshot();
+  }
+  async setSplitEnabled(enabled, secondaryId) {
+    const accounts = this.store.getAccounts();
+    const currentActive = this.store.getAll().activeAccountId ?? accounts[0]?.id ?? null;
+    if (!enabled) {
+      this.store.updateSplit({ enabled: false, focusedPane: "primary" });
+      this.syncLayout();
+      this.emitSnapshot();
+      return;
+    }
+    const primaryId = this.store.getSplit().primaryId ?? currentActive;
+    const candidateSecondary = secondaryId && secondaryId !== primaryId ? secondaryId : this.store.getSplit().secondaryId && this.store.getSplit().secondaryId !== primaryId ? this.store.getSplit().secondaryId : accounts.find((a) => a.id !== primaryId)?.id ?? null;
+    if (!primaryId || !candidateSecondary) {
+      this.store.updateSplit({ enabled: false });
+      this.emitSnapshot();
+      return;
+    }
+    this.store.updateSplit({
+      enabled: true,
+      primaryId,
+      secondaryId: candidateSecondary,
+      focusedPane: "primary"
+    });
+    const primaryAcct = this.store.getAccount(primaryId);
+    const secondaryAcct = this.store.getAccount(candidateSecondary);
+    if (primaryAcct) await this.ensureAccountHasTab(primaryAcct);
+    if (secondaryAcct) await this.ensureAccountHasTab(secondaryAcct);
+    this.syncLayout();
+    this.emitSnapshot();
+  }
+  async setFocusedPane(pane) {
+    this.store.updateSplit({ focusedPane: pane });
+    const focusedId = this.getFocusedAccountId();
+    if (focusedId) {
+      const rt = this.runtime.get(focusedId);
+      if (rt) {
+        rt.hasUnread = false;
+        rt.lastActiveAt = Date.now();
+      }
+    }
+    this.emitSnapshot();
+  }
+  async setSplitRatio(ratio) {
+    this.store.updateSplit({ ratio });
+    this.syncLayout();
+    this.emitSnapshot();
+  }
+  hibernateAccount(id) {
+    const group = this.accountTabs.get(id);
+    if (group) {
+      for (const tab of group.tabs) {
+        try {
+          this.mainWindow.contentView.removeChildView(tab.view);
+          if (!tab.view.webContents.isDestroyed()) {
+            tab.view.webContents.close();
+          }
+        } catch {
+        }
+      }
+      this.accountTabs.delete(id);
+    }
+    const account = this.store.getAccount(id);
+    if (account) {
+      const rt = this.getOrInitRuntime(account);
+      rt.status = "sleeping";
+      rt.canGoBack = false;
+      rt.canGoForward = false;
+      rt.tabs = [];
+      rt.activeTabId = null;
+      rt.memoryMB = void 0;
+      rt.errorMessage = void 0;
+    }
+    const split = this.store.getSplit();
+    if (split.enabled && (split.primaryId === id || split.secondaryId === id)) {
+      const survivor = split.primaryId === id ? split.secondaryId : split.primaryId;
+      this.store.updateSplit({ enabled: false, focusedPane: "primary" });
+      if (survivor) {
+        this.store.setActiveAccountId(survivor);
+      }
+    }
+    this.syncLayout();
+    this.emitSnapshot();
+  }
+  hibernateInactive() {
+    const visible = new Set(this.getVisibleIds());
+    for (const acct of this.store.getAccounts()) {
+      if (!visible.has(acct.id) && !acct.pinned && this.accountTabs.has(acct.id)) {
+        this.hibernateAccount(acct.id);
+      }
+    }
+  }
+  runAutoHibernate() {
+    const minutes = this.store.getSettings().autoHibernateMinutes;
+    if (!minutes || minutes <= 0) return;
+    const cutoff = Date.now() - minutes * 6e4;
+    const visible = new Set(this.getVisibleIds());
+    for (const acct of this.store.getAccounts()) {
+      if (visible.has(acct.id) || acct.pinned || !this.accountTabs.has(acct.id)) continue;
+      const rt = this.runtime.get(acct.id);
+      if (rt && rt.lastActiveAt < cutoff) {
+        this.hibernateAccount(acct.id);
+      }
+    }
+  }
+  refreshMemoryMetrics() {
+    if (this.mainWindow.isDestroyed() || !this.mainWindow.isVisible()) return;
+    if (this.accountTabs.size === 0) return;
+    const metrics = import_electron8.app.getAppMetrics();
+    const pidMemoryMap = /* @__PURE__ */ new Map();
+    for (const proc of metrics) {
+      pidMemoryMap.set(proc.pid, Math.round(proc.memory.workingSetSize / 1024));
+    }
+    let changed = false;
+    for (const [acctId, group] of this.accountTabs.entries()) {
+      const seenPids = /* @__PURE__ */ new Set();
+      let totalMB = 0;
+      for (const tab of group.tabs) {
+        if (tab.view.webContents.isDestroyed()) continue;
+        const pid = tab.view.webContents.getOSProcessId();
+        if (pid > 0 && !seenPids.has(pid)) {
+          seenPids.add(pid);
+          totalMB += pidMemoryMap.get(pid) ?? 0;
+        }
+      }
+      const rt = this.runtime.get(acctId);
+      if (rt && totalMB > 0 && rt.memoryMB !== totalMB) {
+        rt.memoryMB = totalMB;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.emitSnapshot();
+    }
+  }
+  checkCooldowns() {
+    const now = Date.now();
+    let updated = false;
+    for (const acct of this.store.getAccounts()) {
+      if (acct.cooldownUntil && acct.cooldownUntil <= now) {
+        this.store.updateAccount(acct.id, { cooldownUntil: null, cooldownLabel: "" });
+        updated = true;
+        if (import_electron8.Notification.isSupported()) {
+          const n = new import_electron8.Notification({
+            title: "MuseDesk \u989D\u5EA6\u6062\u590D\u63D0\u9192",
+            body: `\u300C${acct.name}\u300D\u51B7\u5374\u5012\u8BA1\u65F6\u5DF2\u7ED3\u675F\uFF0C\u70B9\u51FB\u5207\u6362\u56DE\u8BE5\u8D26\u53F7`
+          });
+          n.on("click", () => {
+            if (!this.mainWindow.isDestroyed()) {
+              if (this.mainWindow.isMinimized()) this.mainWindow.restore();
+              this.mainWindow.show();
+              this.mainWindow.focus();
+              void this.activateAccount(acct.id);
+            }
+          });
+          n.show();
+        }
+      }
+    }
+    if (updated) {
+      this.emitSnapshot();
+    }
+  }
+  async setAccountCooldown(accountId, minutes, label) {
+    if (!minutes || minutes <= 0) {
+      this.store.updateAccount(accountId, { cooldownUntil: null, cooldownLabel: "" });
+    } else {
+      this.store.updateAccount(accountId, {
+        cooldownUntil: Date.now() + minutes * 6e4,
+        cooldownLabel: label ?? `${minutes} \u5206\u949F`
+      });
+    }
+    this.emitSnapshot();
+  }
+  async clearAccountSession(id) {
+    const account = this.store.getAccount(id);
+    if (!account) return;
+    const ses = import_electron8.session.fromPartition(this.getPartition(id));
+    await ses.clearStorageData();
+    await ses.clearCache();
+    const rt = this.runtime.get(id);
+    if (rt) rt.authExpired = false;
+    const activeTab = this.getActiveTab(id);
+    if (activeTab && !activeTab.view.webContents.isDestroyed()) {
+      activeTab.hadAuthenticatedPage = false;
+      void activeTab.view.webContents.loadURL(normalizeUrl(account.url));
+    }
+    this.emitSnapshot();
+  }
+  /**
+   * Import a pasted Cookie header into ONLY this account's isolated partition.
+   * The header itself is never persisted to config, logged, or exported.
+   * This is a fallback for Google/Apple OAuth being blocked in embedded views.
+   */
+  async importAccountCookies(accountId, cookieHeader) {
+    const account = this.store.getAccount(accountId);
+    if (!account) return { ok: false, error: "\u8D26\u53F7\u4E0D\u5B58\u5728" };
+    const platform = accountPlatform(account);
+    const def = PLATFORM_REGISTRY.find((p) => p.id === platform);
+    let homeUrl = account.url;
+    let domain = def?.cookieDomain ?? "";
+    try {
+      const u = new URL(account.url);
+      homeUrl = `${u.protocol}//${u.hostname}/`;
+      if (!domain) domain = u.hostname;
+    } catch {
+      return { ok: false, error: "\u8D26\u53F7\u7F51\u5740\u65E0\u6548\uFF0C\u65E0\u6CD5\u786E\u5B9A Cookie \u57DF\u540D" };
+    }
+    const pairs = cookieHeader.replace(/^cookie:\s*/i, "").split(";").map((part) => part.trim()).filter(Boolean).map((part) => {
+      const eq = part.indexOf("=");
+      return eq > 0 ? { name: part.slice(0, eq).trim(), value: part.slice(eq + 1).trim() } : null;
+    }).filter((x) => Boolean(x?.name));
+    if (pairs.length === 0) return { ok: false, error: "\u672A\u89E3\u6790\u5230 Cookie\uFF0C\u8BF7\u7C98\u8D34\u5B8C\u6574\u7684 Cookie \u8BF7\u6C42\u5934" };
+    const ses = import_electron8.session.fromPartition(this.getPartition(accountId));
+    let count = 0;
+    for (const pair of pairs) {
+      try {
+        await ses.cookies.set({
+          url: homeUrl,
+          name: pair.name,
+          value: pair.value,
+          domain,
+          path: "/",
+          secure: homeUrl.startsWith("https:"),
+          httpOnly: false,
+          expirationDate: Math.floor(Date.now() / 1e3) + 180 * 24 * 3600
+        });
+        count += 1;
+      } catch {
+      }
+    }
+    if (count === 0) return { ok: false, error: "Cookie \u5199\u5165\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u683C\u5F0F" };
+    const tab = this.getActiveTab(accountId);
+    if (tab && !tab.view.webContents.isDestroyed()) {
+      void tab.view.webContents.loadURL(normalizeUrl(account.url));
+    }
+    return { ok: true, count };
+  }
+  async createAccount(draft) {
+    const extracted = draft.avatarUrl ? extractAccentFromDataUrl(draft.avatarUrl) : null;
+    const account = this.store.createAccount({
+      ...draft,
+      url: normalizeUrl(draft.url),
+      ...extracted ? { accentHexLight: extracted.lightHex, accentHexDark: extracted.darkHex } : {}
+    });
+    this.runtime.set(account.id, this.createDefaultRuntime(account));
+    await this.activateAccount(account.id);
+    return account;
+  }
+  async updateAccount(id, patch) {
+    const prev = this.store.getAccount(id);
+    const nextPatch = patch.url ? { ...patch, url: normalizeUrl(patch.url) } : { ...patch };
+    if (patch.avatarUrl && patch.avatarUrl !== prev?.avatarUrl) {
+      const extracted = extractAccentFromDataUrl(patch.avatarUrl);
+      if (extracted) {
+        nextPatch.accentHexLight = extracted.lightHex;
+        nextPatch.accentHexDark = extracted.darkHex;
+      }
+    } else if (patch.avatarUrl === void 0 && "avatarUrl" in patch) {
+      nextPatch.accentHexLight = void 0;
+      nextPatch.accentHexDark = void 0;
+    }
+    const updated = this.store.updateAccount(id, nextPatch);
+    if (!updated || !prev) return;
+    const group = this.accountTabs.get(id);
+    if (group) {
+      if (prev.proxyUrl !== updated.proxyUrl) {
+        await this.applyProxyForAccount(updated);
+      }
+      for (const tab of group.tabs) {
+        if (tab.view.webContents.isDestroyed()) continue;
+        if (prev.muted !== updated.muted) {
+          tab.view.webContents.setAudioMuted(updated.muted);
+        }
+        if (prev.zoomFactor !== updated.zoomFactor) {
+          tab.view.webContents.setZoomFactor(updated.zoomFactor || 1);
+        }
+      }
+      if (prev.url !== updated.url) {
+        const active = this.getActiveTab(id);
+        if (active && !active.view.webContents.isDestroyed()) {
+          void active.view.webContents.loadURL(updated.url);
+        }
+      }
+    }
+    this.emitSnapshot();
+  }
+  async deleteAccount(id) {
+    this.hibernateAccount(id);
+    this.runtime.delete(id);
+    this.store.deleteAccount(id);
+    try {
+      const ses = import_electron8.session.fromPartition(this.getPartition(id));
+      await ses.clearStorageData();
+      await ses.clearCache();
+    } catch {
+    }
+    this.registeredSessions.delete(this.getPartition(id));
+    const nextActive = this.store.getAll().activeAccountId;
+    if (nextActive) {
+      void this.activateAccount(nextActive);
+    } else {
+      this.syncLayout();
+      this.emitSnapshot();
+    }
+  }
+  reorderAccounts(orderedIds) {
+    this.store.reorderAccounts(orderedIds);
+    this.emitSnapshot();
+  }
+  resolveTargetView(accountId) {
+    const targetId = accountId ?? this.getFocusedAccountId();
+    if (!targetId) return null;
+    const activeTab = this.getActiveTab(targetId);
+    if (!activeTab || activeTab.view.webContents.isDestroyed()) return null;
+    return { id: targetId, view: activeTab.view };
+  }
+  goBack(accountId) {
+    const target = this.resolveTargetView(accountId);
+    if (target && target.view.webContents.navigationHistory.canGoBack()) {
+      target.view.webContents.navigationHistory.goBack();
+    }
+  }
+  goForward(accountId) {
+    const target = this.resolveTargetView(accountId);
+    if (target && target.view.webContents.navigationHistory.canGoForward()) {
+      target.view.webContents.navigationHistory.goForward();
+    }
+  }
+  reload(accountId, ignoreCache = false) {
+    const target = this.resolveTargetView(accountId);
+    if (!target) {
+      const targetId = accountId ?? this.getFocusedAccountId();
+      if (targetId) void this.activateAccount(targetId);
+      return;
+    }
+    if (ignoreCache) {
+      target.view.webContents.reloadIgnoringCache();
+    } else {
+      target.view.webContents.reload();
+    }
+  }
+  navigate(url, accountId) {
+    const targetId = accountId ?? this.getFocusedAccountId();
+    if (!targetId) return;
+    const normalized = normalizeUrl(url);
+    const activeTab = this.getActiveTab(targetId);
+    if (activeTab && !activeTab.view.webContents.isDestroyed()) {
+      void activeTab.view.webContents.loadURL(normalized);
+    } else {
+      this.store.updateAccount(targetId, { url: normalized });
+      void this.activateAccount(targetId);
+    }
+  }
+  setZoom(mode, accountId) {
+    const targetId = accountId ?? this.getFocusedAccountId();
+    if (!targetId) return;
+    const account = this.store.getAccount(targetId);
+    if (!account) return;
+    const current = account.zoomFactor || 1;
+    const next = mode === "reset" ? 1 : mode === "in" ? Math.min(2, Math.round((current + 0.1) * 10) / 10) : Math.max(0.5, Math.round((current - 0.1) * 10) / 10);
+    this.store.updateAccount(targetId, { zoomFactor: next });
+    const group = this.accountTabs.get(targetId);
+    if (group) {
+      for (const tab of group.tabs) {
+        if (!tab.view.webContents.isDestroyed()) {
+          tab.view.webContents.setZoomFactor(next);
+        }
+      }
+    }
+    this.emitSnapshot();
+  }
+  toggleMute(accountId) {
+    const targetId = accountId ?? this.getFocusedAccountId();
+    if (!targetId) return;
+    const account = this.store.getAccount(targetId);
+    if (!account) return;
+    const nextMuted = !account.muted;
+    this.store.updateAccount(targetId, { muted: nextMuted });
+    const group = this.accountTabs.get(targetId);
+    if (group) {
+      for (const tab of group.tabs) {
+        if (!tab.view.webContents.isDestroyed()) {
+          tab.view.webContents.setAudioMuted(nextMuted);
+        }
+      }
+    }
+    this.emitSnapshot();
+  }
+  openDevTools(accountId) {
+    const target = this.resolveTargetView(accountId);
+    if (target) {
+      target.view.webContents.openDevTools({ mode: "detach" });
+    }
+  }
+  findInPage(text, options) {
+    const target = this.resolveTargetView();
+    if (!target) return;
+    if (!text) {
+      target.view.webContents.stopFindInPage("clearSelection");
+      return;
+    }
+    target.view.webContents.findInPage(text, {
+      forward: options?.forward ?? true,
+      findNext: options?.findNext ?? false
+    });
+  }
+  stopFindInPage() {
+    for (const group of this.accountTabs.values()) {
+      for (const tab of group.tabs) {
+        if (!tab.view.webContents.isDestroyed()) {
+          tab.view.webContents.stopFindInPage("clearSelection");
+        }
+      }
+    }
+  }
+  async applyGlobalSettings(prevSettings, nextSettings) {
+    if (prevSettings.globalProxyUrl !== nextSettings.globalProxyUrl) {
+      for (const acct of this.store.getAccounts()) {
+        if (!acct.proxyUrl.trim() && this.accountTabs.has(acct.id)) {
+          await this.applyProxyForAccount(acct);
+        }
+      }
+    }
+    this.enforceKeepalivePolicy();
+    this.emitSnapshot();
+  }
+  getSnapshot() {
+    const all = this.store.getAll();
+    const runtimeObj = {};
+    for (const acct of all.accounts) {
+      runtimeObj[acct.id] = this.getOrInitRuntime(acct);
+    }
+    const resolvedTheme = all.settings.theme === "system" ? import_electron8.nativeTheme.shouldUseDarkColors ? "dark" : "light" : all.settings.theme;
+    const flags = this.getWindowFlags();
+    return {
+      accounts: all.accounts,
+      runtime: runtimeObj,
+      settings: all.settings,
+      extensions: all.extensions ?? [],
+      activeAccountId: all.activeAccountId,
+      split: all.split,
+      resolvedTheme,
+      isMaximized: !this.mainWindow.isDestroyed() && this.mainWindow.isMaximized(),
+      isAlwaysOnTop: flags.isAlwaysOnTop,
+      isLocked: flags.isLocked,
+      micaActive: flags.micaActive,
+      isMiniMode: flags.isMiniMode,
+      appVersion: import_electron8.app.getVersion()
+    };
+  }
+  emitSnapshot() {
+    if (this.snapshotTimer) return;
+    this.snapshotTimer = setTimeout(() => {
+      this.snapshotTimer = null;
+      if (!this.mainWindow.isDestroyed()) {
+        this.mainWindow.webContents.send("app:snapshot", this.getSnapshot());
+      }
+      this.onStateChanged?.();
+    }, 40);
+  }
+  enforceKeepalivePolicy() {
+    const settings = this.store.getSettings();
+    if (settings.onlyKeepCurrentAlive) {
+      const visible2 = new Set(this.getVisibleIds());
+      for (const acct of this.store.getAccounts()) {
+        if (!visible2.has(acct.id) && !acct.pinned && this.accountTabs.has(acct.id)) {
+          this.hibernateAccount(acct.id);
+        }
+      }
+      return;
+    }
+    const cap = Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
+    if (this.accountTabs.size <= cap) return;
+    const visible = new Set(this.getVisibleIds());
+    const candidates = this.store.getAccounts().filter((a) => this.accountTabs.has(a.id) && !visible.has(a.id) && !a.pinned).sort((a, b) => (this.runtime.get(a.id)?.lastActiveAt ?? 0) - (this.runtime.get(b.id)?.lastActiveAt ?? 0));
+    for (const acct of candidates) {
+      if (this.accountTabs.size <= cap) break;
+      this.hibernateAccount(acct.id);
+    }
+  }
+  enforceLiveCap(exceptId) {
+    const settings = this.store.getSettings();
+    const visibleCount = Math.max(1, this.getVisibleIds().length);
+    const MAX_LIVE_ACCOUNTS = settings.onlyKeepCurrentAlive ? visibleCount : Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
+    if (this.accountTabs.size < MAX_LIVE_ACCOUNTS) return;
+    const visible = new Set(this.getVisibleIds());
+    const candidates = this.store.getAccounts().filter((a) => a.id !== exceptId && !visible.has(a.id) && !a.pinned && this.accountTabs.has(a.id)).sort((a, b) => (this.runtime.get(a.id)?.lastActiveAt ?? 0) - (this.runtime.get(b.id)?.lastActiveAt ?? 0));
+    for (const acct of candidates) {
+      if (this.accountTabs.size < MAX_LIVE_ACCOUNTS) break;
+      this.hibernateAccount(acct.id);
+    }
+  }
+  dispose() {
+    if (this.hibernateTimer) clearInterval(this.hibernateTimer);
+    if (this.metricsTimer) clearInterval(this.metricsTimer);
+    if (this.cooldownTimer) clearInterval(this.cooldownTimer);
+    if (this.profilePollTimer) clearInterval(this.profilePollTimer);
+    if (this.snapshotTimer) clearTimeout(this.snapshotTimer);
+    this.hibernateTimer = null;
+    this.metricsTimer = null;
+    this.cooldownTimer = null;
+    this.profilePollTimer = null;
+    for (const t of this.prewarmTimers) clearTimeout(t);
+    this.prewarmTimers = [];
+    for (const id of Array.from(this.profileSyncTimers.keys())) {
+      this.clearProfileSyncTimers(id);
+    }
+    for (const group of this.accountTabs.values()) {
+      for (const tab of group.tabs) {
+        try {
+          if (!tab.view.webContents.isDestroyed()) {
+            tab.view.webContents.close();
+          }
+        } catch {
+        }
+      }
+    }
+    this.accountTabs.clear();
+    for (const win of this.popoutWindows) {
+      try {
+        if (!win.isDestroyed()) win.close();
+      } catch {
+      }
+    }
+    this.popoutWindows.clear();
+  }
+};
+
+// electron/main.ts
+import_electron9.app.setName("MH \u591A\u5F00");
+try {
+  import_electron9.app.setPath("userData", import_node_path3.default.join(import_electron9.app.getPath("appData"), "MuseDesk"));
+} catch {
+}
+var mainWindow = null;
+var tray = null;
+var store;
+var viewManager;
+var updateService;
+var idleLockTimer = null;
+var isQuitting = false;
+var isLocked = false;
+var micaActive = false;
+var isMiniMode = false;
+var preMiniState = null;
+var currentGlobalShortcut = "";
+function resolveAssetPath(filename) {
+  const candidates = [
+    import_node_path3.default.join(import_electron9.app.getAppPath(), "assets", filename),
+    import_node_path3.default.join(process.resourcesPath ?? "", "assets", filename),
+    import_node_path3.default.join(__dirname, "..", "assets", filename)
+  ];
+  for (const candidate of candidates) {
+    if (import_node_fs3.default.existsSync(candidate)) return candidate;
+  }
+  return candidates[0];
+}
+function registerGlobalToggleShortcut(shortcut) {
+  if (currentGlobalShortcut) {
+    try {
+      import_electron9.globalShortcut.unregister(currentGlobalShortcut);
+    } catch {
+    }
+    currentGlobalShortcut = "";
+  }
+  const trimmed = shortcut.trim();
+  if (!trimmed) return true;
+  try {
+    const ok = import_electron9.globalShortcut.register(trimmed, () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isVisible() && mainWindow.isFocused()) {
+        mainWindow.hide();
+      } else {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+    if (ok) {
+      currentGlobalShortcut = trimmed;
+    }
+    return ok;
+  } catch {
+    return false;
+  }
+}
+function lockMainApp() {
+  if (!store?.getSettings().pinHash || isLocked) return;
+  isLocked = true;
+  viewManager?.setOverlayVisible(true);
+  viewManager?.emitSnapshot();
+}
+function applyMicaToWindow(win, enable) {
+  if (process.platform !== "win32") return false;
+  try {
+    if (enable) {
+      win.setBackgroundColor("#00000000");
+      win.setBackgroundMaterial("mica");
+      return true;
+    }
+    win.setBackgroundMaterial("none");
+    const settings = store.getSettings();
+    const isDark = settings.theme === "dark" || settings.theme === "system" && import_electron9.nativeTheme.shouldUseDarkColors;
+    win.setBackgroundColor(isDark ? "#150E07" : "#F5EFE1");
+    return false;
+  } catch {
+    return false;
+  }
+}
+function updateTray() {
+  if (!tray || !mainWindow || mainWindow.isDestroyed()) return;
+  tray.setContextMenu(
+    buildTrayMenu(
+      mainWindow,
+      store,
+      viewManager,
+      () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+          lockMainApp();
+        }
+      },
+      () => {
+        isQuitting = true;
+        import_electron9.app.quit();
+      }
+    )
+  );
+}
+function createWindow() {
+  store = new ConfigStore();
+  const savedBounds = store.getWindowBounds();
+  const settings = store.getSettings();
+  const isDark = settings.theme === "dark" || settings.theme === "system" && import_electron9.nativeTheme.shouldUseDarkColors;
+  const iconPath = resolveAssetPath("icon.png");
+  const appIcon = import_node_fs3.default.existsSync(iconPath) ? import_electron9.nativeImage.createFromPath(iconPath) : void 0;
+  mainWindow = new import_electron9.BrowserWindow({
+    width: savedBounds.width || 1320,
+    height: savedBounds.height || 840,
+    x: savedBounds.x,
+    y: savedBounds.y,
+    minWidth: 960,
+    minHeight: 620,
+    frame: false,
+    show: false,
+    icon: appIcon,
+    backgroundColor: isDark ? "#150E07" : "#F5EFE1",
+    webPreferences: {
+      preload: import_node_path3.default.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  if (savedBounds.isMaximized) {
+    mainWindow.maximize();
+  }
+  micaActive = applyMicaToWindow(mainWindow, settings.enableMica);
+  isLocked = Boolean(settings.pinHash);
+  viewManager = new ViewManager(
+    mainWindow,
+    store,
+    () => ({
+      isAlwaysOnTop: !mainWindow || mainWindow.isDestroyed() ? false : mainWindow.isAlwaysOnTop(),
+      isLocked,
+      micaActive,
+      isMiniMode
+    }),
+    () => updateTray()
+  );
+  if (isLocked) {
+    viewManager.setOverlayVisible(true);
+  }
+  updateService = new UpdateService(mainWindow, () => {
+    isQuitting = true;
+  });
+  idleLockTimer = setInterval(() => {
+    const cur = store.getSettings();
+    if (!cur.pinHash || cur.autoLockMinutes <= 0 || isLocked) return;
+    if (import_electron9.powerMonitor.getSystemIdleTime() >= cur.autoLockMinutes * 60) {
+      lockMainApp();
+    }
+  }, 3e4);
+  const saveBounds = () => {
+    if (!mainWindow || mainWindow.isDestroyed() || isMiniMode) return;
+    const maximized = mainWindow.isMaximized();
+    const bounds = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    store.setWindowBounds({ ...bounds, isMaximized: maximized });
+  };
+  mainWindow.on("resize", saveBounds);
+  mainWindow.on("move", saveBounds);
+  mainWindow.on("maximize", () => {
+    saveBounds();
+    viewManager.emitSnapshot();
+  });
+  mainWindow.on("unmaximize", () => {
+    saveBounds();
+    viewManager.emitSnapshot();
+  });
+  mainWindow.on("close", (event) => {
+    if (!isQuitting && store.getSettings().minimizeToTray) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+  mainWindow.once("ready-to-show", () => {
+    mainWindow?.show();
+    const activeId = store.getAll().activeAccountId;
+    if (activeId) {
+      void viewManager.activateAccount(activeId);
+    }
+    const split = store.getSplit();
+    if (split.enabled && split.primaryId && split.secondaryId) {
+      void viewManager.setSplitEnabled(true, split.secondaryId);
+    }
+    viewManager.schedulePrewarm();
+    updateService.scheduleStartupCheck(settings.autoCheckUpdates);
+  });
+  const trayPath = resolveAssetPath("tray-icon.png");
+  const trayImg = import_node_fs3.default.existsSync(trayPath) ? import_electron9.nativeImage.createFromPath(trayPath) : appIcon ?? import_electron9.nativeImage.createEmpty();
+  tray = new import_electron9.Tray(trayImg);
+  tray.setToolTip("MH \u591A\u5F00 \u2014 Muse + Hark \u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
+  tray.on("click", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isVisible()) {
+      mainWindow.focus();
+    } else {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+  updateTray();
+  registerGlobalToggleShortcut(settings.globalShortcut);
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5173";
+  const distIndex = import_node_path3.default.join(__dirname, "..", "dist", "index.html");
+  if (!import_electron9.app.isPackaged && !import_node_fs3.default.existsSync(distIndex)) {
+    void mainWindow.loadURL(devServerUrl);
+  } else if (!import_electron9.app.isPackaged && process.argv.includes("--dev")) {
+    void mainWindow.loadURL(devServerUrl);
+  } else {
+    void mainWindow.loadFile(distIndex);
+  }
+}
+function registerIpcHandlers() {
+  import_electron9.ipcMain.handle("app:get-snapshot", () => viewManager.getSnapshot());
+  import_electron9.ipcMain.handle(
+    "account:create",
+    (_e, draft) => viewManager.createAccount(draft)
+  );
+  import_electron9.ipcMain.handle(
+    "account:update",
+    (_e, id, patch) => viewManager.updateAccount(id, patch)
+  );
+  import_electron9.ipcMain.handle(
+    "account:delete",
+    (_e, id) => viewManager.deleteAccount(id)
+  );
+  import_electron9.ipcMain.handle(
+    "account:reorder",
+    (_e, orderedIds) => viewManager.reorderAccounts(orderedIds)
+  );
+  import_electron9.ipcMain.handle(
+    "account:activate",
+    (_e, id, pane) => viewManager.activateAccount(id, pane)
+  );
+  import_electron9.ipcMain.handle(
+    "account:hibernate",
+    (_e, id) => viewManager.hibernateAccount(id)
+  );
+  import_electron9.ipcMain.handle(
+    "account:hibernate-inactive",
+    () => viewManager.hibernateInactive()
+  );
+  import_electron9.ipcMain.handle(
+    "account:clear-session",
+    (_e, id) => viewManager.clearAccountSession(id)
+  );
+  import_electron9.ipcMain.handle(
+    "account:sync-profile",
+    (_e, accountId) => viewManager.syncAccountProfile(accountId, true)
+  );
+  import_electron9.ipcMain.handle(
+    "account:import-cookies",
+    (_e, accountId, cookieHeader) => viewManager.importAccountCookies(accountId, cookieHeader)
+  );
+  import_electron9.ipcMain.handle(
+    "split:set-enabled",
+    (_e, enabled, secondaryId) => viewManager.setSplitEnabled(enabled, secondaryId)
+  );
+  import_electron9.ipcMain.handle(
+    "split:set-focused-pane",
+    (_e, pane) => viewManager.setFocusedPane(pane)
+  );
+  import_electron9.ipcMain.handle(
+    "split:set-ratio",
+    (_e, ratio) => viewManager.setSplitRatio(ratio)
+  );
+  import_electron9.ipcMain.on(
+    "stage:set-bounds",
+    (_e, bounds) => viewManager.setStageBounds(bounds)
+  );
+  import_electron9.ipcMain.on(
+    "stage:set-overlay-visible",
+    (_e, visible) => viewManager.setOverlayVisible(visible || isLocked)
+  );
+  import_electron9.ipcMain.handle("stage:capture-snapshot", () => viewManager.captureStageSnapshot());
+  import_electron9.ipcMain.handle(
+    "tab:create",
+    (_e, accountId, url) => viewManager.createTab(accountId, url)
+  );
+  import_electron9.ipcMain.handle(
+    "tab:switch",
+    (_e, accountId, tabId) => viewManager.switchTab(accountId, tabId)
+  );
+  import_electron9.ipcMain.handle(
+    "tab:close",
+    (_e, accountId, tabId) => viewManager.closeTab(accountId, tabId)
+  );
+  import_electron9.ipcMain.handle("window:toggle-always-on-top", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const next = !mainWindow.isAlwaysOnTop();
+    mainWindow.setAlwaysOnTop(next);
+    viewManager.emitSnapshot();
+    return next;
+  });
+  import_electron9.ipcMain.handle("window:toggle-mini", async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    if (!isMiniMode) {
+      const wasMaximized = mainWindow.isMaximized();
+      const normalBounds = wasMaximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+      const split = store.getSplit();
+      preMiniState = {
+        bounds: normalBounds,
+        isMaximized: wasMaximized,
+        alwaysOnTop: mainWindow.isAlwaysOnTop(),
+        splitEnabled: split.enabled,
+        splitSecondaryId: split.secondaryId
+      };
+      if (wasMaximized) mainWindow.unmaximize();
+      if (split.enabled) {
+        await viewManager.setSplitEnabled(false);
+      }
+      const display = import_electron9.screen.getDisplayMatching(normalBounds);
+      const wa = display.workArea;
+      const miniW = Math.min(420, wa.width - 24);
+      const miniH = Math.min(680, wa.height - 24);
+      const miniX = wa.x + wa.width - miniW - 18;
+      const miniY = wa.y + Math.round((wa.height - miniH) / 2);
+      isMiniMode = true;
+      mainWindow.setMinimumSize(360, 500);
+      mainWindow.setBounds({ x: miniX, y: miniY, width: miniW, height: miniH });
+      mainWindow.setAlwaysOnTop(true);
+      viewManager.emitSnapshot();
+      return true;
+    }
+    isMiniMode = false;
+    const saved = preMiniState;
+    preMiniState = null;
+    mainWindow.setMinimumSize(960, 620);
+    if (saved) {
+      mainWindow.setAlwaysOnTop(saved.alwaysOnTop);
+      mainWindow.setBounds(saved.bounds);
+      if (saved.isMaximized) mainWindow.maximize();
+      if (saved.splitEnabled) {
+        await viewManager.setSplitEnabled(true, saved.splitSecondaryId);
+      }
+    } else {
+      mainWindow.setAlwaysOnTop(false);
+      mainWindow.setSize(1320, 840);
+    }
+    viewManager.emitSnapshot();
+    return false;
+  });
+  import_electron9.ipcMain.handle(
+    "theater:extract-reply",
+    (_e, accountId) => viewManager.theaterExtractLastReply(accountId)
+  );
+  import_electron9.ipcMain.handle(
+    "theater:send-text",
+    (_e, accountId, text, autoSend) => viewManager.theaterSendText(accountId, text, autoSend)
+  );
+  import_electron9.ipcMain.handle(
+    "theater:new-side-chat",
+    (_e, accountId) => viewManager.theaterNewSideChat(accountId)
+  );
+  import_electron9.ipcMain.handle(
+    "extensions:add",
+    (_e, draft) => viewManager.addExtension(draft)
+  );
+  import_electron9.ipcMain.handle(
+    "extensions:update",
+    (_e, id, patch) => viewManager.updateExtension(id, patch)
+  );
+  import_electron9.ipcMain.handle(
+    "extensions:delete",
+    (_e, id) => viewManager.deleteExtension(id)
+  );
+  import_electron9.ipcMain.handle(
+    "extensions:audit",
+    (_e, accountId) => viewManager.auditAccountExtensions(accountId)
+  );
+  import_electron9.ipcMain.handle(
+    "extensions:import-reply",
+    (_e, accountId) => viewManager.importExtensionsFromReply(accountId)
+  );
+  import_electron9.ipcMain.handle(
+    "extensions:sync",
+    (_e, extensionId, targetAccountId) => viewManager.syncExtensionToAccount(extensionId, targetAccountId)
+  );
+  import_electron9.ipcMain.handle(
+    "extensions:sync-all",
+    (_e, targetAccountId, kind) => viewManager.syncAllExtensionsToAccount(targetAccountId, kind)
+  );
+  import_electron9.ipcMain.handle(
+    "account:popout",
+    (_e, accountId) => viewManager.popOutAccount(accountId)
+  );
+  import_electron9.ipcMain.handle(
+    "account:set-cooldown",
+    (_e, accountId, minutes, label) => viewManager.setAccountCooldown(accountId, minutes, label)
+  );
+  import_electron9.ipcMain.handle("proxy:test", (_e, proxyUrl) => testProxy(proxyUrl));
+  import_electron9.ipcMain.handle("privacy:set-pin", (_e, pin) => {
+    const clean = pin.trim();
+    if (!clean) return;
+    store.updateSettings({ pinHash: hashPin(clean) });
+    viewManager.emitSnapshot();
+  });
+  import_electron9.ipcMain.handle("privacy:clear-pin", () => {
+    isLocked = false;
+    store.updateSettings({ pinHash: "" });
+    viewManager.setOverlayVisible(false);
+    viewManager.emitSnapshot();
+  });
+  import_electron9.ipcMain.on("privacy:lock", () => lockMainApp());
+  import_electron9.ipcMain.handle("privacy:unlock", (_e, pin) => {
+    const ok = verifyPin(pin.trim(), store.getSettings().pinHash);
+    if (ok) {
+      isLocked = false;
+      viewManager.setOverlayVisible(false);
+      viewManager.emitSnapshot();
+    }
+    return ok;
+  });
+  import_electron9.ipcMain.handle(
+    "env:backup",
+    () => mainWindow ? backupEnvironment(mainWindow) : { ok: false, error: "\u7A97\u53E3\u672A\u5C31\u7EEA" }
+  );
+  import_electron9.ipcMain.handle(
+    "env:restore",
+    () => mainWindow ? restoreEnvironment(mainWindow) : { ok: false, error: "\u7A97\u53E3\u672A\u5C31\u7EEA" }
+  );
+  import_electron9.ipcMain.on("nav:back", (_e, accountId) => viewManager.goBack(accountId));
+  import_electron9.ipcMain.on("nav:forward", (_e, accountId) => viewManager.goForward(accountId));
+  import_electron9.ipcMain.on(
+    "nav:reload",
+    (_e, accountId, ignoreCache) => viewManager.reload(accountId, Boolean(ignoreCache))
+  );
+  import_electron9.ipcMain.on(
+    "nav:goto",
+    (_e, url, accountId) => viewManager.navigate(url, accountId)
+  );
+  import_electron9.ipcMain.on(
+    "view:zoom",
+    (_e, mode, accountId) => viewManager.setZoom(mode, accountId)
+  );
+  import_electron9.ipcMain.on(
+    "view:toggle-mute",
+    (_e, accountId) => viewManager.toggleMute(accountId)
+  );
+  import_electron9.ipcMain.on(
+    "view:devtools",
+    (_e, accountId) => viewManager.openDevTools(accountId)
+  );
+  import_electron9.ipcMain.on(
+    "view:find",
+    (_e, text, options) => viewManager.findInPage(text, options)
+  );
+  import_electron9.ipcMain.on("view:stop-find", () => viewManager.stopFindInPage());
+  import_electron9.ipcMain.handle("settings:update", async (_e, patch) => {
+    const prev = store.getSettings();
+    const next = store.updateSettings(patch);
+    if (typeof patch.globalShortcut === "string" && patch.globalShortcut !== prev.globalShortcut) {
+      const ok = registerGlobalToggleShortcut(patch.globalShortcut);
+      if (!ok) {
+        store.updateSettings({ globalShortcut: prev.globalShortcut });
+        registerGlobalToggleShortcut(prev.globalShortcut);
+        viewManager.emitSnapshot();
+        return { ok: false, error: "\u5168\u5C40\u5FEB\u6377\u952E\u6CE8\u518C\u5931\u8D25\uFF0C\u53EF\u80FD\u5DF2\u88AB\u5176\u4ED6\u5E94\u7528\u5360\u7528" };
+      }
+    }
+    if (typeof patch.enableMica === "boolean" && mainWindow && !mainWindow.isDestroyed()) {
+      micaActive = applyMicaToWindow(mainWindow, patch.enableMica);
+    }
+    await viewManager.applyGlobalSettings(prev, next);
+    return { ok: true };
+  });
+  import_electron9.ipcMain.handle("config:export", () => store.exportConfig());
+  import_electron9.ipcMain.handle(
+    "config:export-encrypted",
+    (_e, password) => encryptConfigJson(store.exportConfig(), password)
+  );
+  import_electron9.ipcMain.handle(
+    "config:import-encrypted",
+    (_e, jsonText, password) => {
+      try {
+        const plain = decryptConfigJson(jsonText, password);
+        const res = store.importConfig(plain);
+        if (res.ok) {
+          const nextActive = store.getAll().activeAccountId;
+          if (nextActive) void viewManager.activateAccount(nextActive);
+          else viewManager.emitSnapshot();
+        }
+        return res;
+      } catch {
+        return { ok: false, error: "\u89E3\u5BC6\u5931\u8D25\uFF1A\u5BC6\u7801\u9519\u8BEF\u6216\u6587\u4EF6\u5DF2\u635F\u574F" };
+      }
+    }
+  );
+  import_electron9.ipcMain.handle("config:import", (_e, jsonText) => {
+    const res = store.importConfig(jsonText);
+    if (res.ok) {
+      const nextActive = store.getAll().activeAccountId;
+      if (nextActive) {
+        void viewManager.activateAccount(nextActive);
+      } else {
+        viewManager.emitSnapshot();
+      }
+    }
+    return res;
+  });
+  import_electron9.ipcMain.handle("update:get-state", () => updateService.getState());
+  import_electron9.ipcMain.handle("update:check", () => updateService.checkForUpdates(false));
+  import_electron9.ipcMain.handle("update:download", () => updateService.downloadUpdate());
+  import_electron9.ipcMain.on("update:install", () => updateService.installUpdate());
+  import_electron9.ipcMain.on(
+    "update:open-releases",
+    (_e, url) => updateService.openReleasesPage(url)
+  );
+  import_electron9.ipcMain.on("context:account", (_e, accountId) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      showAccountContextMenu(mainWindow, store, viewManager, accountId);
+    }
+  });
+  import_electron9.ipcMain.on("download:open", (_e, savePath) => {
+    if (savePath) void import_electron9.shell.openPath(savePath);
+  });
+  import_electron9.ipcMain.on("download:show", (_e, savePath) => {
+    if (savePath) import_electron9.shell.showItemInFolder(savePath);
+  });
+  import_electron9.ipcMain.on("window:minimize", () => mainWindow?.minimize());
+  import_electron9.ipcMain.on("window:toggle-maximize", () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  });
+  import_electron9.ipcMain.on("window:close", () => mainWindow?.close());
+}
+var gotSingleInstanceLock = import_electron9.app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  import_electron9.app.quit();
+} else {
+  import_electron9.app.on("second-instance", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+  import_electron9.app.whenReady().then(() => {
+    registerIpcHandlers();
+    createWindow();
+  });
+  import_electron9.app.on("before-quit", () => {
+    isQuitting = true;
+    import_electron9.globalShortcut.unregisterAll();
+    if (idleLockTimer) {
+      clearInterval(idleLockTimer);
+      idleLockTimer = null;
+    }
+    updateService?.dispose();
+    viewManager?.dispose();
+  });
+  import_electron9.app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      import_electron9.app.quit();
+    }
+  });
+}
+//# sourceMappingURL=main.js.map

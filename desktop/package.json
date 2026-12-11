@@ -1,6 +1,6 @@
 {
   "name": "muse-desk",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "MH 多开 — Muse + Hark multi-account workspace",
   "main": "dist-electron/main.js",
   "repository": "https://github.com/fuckhw-bot/muse-desk-optimized.git",
