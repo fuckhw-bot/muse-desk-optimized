@@ -1,6 +1,6 @@
-# MH 多开 for Android
+# AI Pro for Android
 
-Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.3），源自桌面版 [Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）的产品思路与 Warm Folio 暖纸视觉。
+Muse / Hark / 自定义站点多账号工作台的安卓版（1.7.0），源自桌面版 [Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）的产品思路与 Warm Folio 暖纸视觉。
 
 ## 功能
 
@@ -28,7 +28,7 @@ Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.3），源自�
 
 ## 安装
 
-1. 把 `MH-Android.apk` 传到手机。
+1. 把 `AI-Pro-Android.apk` 传到手机。
 2. 点击安装，按系统提示允许「安装未知应用」（不同品牌入口在设置→应用→特殊权限）。
 3. 打开后点「＋」添加朋友（Muse / Hark / 自定义站点），在页面内登录即可；长按账号可管理。
 
@@ -52,7 +52,7 @@ cd android
 cd android
 ./build-manual.sh   # 需要 toolchain/ 下的 JDK、SDK 与 webkit.aar，见脚本注释
 # 存在 ../.signing/ 发布密钥时自动用统一发布签名；否则回退 debug 签名并警告
-# 产物：../dist/MH-Android.apk
+# 产物：../dist/AI-Pro-Android.apk
 ```
 
 GitHub Actions 的 `android.yml` 会在云端构建并上传 APK artifact，打 tag 时附到 Release；tag 构建必须配置签名 secrets（`ANDROID_KEYSTORE_BASE64` 等），缺失时直接失败，拒绝发布异签名包。

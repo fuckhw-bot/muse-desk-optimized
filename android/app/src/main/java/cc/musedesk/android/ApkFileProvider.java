@@ -12,9 +12,10 @@ import java.io.File;
 import java.io.FileNotFoundException;
 
 /**
- * Minimal dependency-free FileProvider equivalent. It only serves .apk files
- * from the app-private cache/updates directory, so no AndroidX Core
- * dependency is needed for the manual build.
+ * Minimal dependency-free FileProvider equivalent. It serves .apk files
+ * from cache/updates (in-app update install) and .jpg files from
+ * cache/camera (chat camera capture for WebView upload), so no AndroidX
+ * Core dependency is needed for the manual build.
  */
 public class ApkFileProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
@@ -22,10 +23,14 @@ public class ApkFileProvider extends ContentProvider {
     private File resolve(Uri uri) throws FileNotFoundException {
         if (getContext() == null) throw new FileNotFoundException("no context");
         String name = uri.getLastPathSegment();
-        if (name == null || !name.endsWith(".apk") || name.contains("/") || name.contains("..")) {
-            throw new FileNotFoundException("invalid apk name");
+        java.util.List<String> seg = uri.getPathSegments();
+        String area = seg != null && !seg.isEmpty() ? seg.get(0) : "";
+        boolean apk = "updates".equals(area) && name != null && name.endsWith(".apk");
+        boolean jpg = "camera".equals(area) && name != null && name.endsWith(".jpg");
+        if ((!apk && !jpg) || name.contains("/") || name.contains("..")) {
+            throw new FileNotFoundException("invalid file name");
         }
-        File dir = new File(getContext().getCacheDir(), "updates");
+        File dir = new File(getContext().getCacheDir(), area);
         File file = new File(dir, name);
         try {
             String canonicalDir = dir.getCanonicalPath();
@@ -42,7 +47,30 @@ public class ApkFileProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        return ParcelFileDescriptor.open(resolve(uri), ParcelFileDescriptor.MODE_READ_ONLY);
+        File file = resolveForWrite(uri);
+        int m = mode != null && mode.contains("w")
+                ? ParcelFileDescriptor.MODE_WRITE_ONLY
+                        | ParcelFileDescriptor.MODE_CREATE
+                        | ParcelFileDescriptor.MODE_TRUNCATE
+                : ParcelFileDescriptor.MODE_READ_ONLY;
+        return ParcelFileDescriptor.open(file, m);
+    }
+
+    private File resolveForWrite(Uri uri) throws FileNotFoundException {
+        try {
+            return resolve(uri);
+        } catch (FileNotFoundException e) {
+            // Camera target may not exist yet; validate path then create.
+            if (getContext() == null) throw e;
+            String name = uri.getLastPathSegment();
+            java.util.List<String> seg = uri.getPathSegments();
+            String area = seg != null && !seg.isEmpty() ? seg.get(0) : "";
+            if (!"camera".equals(area) || name == null || !name.endsWith(".jpg")
+                    || name.contains("/") || name.contains("..")) throw e;
+            File dir = new File(getContext().getCacheDir(), "camera");
+            if (!dir.exists()) dir.mkdirs();
+            return new File(dir, name);
+        }
     }
 
     @Override

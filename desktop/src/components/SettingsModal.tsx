@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Archive,
@@ -17,6 +17,7 @@ import type { AppSettings, ProxyTestResult, ThemeMode, UpdateState } from '../ty
 
 interface SettingsModalProps {
   open: boolean;
+  initialSection?: string;
   settings: AppSettings;
   appVersion: string;
   totalMemoryMB: number;
@@ -39,6 +40,7 @@ function formatSpeed(bytesPerSecond?: number): string {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
+  initialSection = 'general',
   settings,
   appVersion,
   totalMemoryMB,
@@ -59,6 +61,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [section, setSection] = useState(initialSection);
+  useEffect(() => { if (open) setSection(initialSection); }, [open, initialSection]);
+  const categories = [
+    { id: 'security', label: '账号与安全' },
+    { id: 'general', label: '通用' },
+    { id: 'appearance', label: '外观' },
+    { id: 'performance', label: '性能与存储' },
+    { id: 'update', label: '更新' },
+    { id: 'backup', label: '备份与迁移' },
+    { id: 'about', label: '关于' },
+  ];
 
   if (!open) return null;
 
@@ -129,11 +142,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[580px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-canvas)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+      <div className="w-full max-w-[820px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-canvas)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
         <div className="px-7 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div>
             <h2 className="font-editorial text-[20px] text-[var(--wf-ink)]">
-              MH <em className="italic text-[var(--wf-accent)]">多开</em> 偏好设置
+              MH <em className="italic text-[var(--wf-accent)]">多开</em> 设置中心
             </h2>
             <p className="text-[12.5px] text-[var(--wf-secondary)] mt-1">
               在线更新、外观材质、后台预热、代理测速与隐私安全
@@ -148,9 +161,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="px-6 py-6 overflow-y-auto space-y-6">
+        <div className="flex min-h-0 flex-1">
+          <nav className="w-[168px] shrink-0 border-r border-[var(--wf-hairline)] px-3 py-5 space-y-1" aria-label="设置分类">
+            {categories.map((c) => (
+              <button key={c.id} type="button" onClick={() => setSection(c.id)}
+                aria-current={section === c.id ? 'page' : undefined}
+                className={`w-full h-10 px-3 rounded-[10px] text-left text-[13.5px] transition-colors ${
+                  section === c.id
+                    ? 'bg-[var(--wf-well)] font-medium text-[var(--wf-ink)]'
+                    : 'text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]/60'
+                }`}>
+                {c.label}
+              </button>
+            ))}
+          </nav>
+        <div className="flex-1 min-w-0 px-6 py-6 overflow-y-auto space-y-6">
           {/* Software Updates */}
-          <section className="space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4">
+          <section data-section="update" className={`${section === 'update' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
             <div className="flex items-center justify-between">
               <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
                 软件更新
@@ -176,7 +203,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               ? '当前已是最新版本'
                               : updateState.status === 'error'
                                 ? '检查更新失败'
-                                : `MH 多开 v${appVersion}`}
+                                : `AI Pro v${appVersion}`}
                   </span>
                   {updateState.status === 'up-to-date' && (
                     <CheckCircle2 className="w-3.5 h-3.5 text-[var(--wf-accent)] shrink-0" />
@@ -315,7 +342,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Appearance */}
-          <section className="space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4">
+          <section data-section="appearance" className={`${section === 'appearance' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
             <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
               外观与材质
             </h3>
@@ -392,7 +419,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Speed & Memory Optimization */}
-          <section className="space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4">
+          <section data-section="performance" className={`${section === 'performance' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
@@ -476,7 +503,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Desktop & Proxy */}
-          <section className="space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4">
+          <section data-section="general" className={`${section === 'general' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
             <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
               桌面行为与全局代理
             </h3>
@@ -578,7 +605,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Privacy Lock */}
-          <section className="space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4">
+          <section data-section="security" className={`${section === 'security' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
             <div className="flex items-center justify-between">
               <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
                 隐私锁保护 (PIN)
@@ -647,7 +674,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Backup */}
-          <section className="space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4">
+          <section data-section="backup" className={`${section === 'backup' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
             <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
               配置备份与整机迁移
             </h3>
@@ -720,6 +747,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               完整环境 .zip 含全部登录态且未加密，等同账号凭证，请只存放在可信位置；日常迁移优先用加密配置导出。
             </p>
           </section>
+          <section data-section="about" className={`${section === 'about' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
+            <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">关于 AI Pro</h3>
+            <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)]">
+              当前版本 v{appVersion}。Muse / Hark / 自定义站点多账号工作台，每位账号像好友一样独立隔离。
+            </p>
+            <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+              基于 Uki1206/muse-desk（MIT）优化；参考 ldjx7/multi-agent-account-manager
+              （Apache-2.0）的多账号模式，未复制其代码。界面模式参考微信/QQ 信息架构，
+              不含其商标与素材。
+            </p>
+            <button type="button"
+              onClick={() => window.open('https://github.com/fuckhw-bot/muse-desk-optimized/issues', '_blank')}
+              className="wf-press h-10 px-4 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[12.5px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5">
+              <ExternalLink className="w-3.5 h-3.5" /> 意见反馈
+            </button>
+          </section>
+        </div>
         </div>
       </div>
     </div>

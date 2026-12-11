@@ -32,15 +32,39 @@ var import_electron = require("electron");
 
 // src/types.ts
 var PLATFORM_REGISTRY = [
-  { id: "muse", label: "Muse", homeUrl: "https://muse.ai", cookieDomain: ".muse.ai", museSpecificFeatures: true },
-  { id: "hark", label: "Hark", homeUrl: "https://hark.com", cookieDomain: ".hark.com", museSpecificFeatures: false },
-  { id: "custom", label: "\u81EA\u5B9A\u4E49\u7AD9\u70B9", homeUrl: "https://example.com", cookieDomain: "", museSpecificFeatures: false }
+  { id: "muse", label: "Muse", homeUrl: "https://muse.ai", cookieDomain: ".muse.ai", museSpecificFeatures: true, region: "intl", color: "#B85A42", glyph: "M" },
+  { id: "hark", label: "Hark", homeUrl: "https://hark.com", cookieDomain: ".hark.com", museSpecificFeatures: false, region: "intl", color: "#0F766E", glyph: "H" },
+  { id: "chatgpt", label: "ChatGPT", homeUrl: "https://chatgpt.com", cookieDomain: ".chatgpt.com", museSpecificFeatures: false, region: "intl", color: "#10A37F", glyph: "G" },
+  { id: "claude", label: "Claude", homeUrl: "https://claude.ai", cookieDomain: ".claude.ai", museSpecificFeatures: false, region: "intl", color: "#D97757", glyph: "C" },
+  { id: "gemini", label: "Gemini", homeUrl: "https://gemini.google.com", cookieDomain: ".gemini.google.com", museSpecificFeatures: false, region: "intl", color: "#4285F4", glyph: "\u2726" },
+  { id: "grok", label: "Grok", homeUrl: "https://grok.com", cookieDomain: ".grok.com", museSpecificFeatures: false, region: "intl", color: "#111111", glyph: "X" },
+  { id: "perplexity", label: "Perplexity", homeUrl: "https://www.perplexity.ai", cookieDomain: ".perplexity.ai", museSpecificFeatures: false, region: "intl", color: "#20808D", glyph: "P" },
+  { id: "copilot", label: "Copilot", homeUrl: "https://copilot.microsoft.com", cookieDomain: ".copilot.microsoft.com", museSpecificFeatures: false, region: "intl", color: "#7B5EA7", glyph: "Co" },
+  { id: "poe", label: "Poe", homeUrl: "https://poe.com", cookieDomain: ".poe.com", museSpecificFeatures: false, region: "intl", color: "#5B5BD6", glyph: "Po" },
+  { id: "metaai", label: "Meta AI", homeUrl: "https://www.meta.ai", cookieDomain: ".meta.ai", museSpecificFeatures: false, region: "intl", color: "#0082FB", glyph: "\u221E" },
+  { id: "deepseek", label: "DeepSeek", homeUrl: "https://chat.deepseek.com", cookieDomain: ".chat.deepseek.com", museSpecificFeatures: false, region: "cn", color: "#4D6BFE", glyph: "D" },
+  { id: "doubao", label: "\u8C46\u5305", homeUrl: "https://www.doubao.com", cookieDomain: ".doubao.com", museSpecificFeatures: false, region: "cn", color: "#3B6FF6", glyph: "\u8C46" },
+  { id: "kimi", label: "Kimi", homeUrl: "https://kimi.moonshot.cn", cookieDomain: ".kimi.moonshot.cn", museSpecificFeatures: false, region: "cn", color: "#16161A", glyph: "K" },
+  { id: "qianwen", label: "\u901A\u4E49\u5343\u95EE", homeUrl: "https://www.qianwen.com", cookieDomain: ".qianwen.com", museSpecificFeatures: false, region: "cn", color: "#615CED", glyph: "\u5343" },
+  { id: "wenxin", label: "\u6587\u5FC3\u4E00\u8A00", homeUrl: "https://yiyan.baidu.com", cookieDomain: ".yiyan.baidu.com", museSpecificFeatures: false, region: "cn", color: "#315EFB", glyph: "\u6587" },
+  { id: "chatglm", label: "\u667A\u8C31\u6E05\u8A00", homeUrl: "https://chatglm.cn", cookieDomain: ".chatglm.cn", museSpecificFeatures: false, region: "cn", color: "#3859FF", glyph: "\u667A" },
+  { id: "yuanbao", label: "\u817E\u8BAF\u5143\u5B9D", homeUrl: "https://yuanbao.tencent.com", cookieDomain: ".yuanbao.tencent.com", museSpecificFeatures: false, region: "cn", color: "#00B578", glyph: "\u5143" },
+  { id: "xinghuo", label: "\u8BAF\u98DE\u661F\u706B", homeUrl: "https://xinghuo.xfyun.cn", cookieDomain: ".xinghuo.xfyun.cn", museSpecificFeatures: false, region: "cn", color: "#E60012", glyph: "\u661F" },
+  { id: "hailuo", label: "\u6D77\u87BA MiniMax", homeUrl: "https://hailuoai.com", cookieDomain: ".hailuoai.com", museSpecificFeatures: false, region: "cn", color: "#FF5C38", glyph: "\u6D77" },
+  { id: "stepfun", label: "\u8DC3\u95EE StepFun", homeUrl: "https://chat.stepfun.com", cookieDomain: ".chat.stepfun.com", museSpecificFeatures: false, region: "cn", color: "#6C3CE9", glyph: "\u8DC3" },
+  { id: "custom", label: "\u81EA\u5B9A\u4E49\u7AD9\u70B9", homeUrl: "https://example.com", cookieDomain: "", museSpecificFeatures: false, region: "custom", color: "#1677FF", glyph: "\u81EA" }
 ];
 function accountPlatform(account) {
-  if (account.platform === "hark" || account.platform === "muse" || account.platform === "custom") return account.platform;
+  if (account.platform && PLATFORM_REGISTRY.some((d) => d.id === account.platform)) {
+    return account.platform;
+  }
   try {
     const host = new URL(account.url).hostname.toLowerCase();
-    if (host === "hark.com" || host.endsWith(".hark.com")) return "hark";
+    for (const def of PLATFORM_REGISTRY) {
+      if (def.id === "custom") continue;
+      const home = new URL(def.homeUrl).hostname.toLowerCase().replace(/^www\./, "");
+      if (host === home || host.endsWith("." + home)) return def.id;
+    }
   } catch {
   }
   return "muse";
@@ -319,11 +343,47 @@ function buildTrayMenu(mainWindow2, store2, viewManager2, onLockApp, onQuit) {
 // electron/privacy.ts
 var import_electron2 = require("electron");
 var import_node_child_process = require("node:child_process");
-var import_node_crypto = __toESM(require("node:crypto"));
+var import_node_crypto2 = __toESM(require("node:crypto"));
 var import_node_fs = __toESM(require("node:fs"));
 var import_node_os = __toESM(require("node:os"));
 var import_node_path = __toESM(require("node:path"));
 var import_node_util = require("node:util");
+
+// electron/configCrypto.ts
+var import_node_crypto = __toESM(require("node:crypto"));
+var ENCRYPTED_CONFIG_FORMAT = "musedesk-encrypted-config";
+function encryptConfigJson(plainJson, password) {
+  if (!password || password.length < 8) throw new Error("\u52A0\u5BC6\u5BC6\u7801\u81F3\u5C11 8 \u4F4D");
+  const salt = import_node_crypto.default.randomBytes(16);
+  const iv = import_node_crypto.default.randomBytes(12);
+  const key = import_node_crypto.default.scryptSync(password, salt, 32);
+  const cipher = import_node_crypto.default.createCipheriv("aes-256-gcm", key, iv);
+  const data = Buffer.concat([cipher.update(plainJson, "utf-8"), cipher.final()]);
+  return JSON.stringify({
+    format: ENCRYPTED_CONFIG_FORMAT,
+    version: 1,
+    kdf: "scrypt",
+    cipher: "aes-256-gcm",
+    salt: salt.toString("base64"),
+    iv: iv.toString("base64"),
+    tag: cipher.getAuthTag().toString("base64"),
+    data: data.toString("base64")
+  }, null, 2);
+}
+function decryptConfigJson(envelopeJson, password) {
+  const parsed = JSON.parse(envelopeJson);
+  if (parsed.format !== ENCRYPTED_CONFIG_FORMAT) throw new Error("\u4E0D\u662F AI Pro\u52A0\u5BC6\u914D\u7F6E\u6587\u4EF6");
+  if (!password) throw new Error("\u8BF7\u8F93\u5165\u52A0\u5BC6\u5907\u4EFD\u5BC6\u7801");
+  const key = import_node_crypto.default.scryptSync(password, Buffer.from(parsed.salt, "base64"), 32);
+  const decipher = import_node_crypto.default.createDecipheriv("aes-256-gcm", key, Buffer.from(parsed.iv, "base64"));
+  decipher.setAuthTag(Buffer.from(parsed.tag, "base64"));
+  return Buffer.concat([
+    decipher.update(Buffer.from(parsed.data, "base64")),
+    decipher.final()
+  ]).toString("utf-8");
+}
+
+// electron/privacy.ts
 var execFileAsync = (0, import_node_util.promisify)(import_node_child_process.execFile);
 var SKIPPED_PARTITION_DIRS = /* @__PURE__ */ new Set([
   "Cache",
@@ -335,8 +395,8 @@ var SKIPPED_PARTITION_DIRS = /* @__PURE__ */ new Set([
   "blob_storage"
 ]);
 function hashPin(pin) {
-  const salt = import_node_crypto.default.randomBytes(16).toString("hex");
-  const derived = import_node_crypto.default.scryptSync(pin, salt, 32).toString("hex");
+  const salt = import_node_crypto2.default.randomBytes(16).toString("hex");
+  const derived = import_node_crypto2.default.scryptSync(pin, salt, 32).toString("hex");
   return `${salt}:${derived}`;
 }
 function verifyPin(pin, storedHash) {
@@ -344,10 +404,10 @@ function verifyPin(pin, storedHash) {
   const [salt, expectedHex] = storedHash.split(":");
   if (!salt || !expectedHex) return false;
   try {
-    const derived = import_node_crypto.default.scryptSync(pin, salt, 32);
+    const derived = import_node_crypto2.default.scryptSync(pin, salt, 32);
     const expected = Buffer.from(expectedHex, "hex");
     if (derived.length !== expected.length) return false;
-    return import_node_crypto.default.timingSafeEqual(derived, expected);
+    return import_node_crypto2.default.timingSafeEqual(derived, expected);
   } catch {
     return false;
   }
@@ -474,37 +534,6 @@ async function restoreEnvironment(mainWindow2) {
     import_node_fs.default.rmSync(tempRoot, { recursive: true, force: true });
   }
 }
-var ENCRYPTED_CONFIG_FORMAT = "musedesk-encrypted-config";
-function encryptConfigJson(plainJson, password) {
-  if (!password || password.length < 8) throw new Error("\u52A0\u5BC6\u5BC6\u7801\u81F3\u5C11 8 \u4F4D");
-  const salt = import_node_crypto.default.randomBytes(16);
-  const iv = import_node_crypto.default.randomBytes(12);
-  const key = import_node_crypto.default.scryptSync(password, salt, 32);
-  const cipher = import_node_crypto.default.createCipheriv("aes-256-gcm", key, iv);
-  const data = Buffer.concat([cipher.update(plainJson, "utf-8"), cipher.final()]);
-  return JSON.stringify({
-    format: ENCRYPTED_CONFIG_FORMAT,
-    version: 1,
-    kdf: "scrypt",
-    cipher: "aes-256-gcm",
-    salt: salt.toString("base64"),
-    iv: iv.toString("base64"),
-    tag: cipher.getAuthTag().toString("base64"),
-    data: data.toString("base64")
-  }, null, 2);
-}
-function decryptConfigJson(envelopeJson, password) {
-  const parsed = JSON.parse(envelopeJson);
-  if (parsed.format !== ENCRYPTED_CONFIG_FORMAT) throw new Error("\u4E0D\u662F MH \u591A\u5F00\u52A0\u5BC6\u914D\u7F6E\u6587\u4EF6");
-  if (!password) throw new Error("\u8BF7\u8F93\u5165\u52A0\u5BC6\u5907\u4EFD\u5BC6\u7801");
-  const key = import_node_crypto.default.scryptSync(password, Buffer.from(parsed.salt, "base64"), 32);
-  const decipher = import_node_crypto.default.createDecipheriv("aes-256-gcm", key, Buffer.from(parsed.iv, "base64"));
-  decipher.setAuthTag(Buffer.from(parsed.tag, "base64"));
-  return Buffer.concat([
-    decipher.update(Buffer.from(parsed.data, "base64")),
-    decipher.final()
-  ]).toString("utf-8");
-}
 
 // electron/proxyTest.ts
 var import_electron3 = require("electron");
@@ -571,7 +600,7 @@ async function testProxy(proxyUrl) {
 
 // electron/store.ts
 var import_electron4 = require("electron");
-var import_node_crypto2 = __toESM(require("node:crypto"));
+var import_node_crypto3 = __toESM(require("node:crypto"));
 var import_node_fs2 = __toESM(require("node:fs"));
 var import_node_path2 = __toESM(require("node:path"));
 var DEFAULT_SETTINGS = {
@@ -603,7 +632,7 @@ function createStarterAccounts() {
   const now = Date.now();
   return [
     {
-      id: import_node_crypto2.default.randomUUID(),
+      id: import_node_crypto3.default.randomUUID(),
       platform: "muse",
       name: "Muse 1",
       url: "https://muse.ai",
@@ -617,7 +646,7 @@ function createStarterAccounts() {
       createdAt: now
     },
     {
-      id: import_node_crypto2.default.randomUUID(),
+      id: import_node_crypto3.default.randomUUID(),
       platform: "muse",
       name: "Muse 2",
       url: "https://muse.ai",
@@ -711,7 +740,7 @@ var ConfigStore = class {
     const account = {
       ...draft,
       platform: accountPlatform(draft),
-      id: import_node_crypto2.default.randomUUID(),
+      id: import_node_crypto3.default.randomUUID(),
       createdAt: Date.now()
     };
     this.data.accounts = [...this.data.accounts, account];
@@ -817,7 +846,7 @@ var ConfigStore = class {
     const now = Date.now();
     const ext = {
       ...draft,
-      id: import_node_crypto2.default.randomUUID(),
+      id: import_node_crypto3.default.randomUUID(),
       createdAt: now,
       updatedAt: now
     };
@@ -876,7 +905,7 @@ var ConfigStore = class {
       } else {
         current.push({
           ...draft,
-          id: import_node_crypto2.default.randomUUID(),
+          id: import_node_crypto3.default.randomUUID(),
           installedAccountIds: [accountId],
           sourceAccountId: accountId,
           createdAt: now,
@@ -896,7 +925,7 @@ var ConfigStore = class {
         return { ok: false, error: "\u914D\u7F6E\u6587\u4EF6\u4E2D\u7F3A\u5C11 accounts \u6570\u7EC4" };
       }
       const imported = parsed.accounts.map((item, idx) => ({
-        id: typeof item.id === "string" && item.id ? item.id : import_node_crypto2.default.randomUUID(),
+        id: typeof item.id === "string" && item.id ? item.id : import_node_crypto3.default.randomUUID(),
         platform: accountPlatform({
           platform: item.platform,
           url: typeof item.url === "string" ? item.url : ""
@@ -1171,7 +1200,7 @@ var UpdateService = class {
 
 // electron/viewManager.ts
 var import_electron8 = require("electron");
-var import_node_crypto3 = __toESM(require("node:crypto"));
+var import_node_crypto4 = __toESM(require("node:crypto"));
 var import_node_os2 = __toESM(require("node:os"));
 
 // electron/colorExtract.ts
@@ -2403,7 +2432,7 @@ var ViewManager = class {
     });
     ses.setPermissionCheckHandler((_wc, permission) => permission === "notifications");
     ses.on("will-download", (_event, item) => {
-      const id = import_node_crypto3.default.randomUUID();
+      const id = import_node_crypto4.default.randomUUID();
       const sendUpdate = (state) => {
         if (this.mainWindow.isDestroyed()) return;
         const payload = {
@@ -2528,7 +2557,7 @@ var ViewManager = class {
       }
     });
     const tab = {
-      id: import_node_crypto3.default.randomUUID(),
+      id: import_node_crypto4.default.randomUUID(),
       view,
       title: account.name,
       url: normalizeUrl(targetUrl),
@@ -3667,7 +3696,7 @@ var ViewManager = class {
 };
 
 // electron/main.ts
-import_electron9.app.setName("MH \u591A\u5F00");
+import_electron9.app.setName("AI Pro");
 try {
   import_electron9.app.setPath("userData", import_node_path3.default.join(import_electron9.app.getPath("appData"), "MuseDesk"));
 } catch {
@@ -3783,7 +3812,10 @@ function createWindow() {
     y: savedBounds.y,
     minWidth: 960,
     minHeight: 620,
-    frame: false,
+    // macOS: keep native traffic lights inset into our title bar;
+    // Windows/Linux keep the frameless custom chrome.
+    frame: process.platform === "darwin",
+    ...process.platform === "darwin" ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 14 } } : {},
     show: false,
     icon: appIcon,
     backgroundColor: isDark ? "#150E07" : "#F5EFE1",
@@ -3861,7 +3893,7 @@ function createWindow() {
   const trayPath = resolveAssetPath("tray-icon.png");
   const trayImg = import_node_fs3.default.existsSync(trayPath) ? import_electron9.nativeImage.createFromPath(trayPath) : appIcon ?? import_electron9.nativeImage.createEmpty();
   tray = new import_electron9.Tray(trayImg);
-  tray.setToolTip("MH \u591A\u5F00 \u2014 Muse + Hark \u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
+  tray.setToolTip("AI Pro \u2014 Muse + Hark \u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
   tray.on("click", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isVisible()) {
@@ -3872,6 +3904,21 @@ function createWindow() {
     }
   });
   updateTray();
+  if (process.platform === "darwin") {
+    import_electron9.Menu.setApplicationMenu(import_electron9.Menu.buildFromTemplate([
+      { label: "AI Pro", submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "quit" }] },
+      { label: "\u7F16\u8F91", submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" }
+      ] },
+      { label: "\u7A97\u53E3", submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }] }
+    ]));
+  }
   registerGlobalToggleShortcut(settings.globalShortcut);
   const devServerUrl = process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5173";
   const distIndex = import_node_path3.default.join(__dirname, "..", "dist", "index.html");

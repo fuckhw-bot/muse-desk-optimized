@@ -34,7 +34,7 @@ if [ -f "$SIGNING_DIR/mh-release.jks" ] && [ -f "$SIGNING_DIR/signing.properties
   "$BT/apksigner" sign --ks "$SIGNING_DIR/mh-release.jks" \
     --ks-key-alias "$MH_KEY_ALIAS" \
     --ks-pass env:MH_KEYSTORE_PASSWORD --key-pass env:MH_KEY_PASSWORD \
-    --out dist/MH-Android.apk "$OUT/app-aligned.apk"
+    --out dist/AI-Pro-Android.apk "$OUT/app-aligned.apk"
   echo "Signed with unified release key (.signing/mh-release.jks)"
 else
   echo "WARNING: ../.signing/ release key not found; signing with a local DEBUG key." >&2
@@ -45,7 +45,7 @@ else
       -validity 10000 -dname "CN=Android Debug,O=MuseDesk,C=CN" >/dev/null 2>&1
   fi
   "$BT/apksigner" sign --ks "$TC/debug.keystore" --ks-pass pass:android \
-    --out dist/MH-Android.apk "$OUT/app-aligned.apk"
+    --out dist/AI-Pro-Android.apk "$OUT/app-aligned.apk"
 fi
-cp dist/MH-Android.apk ../dist/MH-Android.apk
-echo "APK: $PWD/../dist/MH-Android.apk"
+cp dist/AI-Pro-Android.apk ../dist/AI-Pro-Android.apk
+echo "APK: $PWD/../dist/AI-Pro-Android.apk"

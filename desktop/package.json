@@ -1,10 +1,10 @@
 {
   "name": "muse-desk",
-  "version": "1.6.3",
-  "description": "MH 多开 — Muse + Hark multi-account workspace",
+  "version": "1.7.0",
+  "description": "AI Pro — Muse + Hark multi-account workspace",
   "main": "dist-electron/main.js",
   "repository": "https://github.com/fuckhw-bot/muse-desk-optimized.git",
-  "author": "MH 多开",
+  "author": "AI Pro",
   "license": "MIT",
   "scripts": {
     "dev:renderer": "vite",
@@ -15,7 +15,9 @@
     "build": "npm run build:renderer && npm run build:electron",
     "start": "npm run build && electron .",
     "dist": "npm run build && electron-builder --win --publish never",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.mjs",
+    "dist:mac": "npm run build && electron-builder --mac --publish never"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
@@ -40,7 +42,7 @@
   },
   "build": {
     "appId": "com.musedesk.app",
-    "productName": "MH 多开",
+    "productName": "AI Pro",
     "directories": {
       "output": "release"
     },
@@ -76,10 +78,34 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "MH-Setup-${version}.exe"
+      "artifactName": "AI-Pro-Setup-${version}.exe"
     },
     "portable": {
-      "artifactName": "MH-Portable-${version}.exe"
+      "artifactName": "AI-Pro-Portable-${version}.exe"
+    },
+    "mac": {
+      "icon": "assets/icon.png",
+      "category": "public.app-category.productivity",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "artifactName": "AI-Pro-${version}-${arch}.${ext}",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "dmg": {
+      "title": "AI Pro ${version}"
     }
   }
 }

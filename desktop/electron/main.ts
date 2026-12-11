@@ -1,5 +1,6 @@
 import {
   BrowserWindow,
+  Menu,
   Tray,
   app,
   globalShortcut,
@@ -34,9 +35,9 @@ import { ConfigStore } from './store';
 import { UpdateService } from './updater';
 import { ViewManager } from './viewManager';
 
-// Renamed to MH 多开 in 1.6.0. Pin userData to the legacy MuseDesk folder so
+// Renamed to AI Pro in 1.6.0. Pin userData to the legacy MuseDesk folder so
 // existing accounts/partitions are kept after the productName change.
-app.setName('MH 多开');
+app.setName('AI Pro');
 try {
   app.setPath('userData', path.join(app.getPath('appData'), 'MuseDesk'));
 } catch { /* keep default if appData is unavailable */ }
@@ -173,7 +174,12 @@ function createWindow(): void {
     y: savedBounds.y,
     minWidth: 960,
     minHeight: 620,
-    frame: false,
+    // macOS: keep native traffic lights inset into our title bar;
+    // Windows/Linux keep the frameless custom chrome.
+    frame: process.platform === 'darwin',
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } }
+      : {}),
     show: false,
     icon: appIcon,
     backgroundColor: isDark ? '#150E07' : '#F5EFE1',
@@ -263,7 +269,7 @@ function createWindow(): void {
     ? nativeImage.createFromPath(trayPath)
     : appIcon ?? nativeImage.createEmpty();
   tray = new Tray(trayImg);
-  tray.setToolTip('MH 多开 — Muse + Hark 多账号工作台');
+  tray.setToolTip('AI Pro — Muse + Hark 多账号工作台');
   tray.on('click', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isVisible()) {
@@ -274,6 +280,15 @@ function createWindow(): void {
     }
   });
   updateTray();
+
+  if (process.platform === 'darwin') {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { label: 'AI Pro', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'hide' }, { role: 'quit' }] },
+      { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' },
+        { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
+      { label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }] },
+    ]));
+  }
 
   registerGlobalToggleShortcut(settings.globalShortcut);
 

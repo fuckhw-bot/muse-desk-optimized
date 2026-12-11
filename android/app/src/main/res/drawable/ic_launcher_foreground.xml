@@ -1,12 +1,12 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- MH 多开 icon: one white bubble + negative-space M on blue -->
+    <!-- AI Pro icon: one white bubble + negative-space A on blue -->
     <group android:pivotX="54" android:pivotY="54" android:scaleX="0.8" android:scaleY="0.8">
         <path android:fillColor="#FFFFFF"
             android:pathData="M24.5,21.9 H83.5 A12.7,12.7 0 0 1 96.2,34.6 V64.1 A12.7,12.7 0 0 1 83.5,76.8 H49.6 L31.6,93.2 L35,76.8 H24.5 A12.7,12.7 0 0 1 11.8,64.1 V34.6 A12.7,12.7 0 0 1 24.5,21.9 Z"/>
         <path android:fillColor="#00000000" android:strokeColor="#1677FF"
             android:strokeWidth="9.7" android:strokeLineCap="round" android:strokeLineJoin="round"
-            android:pathData="M34.8,63.3 V38 L54,57 L73.2,38 V63.3"/>
+            android:pathData="M36.7,63.7 L54,36.3 L71.3,63.7 M43.7,54 H64.3"/>
     </group>
 </vector>

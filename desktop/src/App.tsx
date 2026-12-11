@@ -35,6 +35,7 @@ export const App: React.FC = () => {
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<string>('general');
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [tasksModalOpen, setTasksModalOpen] = useState(false);
   const [extensionsModalOpen, setExtensionsModalOpen] = useState(false);
@@ -42,7 +43,7 @@ export const App: React.FC = () => {
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.6.3',
+    currentVersion: '1.7.0',
     canAutoInstall: false,
   });
 
@@ -371,7 +372,7 @@ export const App: React.FC = () => {
   if (!snapshot) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[var(--wf-canvas)] text-[var(--wf-secondary)] text-[13px]">
-        正在准备 MH 多开…
+        正在准备 AI Pro…
       </div>
     );
   }
@@ -465,11 +466,11 @@ export const App: React.FC = () => {
               setEditingAccount(null);
               void openModalWithBackdrop(() => setAccountModalOpen(true));
             }}
-            onHibernateInactive={() => void window.museDesk.hibernateInactive()}
             onSetTheme={(mode) => void window.museDesk.updateSettings({ theme: mode })}
-            onOpenSettings={() =>
-              void openModalWithBackdrop(() => setSettingsModalOpen(true))
-            }
+            onOpenSettings={(section) => {
+              if (section) setSettingsSection(section);
+              void openModalWithBackdrop(() => setSettingsModalOpen(true));
+            }}
             onOpenTasks={() =>
               void openModalWithBackdrop(() => setTasksModalOpen(true))
             }
@@ -479,10 +480,6 @@ export const App: React.FC = () => {
             onOpenCommandPalette={() =>
               void openModalWithBackdrop(() => setCommandPaletteOpen(true))
             }
-            onCheckUpdates={() => {
-              void openModalWithBackdrop(() => setSettingsModalOpen(true));
-              void window.museDesk.checkForUpdates();
-            }}
           />
         )}
 
@@ -577,6 +574,7 @@ export const App: React.FC = () => {
 
       <SettingsModal
         open={settingsModalOpen}
+        initialSection={settingsSection}
         settings={snapshot.settings}
         appVersion={snapshot.appVersion}
         totalMemoryMB={totalMemoryMB}

@@ -28,7 +28,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * GitHub Releases updater for MH 多开 Android.
+ * GitHub Releases updater for AI Pro Android.
  *
  * Checks the latest release of fuckhw-bot/muse-desk-optimized, compares the
  * tag with the installed versionName, downloads the .apk asset into the
@@ -41,7 +41,7 @@ final class UpdateManager {
             "https://api.github.com/repos/fuckhw-bot/muse-desk-optimized/releases/latest";
     private static final String RELEASES_PAGE =
             "https://github.com/fuckhw-bot/muse-desk-optimized/releases/latest";
-    private static final String PREFERRED_APK = "MH-Android.apk";
+    private static final String PREFERRED_APK = "AI-Pro-Android.apk";
     private static final Pattern SHA256 = Pattern.compile("\\b[0-9a-fA-F]{64}\\b");
 
     private final Activity activity;
@@ -216,7 +216,7 @@ final class UpdateManager {
             awaitingInstallPermission = true;
             new AlertDialog.Builder(activity)
                     .setTitle("需要允许安装未知应用")
-                    .setMessage("Android 需要你允许 MH 多开安装更新包。点「去设置」开启后返回本应用，将自动继续安装。")
+                    .setMessage("Android 需要你允许 AI Pro安装更新包。点「去设置」开启后返回本应用，将自动继续安装。")
                     .setPositiveButton("去设置", (d, w) -> {
                         try {
                             Intent intent = new Intent(
@@ -285,7 +285,7 @@ final class UpdateManager {
         conn.setReadTimeout(60000);
         conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("Accept", "application/vnd.github+json");
-        conn.setRequestProperty("User-Agent", "MH-Android");
+        conn.setRequestProperty("User-Agent", "AI-Pro-Android");
         int code = conn.getResponseCode();
         if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
         return conn;
@@ -335,28 +335,11 @@ final class UpdateManager {
     }
 
     private static String normalizeVersion(String v) {
-        if (v == null) return "";
-        return v.trim().replaceFirst("^[vV]", "").split("[-+]")[0];
+        return VersionCompare.normalize(v);
     }
 
     private static int compareVersions(String a, String b) {
-        String[] pa = a.split("\\.");
-        String[] pb = b.split("\\.");
-        int len = Math.max(pa.length, pb.length);
-        for (int i = 0; i < len; i++) {
-            int va = i < pa.length ? parseInt(pa[i]) : 0;
-            int vb = i < pb.length ? parseInt(pb[i]) : 0;
-            if (va != vb) return Integer.compare(va, vb);
-        }
-        return 0;
-    }
-
-    private static int parseInt(String s) {
-        try {
-            return Integer.parseInt(s.replaceAll("[^0-9]", ""));
-        } catch (Exception e) {
-            return 0;
-        }
+        return VersionCompare.compare(a, b);
     }
 
     private static String summarize(String body) {

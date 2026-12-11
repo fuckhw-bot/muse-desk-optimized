@@ -1,12 +1,12 @@
-# 叠号（multi-agent-account-manager）vs MH 多开 对比与取舍
+# 叠号（multi-agent-account-manager）vs AI Pro 对比与取舍
 
 参考项目：[ldjx7/multi-agent-account-manager](https://github.com/ldjx7/multi-agent-account-manager)
 （叠号，Apache-2.0，Tauri）。本文只借鉴其公开说明中的产品思路与做法，
-MH 多开 的实现为独立编写，未复制其代码；归属说明见根目录 `NOTICE`。
+AI Pro 的实现为独立编写，未复制其代码；归属说明见根目录 `NOTICE`。
 
 ## 对比表
 
-| 维度 | 叠号（参考） | MH 多开 1.6.0 | 决策 |
+| 维度 | 叠号（参考） | AI Pro 1.6.0 | 决策 |
 |---|---|---|---|
 | 平台 | Muse / Hark / Cue / 小豆 / ChatGPT Dot 等多平台 | Muse + Hark + 自定义站点，平台注册表可扩展 | 采用注册表；Cue/Dot/小豆延期 |
 | 隔离 | 每账号独立会话/存储 | 桌面每账号独立 Electron partition；安卓每账号独立 WebView profile（不支持时明确提示） | 已有，保留 |

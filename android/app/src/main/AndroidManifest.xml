@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.musedesk.android" android:versionCode="10603" android:versionName="1.6.3">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.musedesk.android" android:versionCode="10700" android:versionName="1.7.0">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Camera capture delegates to the system camera app; no CAMERA permission. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
-        android:label="MH 多开"
+        android:label="AI Pro"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/Theme.MuseDesk"
         android:allowBackup="false"

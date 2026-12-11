@@ -25,8 +25,8 @@
 
 前往 [GitHub Releases](https://github.com/fuckhw-bot/muse-desk-optimized/releases/latest) 直接下载最新版本：
 
-- **安装版**：`MH-Setup-x.x.x.exe`（标准 Windows 安装向导，支持自定义安装路径与桌面快捷方式；后续支持应用内静默更新）
-- **便携版**：`MH-Portable-x.x.x.exe`（免安装，双击即可运行）
+- **安装版**：`AI-Pro-Setup-x.x.x.exe`（标准 Windows 安装向导，支持自定义安装路径与桌面快捷方式；后续支持应用内静默更新）
+- **便携版**：`AI-Pro-Portable-x.x.x.exe`（免安装，双击即可运行）
 
 ## 界面预览
 

@@ -60,6 +60,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onSave,
 }) => {
   const [platform, setPlatform] = useState<AccountPlatform>('muse');
+  const [platformQuery, setPlatformQuery] = useState('');
   const [cookieHeader, setCookieHeader] = useState('');
   const [cookieFeedback, setCookieFeedback] = useState('');
   const [name, setName] = useState('');
@@ -203,7 +204,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               {editingAccount ? `编辑朋友「${editingAccount.note?.trim() || editingAccount.name}」` : '添加朋友'}
             </h2>
             <p className="text-[12.5px] text-[var(--wf-secondary)] mt-1">
-              选择 Muse / Hark / 自定义站点后登录；每位朋友独立分区，Cookie 完全隔离、不串号
+              选择 AI 平台后登录（国际/国内 20+）；每位朋友独立分区，Cookie 完全隔离、不串号
             </p>
           </div>
           <button
@@ -218,17 +219,41 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         <form onSubmit={(e) => void handleSubmit(e)} className="px-7 py-6 space-y-4 max-h-[76vh] overflow-y-auto">
           <div>
             <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">平台</label>
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)]">
-              {PLATFORM_REGISTRY.map((def) => (
-                <button key={def.id} type="button" onClick={() => choosePlatform(def.id)}
-                  className={`h-9 rounded-full text-[13px] font-medium ${platform === def.id ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] shadow-2xs' : 'text-[var(--wf-secondary)]'}`}>
-                  {def.label}
-                </button>
-              ))}
+            <input type="text" value={platformQuery} onChange={(e) => setPlatformQuery(e.target.value)}
+              placeholder="搜索平台（ChatGPT / 豆包 / Kimi…）" aria-label="搜索平台"
+              className="w-full h-9 px-3 mb-2 rounded-[10px] bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+            <div className="max-h-[220px] overflow-y-auto pr-1 space-y-2">
+              {(['intl', 'cn', 'custom'] as const).map((region) => {
+                const defs = PLATFORM_REGISTRY.filter((d) => d.region === region
+                  && (d.label.toLowerCase().includes(platformQuery.toLowerCase())
+                    || d.id.includes(platformQuery.toLowerCase())));
+                if (defs.length === 0) return null;
+                return (
+                  <div key={region}>
+                    <p className="text-[11px] text-[var(--wf-tertiary)] mb-1">
+                      {region === 'intl' ? '国际 AI' : region === 'cn' ? '国内 AI' : '其他'}
+                    </p>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {defs.map((def) => (
+                        <button key={def.id} type="button" onClick={() => choosePlatform(def.id)}
+                          aria-pressed={platform === def.id}
+                          className={`h-14 rounded-[12px] flex flex-col items-center justify-center gap-1 border transition-colors ${
+                            platform === def.id
+                              ? 'border-[var(--wf-primary)] bg-[var(--wf-well)]'
+                              : 'border-[var(--wf-hairline)] hover:bg-[var(--wf-well)]/60'}`}>
+                          <span className="w-6 h-6 rounded-[7px] text-white text-[11px] font-semibold flex items-center justify-center"
+                            style={{ backgroundColor: def.color }}>{def.glyph}</span>
+                          <span className="text-[11px] text-[var(--wf-ink)] leading-none">{def.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
             {platform === 'hark' && (
               <p className="text-[12px] text-[var(--wf-secondary)] mt-2 leading-relaxed">
-                Hark 的 Google/Apple 登录在内嵌窗口中可能被拦截，邮箱登录更可靠；也可粘贴 Cookie 登录。形象同步、剧场、技能/MCP 同步仅支持 Muse，Hark 会自动跳过。
+                部分平台的 Google/Apple/微信扫码登录在内嵌窗口中可能被拦截，邮箱/手机号登录更可靠；也可粘贴 Cookie 登录。剧场、技能/MCP 同步仅支持 Muse，其他平台自动跳过。
               </p>
             )}
           </div>

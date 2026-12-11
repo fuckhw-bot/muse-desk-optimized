@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- MH 多开 icon: ONE glyph — white chat bubble with negative-space M
+  <!-- AI Pro icon: ONE glyph — white chat bubble with negative-space A
        on blue rounded square. Two colors only, readable at 16px. -->
   <rect x="32" y="32" width="960" height="960" rx="224" fill="#1677FF"/>
   <path fill="#FFFFFF" d="M232,208 H792 A120,120 0 0 1 912,328 V608 A120,120 0 0 1 792,728 H470 L300,884 L332,728 H232 A120,120 0 0 1 112,608 V328 A120,120 0 0 1 232,208 Z"/>
   <path fill="none" stroke="#1677FF" stroke-width="92" stroke-linecap="round" stroke-linejoin="round"
-        d="M330,600 V360 L512,540 L694,360 V600"/>
+        d="M348,604 L512,344 L676,604 M414,512 H610"/>
 </svg>

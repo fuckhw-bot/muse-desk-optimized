@@ -57,11 +57,30 @@ public final class R {
     public static final int touch_min=0x7f030014;
   }
   public static final class drawable {
-    public static final int ic_launcher_foreground=0x7f040000;
-    public static final int ic_tab_contacts=0x7f040001;
-    public static final int ic_tab_discover=0x7f040002;
-    public static final int ic_tab_me=0x7f040003;
-    public static final int ic_tab_message=0x7f040004;
+    public static final int ic_camera=0x7f040000;
+    public static final int ic_file=0x7f040001;
+    public static final int ic_filter=0x7f040002;
+    public static final int ic_folder=0x7f040003;
+    public static final int ic_group=0x7f040004;
+    public static final int ic_image=0x7f040005;
+    public static final int ic_info=0x7f040006;
+    public static final int ic_launcher_foreground=0x7f040007;
+    public static final int ic_mic=0x7f040008;
+    public static final int ic_person=0x7f040009;
+    public static final int ic_person_add=0x7f04000a;
+    public static final int ic_plus_circle=0x7f04000b;
+    public static final int ic_puzzle=0x7f04000c;
+    public static final int ic_refresh=0x7f04000d;
+    public static final int ic_search=0x7f04000e;
+    public static final int ic_shield=0x7f04000f;
+    public static final int ic_smile=0x7f040010;
+    public static final int ic_tab_contacts=0x7f040011;
+    public static final int ic_tab_discover=0x7f040012;
+    public static final int ic_tab_me=0x7f040013;
+    public static final int ic_tab_message=0x7f040014;
+    public static final int ic_tag=0x7f040015;
+    public static final int ic_theater=0x7f040016;
+    public static final int ic_update=0x7f040017;
   }
   public static final class mipmap {
     public static final int ic_launcher=0x7f050000;

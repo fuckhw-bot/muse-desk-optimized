@@ -292,7 +292,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 </span>
               </>
             ) : (
-              <span className="text-[13px] text-[var(--wf-tertiary)] px-2">MH 多开</span>
+              <span className="text-[13px] text-[var(--wf-tertiary)] px-2">AI Pro</span>
             )}
             <button
               type="button"
