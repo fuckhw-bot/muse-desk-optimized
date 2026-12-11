@@ -315,7 +315,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               </>
             ) : (
               <span className="text-[12px] text-[var(--wf-tertiary)] px-2">
-                MuseDesk Studio
+                MH 多开 Studio
               </span>
             )}
 
@@ -484,7 +484,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <button
               type="button"
               onClick={onLockApp}
-              title="立即锁定 MuseDesk (Ctrl+L)"
+              title="立即锁定 MH 多开 (Ctrl+L)"
               className="wf-press h-6 w-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]"
             >
               <Lock className="w-3.5 h-3.5" />

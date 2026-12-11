@@ -1,0 +1,12 @@
+MuseDesk Optimized
+==================
+
+Desktop base: Uki1206/muse-desk (MIT License). See LICENSE.
+
+Design reference: ldjx7/multi-agent-account-manager ("叠号", Apache License 2.0,
+https://github.com/ldjx7/multi-agent-account-manager). The 1.6.0 release took
+product-level inspiration from its public README (multi-platform account
+isolation, cookie-import login, per-account proxy, keepalive controls,
+GitHub Releases updates with SHA-256 verification). No source code from that
+project was copied; implementations here are original. See docs/COMPARISON.md
+for the adopt/defer analysis.

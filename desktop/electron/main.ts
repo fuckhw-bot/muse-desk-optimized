@@ -23,6 +23,8 @@ import type {
 import { buildTrayMenu, showAccountContextMenu } from './menu';
 import {
   backupEnvironment,
+  decryptConfigJson,
+  encryptConfigJson,
   hashPin,
   restoreEnvironment,
   verifyPin,
@@ -31,6 +33,13 @@ import { testProxy } from './proxyTest';
 import { ConfigStore } from './store';
 import { UpdateService } from './updater';
 import { ViewManager } from './viewManager';
+
+// Renamed to MH 多开 in 1.6.0. Pin userData to the legacy MuseDesk folder so
+// existing accounts/partitions are kept after the productName change.
+app.setName('MH 多开');
+try {
+  app.setPath('userData', path.join(app.getPath('appData'), 'MuseDesk'));
+} catch { /* keep default if appData is unavailable */ }
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -254,7 +263,7 @@ function createWindow(): void {
     ? nativeImage.createFromPath(trayPath)
     : appIcon ?? nativeImage.createEmpty();
   tray = new Tray(trayImg);
-  tray.setToolTip('MuseDesk — Muse AI 多账号工作台');
+  tray.setToolTip('MH 多开 — Muse + Hark 多账号工作台');
   tray.on('click', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isVisible()) {
@@ -308,6 +317,11 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('account:sync-profile', (_e, accountId: string) =>
     viewManager.syncAccountProfile(accountId, true)
+  );
+  ipcMain.handle(
+    'account:import-cookies',
+    (_e, accountId: string, cookieHeader: string) =>
+      viewManager.importAccountCookies(accountId, cookieHeader)
   );
 
   ipcMain.handle('split:set-enabled', (_e, enabled: boolean, secondaryId?: string | null) =>
@@ -524,6 +538,26 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('config:export', () => store.exportConfig());
+  ipcMain.handle('config:export-encrypted', (_e, password: string) =>
+    encryptConfigJson(store.exportConfig(), password)
+  );
+  ipcMain.handle(
+    'config:import-encrypted',
+    (_e, jsonText: string, password: string) => {
+      try {
+        const plain = decryptConfigJson(jsonText, password);
+        const res = store.importConfig(plain);
+        if (res.ok) {
+          const nextActive = store.getAll().activeAccountId;
+          if (nextActive) void viewManager.activateAccount(nextActive);
+          else viewManager.emitSnapshot();
+        }
+        return res;
+      } catch {
+        return { ok: false, error: '解密失败：密码错误或文件已损坏' };
+      }
+    }
+  );
   ipcMain.handle('config:import', (_e, jsonText: string) => {
     const res = store.importConfig(jsonText);
     if (res.ok) {

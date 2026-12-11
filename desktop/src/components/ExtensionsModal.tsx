@@ -13,6 +13,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { accountPlatform } from '../types';
 import type {
   Account,
   SharedExtension,
@@ -38,8 +39,9 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
   onClose,
   onSelectAccount,
 }) => {
+  const museAccounts = accounts.filter((a) => accountPlatform(a) === 'muse');
   const [auditAccountId, setAuditAccountId] = useState<string>(
-    activeAccountId || accounts[0]?.id || ''
+    museAccounts.find((a) => a.id === activeAccountId)?.id || museAccounts[0]?.id || ''
   );
   const [filterKind, setFilterKind] = useState<FilterKind>('all');
   const [statusText, setStatusText] = useState('');
@@ -62,13 +64,13 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
   useEffect(() => {
     if (open) {
       setAuditAccountId((prev) =>
-        prev && accounts.some((a) => a.id === prev)
+        prev && museAccounts.some((a) => a.id === prev)
           ? prev
-          : activeAccountId || accounts[0]?.id || ''
+          : museAccounts.find((a) => a.id === activeAccountId)?.id || museAccounts[0]?.id || ''
       );
       setStatusText('');
     }
-  }, [open, activeAccountId, accounts]);
+  }, [open, activeAccountId, accounts]); // museAccounts derived from accounts
 
   if (!open) return null;
 
@@ -280,7 +282,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                 onChange={(e) => setAuditAccountId(e.target.value)}
                 className="h-7.5 px-2.5 rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] text-[12px] text-[var(--wf-ink)] outline-none"
               >
-                {accounts.map((a) => (
+                {museAccounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
                   </option>
@@ -318,6 +320,11 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
             </button>
           </div>
 
+          {museAccounts.length === 0 && (
+            <div className="text-[11.5px] text-[var(--wf-flag)] font-medium">
+              技能/MCP 共享仅支持 Muse 账号；当前没有 Muse 账号，Hark/自定义账号不会被同步。
+            </div>
+          )}
           {statusText && (
             <div className="text-[11.5px] text-[var(--wf-accent)] font-medium">
               {statusText}
@@ -456,7 +463,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
               <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-[11px] text-[var(--wf-secondary)]">标记已装账号：</span>
-                  {accounts.map((a) => {
+                  {museAccounts.map((a) => {
                     const checked = installedIds.includes(a.id);
                     return (
                       <label
@@ -528,10 +535,10 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
               ))}
             </div>
 
-            {filtered.length > 0 && accounts.length > 0 && (
+            {filtered.length > 0 && museAccounts.length > 0 && (
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-[11px] text-[var(--wf-secondary)]">一键全量导入：</span>
-                {accounts.map((acct) => {
+                {museAccounts.map((acct) => {
                   const pendingCount = filtered.filter(
                     (e) => !e.installedAccountIds.includes(acct.id)
                   ).length;
@@ -639,7 +646,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
 
                   {/* Per-account sync pills */}
                   <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-[var(--wf-hairline)]/70">
-                    {accounts.map((acct) => {
+                    {museAccounts.map((acct) => {
                       const hasInstalled = ext.installedAccountIds.includes(acct.id);
                       return hasInstalled ? (
                         <button

@@ -1,5 +1,15 @@
 # MuseDesk Changelog
 
+## v1.6.0
+- 新增 Hark 多账号支持：账号可选 Muse / Hark / 自定义站点，独立分区隔离、平台徽标与筛选；形象同步、剧场、技能/MCP 同步对 Hark 自动跳过/禁用
+- 新增 Cookie 导入登录（绕过 Google/Apple 内嵌登录拦截），只写账号隔离存储
+- 更新改走 GitHub Releases（fuckhw-bot/muse-desk-optimized）：桌面安装版应用内自动更新，便携版打开 Release 页手动下载；安卓应用内检查更新、SHA-256 校验与系统安装
+- 保活控制：后台保活上限可调、只保活当前账号
+- 配置加密导出/导入（AES-256-GCM + scrypt），明文导出增加警告
+- 修复安卓 CI Gradle 构建（补齐 AndroidX 配置等）
+- 应用更名为「MH 多开」（安装包 MH-Setup/MH-Portable、安卓 MH-Android.apk；数据目录与包名不变，旧账号无缝保留）
+- 全新叠卡图标（桌面/托盘/安卓自适应图标）
+
 ## v1.5.3
 - 修复本地 / stdio 类型的 VM 内置 MCP（如 `chrome-devtools-mcp`、`codebase-memory-mcp`、`lightpanda` 等无远程 URL 的工具）无法单项或一键批量同步的问题
 

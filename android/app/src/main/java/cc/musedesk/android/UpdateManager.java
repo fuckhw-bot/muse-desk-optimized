@@ -1,0 +1,374 @@
+package cc.musedesk.android;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.ProgressDialog;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * GitHub Releases updater for MH 多开 Android.
+ *
+ * Checks the latest release of fuckhw-bot/muse-desk-optimized, compares the
+ * tag with the installed versionName, downloads the .apk asset into the
+ * app-private cache, verifies SHA-256 when the release provides a checksum
+ * (asset or notes), then hands the file to the system installer through
+ * ApkFileProvider. No third-party dependencies.
+ */
+final class UpdateManager {
+    private static final String RELEASES_API =
+            "https://api.github.com/repos/fuckhw-bot/muse-desk-optimized/releases/latest";
+    private static final String RELEASES_PAGE =
+            "https://github.com/fuckhw-bot/muse-desk-optimized/releases/latest";
+    private static final String PREFERRED_APK = "MH-Android.apk";
+    private static final Pattern SHA256 = Pattern.compile("\\b[0-9a-fA-F]{64}\\b");
+
+    private final Activity activity;
+    private File pendingInstall;
+    private boolean awaitingInstallPermission;
+
+    UpdateManager(Activity activity) {
+        this.activity = activity;
+    }
+
+    void checkForUpdates() {
+        ProgressDialog progress = new ProgressDialog(activity);
+        progress.setMessage("正在检查 GitHub 更新…");
+        progress.setCancelable(true);
+        progress.show();
+        new Thread(() -> {
+            try {
+                JSONObject release = fetchJson(RELEASES_API);
+                String tag = release.optString("tag_name", "");
+                String latest = normalizeVersion(tag);
+                String current = currentVersion();
+                String notes = summarize(release.optString("body", ""));
+                String htmlUrl = release.optString("html_url", RELEASES_PAGE);
+
+                String apkUrl = null;
+                String apkName = null;
+                String checksumUrl = null;
+                JSONArray assets = release.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject asset = assets.optJSONObject(i);
+                        if (asset == null) continue;
+                        String name = asset.optString("name", "");
+                        String url = asset.optString("browser_download_url", "");
+                        String lower = name.toLowerCase(Locale.ROOT);
+                        if (lower.endsWith(".apk")) {
+                            if (apkUrl == null || PREFERRED_APK.equals(name)) {
+                                apkUrl = url;
+                                apkName = name;
+                            }
+                        } else if (lower.endsWith(".sha256") || lower.endsWith(".sha256sum")
+                                || lower.contains("checksums")) {
+                            checksumUrl = url;
+                        }
+                    }
+                }
+                String expectedSha = findShaInText(release.optString("body", ""), apkName);
+                if (expectedSha == null && checksumUrl != null) {
+                    try {
+                        expectedSha = findShaInText(fetchText(checksumUrl), apkName);
+                    } catch (Exception ignored) {
+                        // Checksum is best-effort; signature check still applies.
+                    }
+                }
+
+                final String fApkUrl = apkUrl;
+                final String fApkName = apkName;
+                final String fSha = expectedSha;
+                activity.runOnUiThread(() -> {
+                    progress.dismiss();
+                    if (compareVersions(latest, current) <= 0) {
+                        new AlertDialog.Builder(activity)
+                                .setTitle("已是最新版本")
+                                .setMessage("当前版本 v" + current
+                                        + (latest.isEmpty() ? "" : "，GitHub 最新 v" + latest) + "。")
+                                .setPositiveButton("好", null)
+                                .setNeutralButton("查看发布页", (d, w) -> openPage(htmlUrl))
+                                .show();
+                        return;
+                    }
+                    StringBuilder msg = new StringBuilder();
+                    msg.append("当前 v").append(current).append(" → 最新 v").append(latest).append("\n\n");
+                    if (!notes.isEmpty()) msg.append(notes).append("\n\n");
+                    if (fApkUrl == null) {
+                        msg.append("该 Release 未附带 APK，请到发布页手动下载。");
+                    } else if (fSha != null) {
+                        msg.append("下载后将校验 SHA-256，再打开系统安装器。");
+                    } else {
+                        msg.append("该 Release 未提供 SHA-256 校验和，将依赖 Android 签名校验。");
+                    }
+                    AlertDialog.Builder builder = new AlertDialog.Builder(activity)
+                            .setTitle("发现新版本 v" + latest)
+                            .setMessage(msg.toString())
+                            .setNegativeButton("稍后", null)
+                            .setNeutralButton("查看发布页", (d, w) -> openPage(htmlUrl));
+                    if (fApkUrl != null) {
+                        builder.setPositiveButton("下载并安装",
+                                (d, w) -> downloadAndInstall(fApkUrl, fSha));
+                    }
+                    builder.show();
+                });
+            } catch (Exception e) {
+                activity.runOnUiThread(() -> {
+                    progress.dismiss();
+                    new AlertDialog.Builder(activity)
+                            .setTitle("检查更新失败")
+                            .setMessage("无法访问 GitHub Releases，请检查网络后重试。\n"
+                                    + safeMessage(e))
+                            .setPositiveButton("好", null)
+                            .setNeutralButton("打开发布页", (d, w) -> openPage(RELEASES_PAGE))
+                            .show();
+                });
+            }
+        }).start();
+    }
+
+    private void downloadAndInstall(String apkUrl, String expectedSha) {
+        ProgressDialog progress = new ProgressDialog(activity);
+        progress.setTitle("下载更新");
+        progress.setMessage("正在从 GitHub 下载 APK…");
+        progress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        progress.setMax(100);
+        progress.setCancelable(true);
+        progress.show();
+        new Thread(() -> {
+            File outFile = null;
+            try {
+                File dir = new File(activity.getCacheDir(), "updates");
+                if (!dir.exists() && !dir.mkdirs()) throw new Exception("无法创建下载目录");
+                outFile = new File(dir, PREFERRED_APK);
+                HttpURLConnection conn = open(apkUrl);
+                int total = conn.getContentLength();
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(outFile)) {
+                    byte[] buf = new byte[64 * 1024];
+                    long done = 0;
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done += n;
+                        if (total > 0) {
+                            int pct = (int) (done * 100 / total);
+                            activity.runOnUiThread(() -> progress.setProgress(pct));
+                        }
+                    }
+                } finally {
+                    conn.disconnect();
+                }
+                if (outFile.length() == 0) throw new Exception("下载文件为空");
+                if (expectedSha != null) {
+                    String actual = sha256(outFile);
+                    if (!actual.equalsIgnoreCase(expectedSha)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        outFile.delete();
+                        throw new Exception("SHA-256 校验失败，已删除下载文件");
+                    }
+                }
+                final File ready = outFile;
+                activity.runOnUiThread(() -> {
+                    progress.dismiss();
+                    install(ready);
+                });
+            } catch (Exception e) {
+                if (outFile != null && outFile.exists() && expectedSha != null) {
+                    // Keep a verified-or-unknown file only when failure was not checksum;
+                    // simplest safe behavior: remove partial downloads.
+                    //noinspection ResultOfMethodCallIgnored
+                    outFile.delete();
+                }
+                activity.runOnUiThread(() -> {
+                    progress.dismiss();
+                    Toast.makeText(activity, "下载失败：" + safeMessage(e), Toast.LENGTH_LONG).show();
+                });
+            }
+        }).start();
+    }
+
+    private void install(File apk) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !activity.getPackageManager().canRequestPackageInstalls()) {
+            pendingInstall = apk;
+            awaitingInstallPermission = true;
+            new AlertDialog.Builder(activity)
+                    .setTitle("需要允许安装未知应用")
+                    .setMessage("Android 需要你允许 MH 多开安装更新包。点「去设置」开启后返回本应用，将自动继续安装。")
+                    .setPositiveButton("去设置", (d, w) -> {
+                        try {
+                            Intent intent = new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + activity.getPackageName()));
+                            activity.startActivity(intent);
+                        } catch (Exception e) {
+                            Toast.makeText(activity, "无法打开设置，请手动允许未知来源安装",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    })
+                    .setNegativeButton("取消", (d, w) -> {
+                        pendingInstall = null;
+                        awaitingInstallPermission = false;
+                    })
+                    .show();
+            return;
+        }
+        launchInstaller(apk);
+    }
+
+    void onResume() {
+        if (!awaitingInstallPermission || pendingInstall == null) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                || activity.getPackageManager().canRequestPackageInstalls()) {
+            File apk = pendingInstall;
+            pendingInstall = null;
+            awaitingInstallPermission = false;
+            launchInstaller(apk);
+        }
+    }
+
+    private void launchInstaller(File apk) {
+        try {
+            Uri uri = Uri.parse("content://" + activity.getPackageName()
+                    + ".fileprovider/updates/" + apk.getName());
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(activity, "无法打开系统安装器：" + safeMessage(e),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String currentVersion() {
+        try {
+            PackageInfo info = activity.getPackageManager()
+                    .getPackageInfo(activity.getPackageName(), 0);
+            if (info.versionName != null) return normalizeVersion(info.versionName);
+        } catch (Exception ignored) { }
+        return "1.6.0";
+    }
+
+    private void openPage(String url) {
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception ignored) { }
+    }
+
+    private static HttpURLConnection open(String url) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(60000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("Accept", "application/vnd.github+json");
+        conn.setRequestProperty("User-Agent", "MH-Android");
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+        return conn;
+    }
+
+    private static JSONObject fetchJson(String url) throws Exception {
+        return new JSONObject(fetchText(url));
+    }
+
+    private static String fetchText(String url) throws Exception {
+        HttpURLConnection conn = open(url);
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                conn.getInputStream(), StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) sb.append(line).append('\n');
+            return sb.toString();
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static String sha256(File file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) digest.update(buf, 0, n);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (byte b : digest.digest()) sb.append(String.format(Locale.ROOT, "%02x", b));
+        return sb.toString();
+    }
+
+    private static String findShaInText(String text, String apkName) {
+        if (text == null || text.isEmpty()) return null;
+        if (apkName != null) {
+            for (String line : text.split("\n")) {
+                if (line.contains(apkName)) {
+                    Matcher m = SHA256.matcher(line);
+                    if (m.find()) return m.group();
+                }
+            }
+        }
+        Matcher m = SHA256.matcher(text);
+        return m.find() ? m.group() : null;
+    }
+
+    private static String normalizeVersion(String v) {
+        if (v == null) return "";
+        return v.trim().replaceFirst("^[vV]", "").split("[-+]")[0];
+    }
+
+    private static int compareVersions(String a, String b) {
+        String[] pa = a.split("\\.");
+        String[] pb = b.split("\\.");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {
+            int va = i < pa.length ? parseInt(pa[i]) : 0;
+            int vb = i < pb.length ? parseInt(pb[i]) : 0;
+            if (va != vb) return Integer.compare(va, vb);
+        }
+        return 0;
+    }
+
+    private static int parseInt(String s) {
+        try {
+            return Integer.parseInt(s.replaceAll("[^0-9]", ""));
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static String summarize(String body) {
+        if (body == null) return "";
+        String text = body.replaceAll("(?m)^#{1,6}\\s*", "")
+                .replaceAll("\\*\\*([^*]+)\\*\\*", "$1")
+                .trim();
+        if (text.length() > 1200) text = text.substring(0, 1200) + "…";
+        return text;
+    }
+
+    private static String safeMessage(Exception e) {
+        return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+    }
+}

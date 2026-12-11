@@ -10,7 +10,8 @@ import {
 } from 'lucide-react';
 import { ACCENT_LIST, URL_PRESETS } from '../constants';
 import { EDITORIAL_SWATCHES } from '../theme/tokens';
-import type { AccentColorKey, Account, AccountDraft, ProxyTestResult } from '../types';
+import { accountPlatform, PLATFORM_HOME_URL, PLATFORM_LABEL, PLATFORM_REGISTRY } from '../types';
+import type { AccentColorKey, Account, AccountDraft, AccountPlatform, ProxyTestResult } from '../types';
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
 
 interface AccountModalProps {
@@ -19,7 +20,7 @@ interface AccountModalProps {
   defaultUrl: string;
   nextIndex: number;
   onClose: () => void;
-  onSave: (draft: AccountDraft, editingId?: string) => Promise<void>;
+  onSave: (draft: AccountDraft, editingId?: string) => Promise<Account | undefined>;
 }
 
 function resizeImageFileToDataUrl(file: File): Promise<string> {
@@ -58,6 +59,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onClose,
   onSave,
 }) => {
+  const [platform, setPlatform] = useState<AccountPlatform>('muse');
+  const [cookieHeader, setCookieHeader] = useState('');
+  const [cookieFeedback, setCookieFeedback] = useState('');
   const [name, setName] = useState('');
   const [url, setUrl] = useState(defaultUrl);
   const [color, setColor] = useState<AccentColorKey>('sage');
@@ -75,7 +79,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setProxyResult(null);
+    setCookieHeader('');
+    setCookieFeedback('');
     if (editingAccount) {
+      setPlatform(accountPlatform(editingAccount));
       setName(editingAccount.name);
       setUrl(editingAccount.url);
       setColor(editingAccount.color);
@@ -86,6 +93,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setProxyUrl(editingAccount.proxyUrl);
       setPinned(editingAccount.pinned);
     } else {
+      setPlatform('muse');
       const idx = Math.max(1, nextIndex);
       setName(`Muse ${idx}`);
       setUrl(defaultUrl || 'https://muse.ai');
@@ -114,6 +122,15 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     }
   };
 
+  const choosePlatform = (next: AccountPlatform) => {
+    setPlatform(next);
+    setUrl(PLATFORM_HOME_URL[next]);
+    if (!editingAccount && /^(Muse|Hark|自定义)\s+\d+$/i.test(name.trim())) {
+      setName(`${PLATFORM_LABEL[next]} ${Math.max(1, nextIndex)}`);
+      setCustomName(false);
+    }
+  };
+
   const handleResetAutoSync = async () => {
     setCustomName(false);
     setCustomAvatar(false);
@@ -127,14 +144,15 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const finalName = name.trim() || `Muse ${nextIndex}`;
-    const isAutoPlaceholder = /^Muse\s+\d+$/i.test(finalName);
+    const finalName = name.trim() || `${PLATFORM_LABEL[platform]} ${nextIndex}`;
+    const isAutoPlaceholder = /^(Muse|Hark|自定义)\s+\d+$/i.test(finalName);
     setSaving(true);
     try {
-      await onSave(
+      const saved = await onSave(
         {
+          platform,
           name: finalName,
-          url: url.trim() || 'https://muse.ai',
+          url: url.trim() || PLATFORM_HOME_URL[platform],
           avatarText: finalName.slice(0, 1).toUpperCase(),
           avatarUrl,
           customName: editingAccount
@@ -152,6 +170,19 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         },
         editingAccount?.id
       );
+      if (cookieHeader.trim()) {
+        const targetId = editingAccount?.id ?? saved?.id;
+        if (!targetId) {
+          setCookieFeedback('账号已保存，但未拿到账号 ID，Cookie 未导入');
+          return;
+        }
+        const res = await window.museDesk.importAccountCookies(targetId, cookieHeader.trim());
+        setCookieHeader('');
+        if (!res.ok) {
+          setCookieFeedback(res.error || 'Cookie 导入失败');
+          return;
+        }
+      }
       onClose();
     } finally {
       setSaving(false);
@@ -169,10 +200,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         <div className="px-5 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between">
           <div>
             <h2 className="font-editorial text-[19px] text-[var(--wf-ink)]">
-              {editingAccount ? `编辑「${editingAccount.name}」` : '添加独立 Muse 账号'}
+              {editingAccount ? `编辑「${editingAccount.name}」` : '添加独立账号'}
             </h2>
             <p className="text-[11.5px] text-[var(--wf-secondary)] mt-0.5">
-              登录后将自动同步该账号的 Muse 形象与名称，Cookie 完全隔离
+              Muse / Hark / 自定义站点均使用独立分区，Cookie 完全隔离、不串号
             </p>
           </div>
           <button
@@ -184,7 +215,23 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4">
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4 max-h-[76vh] overflow-y-auto">
+          <div>
+            <label className="block text-[12px] font-medium text-[var(--wf-secondary)] mb-1.5">平台</label>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)]">
+              {PLATFORM_REGISTRY.map((def) => (
+                <button key={def.id} type="button" onClick={() => choosePlatform(def.id)}
+                  className={`h-8 rounded-full text-[12px] font-medium ${platform === def.id ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] shadow-2xs' : 'text-[var(--wf-secondary)]'}`}>
+                  {def.label}
+                </button>
+              ))}
+            </div>
+            {platform === 'hark' && (
+              <p className="text-[11px] text-[var(--wf-secondary)] mt-1.5 leading-relaxed">
+                Hark 的 Google/Apple 登录在内嵌窗口中可能被拦截，邮箱登录更可靠；也可粘贴 Cookie 登录。形象同步、剧场、技能/MCP 同步仅支持 Muse，Hark 会自动跳过。
+              </p>
+            )}
+          </div>
           {/* Avatar preview + Name */}
           <div className="flex items-center gap-3.5">
             <div className="relative shrink-0">
@@ -217,9 +264,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between mb-1">
                 <label className="text-[12px] font-medium text-[var(--wf-secondary)]">
-                  Muse 名称（留默认则登录后自动同步）
+                  {platform === 'muse' ? 'Muse 名称（留默认则登录后自动同步）' : '账号名称'}
                 </label>
-                {editingAccount && (customName || customAvatar) && (
+                {editingAccount && platform === 'muse' && (customName || customAvatar) && (
                   <button
                     type="button"
                     onClick={() => void handleResetAutoSync()}
@@ -238,7 +285,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   setName(e.target.value);
                   setCustomName(true);
                 }}
-                placeholder={`Muse ${nextIndex}`}
+                placeholder={`${PLATFORM_LABEL[platform]} ${nextIndex}`}
                 className="w-full h-9 px-3.5 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[13px] text-[var(--wf-ink)] outline-none select-text transition-all"
               />
             </div>
@@ -255,7 +302,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   <button
                     key={preset.url}
                     type="button"
-                    onClick={() => setUrl(preset.url)}
+                    onClick={() => { setPlatform(preset.platform); setUrl(preset.url); }}
                     className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-medium transition-colors ${
                       url === preset.url
                         ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]'
@@ -271,7 +318,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               type="text"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://muse.ai"
+              placeholder={PLATFORM_HOME_URL[platform]}
               className="w-full h-9 px-3.5 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[12.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
             />
           </div>
@@ -365,6 +412,25 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 </p>
               )}
             </div>
+          </div>
+
+          <div>
+            <label className="block text-[12px] font-medium text-[var(--wf-secondary)] mb-1.5">
+              Cookie 登录（可选，绕过 Google/Apple 内嵌登录拦截）
+            </label>
+            <textarea
+              value={cookieHeader}
+              onChange={(e) => setCookieHeader(e.target.value)}
+              rows={2}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="粘贴浏览器中的 Cookie 请求头（仅写入该账号隔离分区，不保存到配置、不导出）"
+              className="w-full px-3.5 py-2 rounded-xl bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] text-[11.5px] text-[var(--wf-ink)] outline-none select-text resize-y"
+            />
+            <p className="text-[10.5px] text-[var(--wf-flag)] mt-1">
+              Cookie 等同登录凭证：只从你自己的浏览器复制，不要分享给任何人。
+            </p>
+            {cookieFeedback && <p className="text-[11px] text-[var(--wf-flag)] mt-1">{cookieFeedback}</p>}
           </div>
 
           {/* Pin toggle */}

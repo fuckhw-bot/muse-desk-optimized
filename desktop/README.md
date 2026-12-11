@@ -9,7 +9,7 @@
 同时登录多个 Muse 账号 · 形象与名称实时同步 · 随头像动态配色 · 双 Muse 互动剧场 · 技能 & MCP 一键共享
 
 <p>
-  <a href="https://github.com/Uki1206/muse-desk/releases/latest"><img src="https://img.shields.io/github/v/release/Uki1206/muse-desk?style=flat-square&color=2E5242&label=Release" alt="Latest Release" /></a>
+  <a href="https://github.com/fuckhw-bot/muse-desk-optimized/releases/latest"><img src="https://img.shields.io/github/v/release/fuckhw-bot/muse-desk-optimized?style=flat-square&color=2E5242&label=Release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-A34E2E?style=flat-square" alt="Windows" />
   <img src="https://img.shields.io/badge/Built%20with-Electron%20%2B%20React-3B5998?style=flat-square" alt="Electron + React" />
   <img src="https://img.shields.io/github/license/Uki1206/muse-desk?style=flat-square&color=6E7065" alt="MIT License" />
@@ -23,10 +23,10 @@
 
 ## 下载安装
 
-前往 [GitHub Releases](https://github.com/Uki1206/muse-desk/releases/latest) 直接下载最新版本：
+前往 [GitHub Releases](https://github.com/fuckhw-bot/muse-desk-optimized/releases/latest) 直接下载最新版本：
 
-- **安装版**：`MuseDesk-Setup-x.x.x.exe`（标准 Windows 安装向导，支持自定义安装路径与桌面快捷方式；后续支持应用内静默更新）
-- **便携版**：`MuseDesk-Portable-x.x.x.exe`（免安装，双击即可运行）
+- **安装版**：`MH-Setup-x.x.x.exe`（标准 Windows 安装向导，支持自定义安装路径与桌面快捷方式；后续支持应用内静默更新）
+- **便携版**：`MH-Portable-x.x.x.exe`（免安装，双击即可运行）
 
 ## 界面预览
 

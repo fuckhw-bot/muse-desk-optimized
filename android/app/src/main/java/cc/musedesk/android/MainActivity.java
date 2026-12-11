@@ -1,5 +1,6 @@
 package cc.musedesk.android;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -52,18 +53,24 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * MuseDesk for Android (MVP).
+ * MH 多开 for Android (MVP).
  *
- * Multi-account Muse workspace. Each account gets its own AndroidX WebKit
+ * Multi-account Muse / Hark / custom-site workspace. Each account gets its own AndroidX WebKit
  * profile (isolated cookies/storage) when the device WebView supports
  * MULTI_PROFILE; otherwise all accounts share one profile and the UI says so.
- * Login happens only inside the WebView on muse.ai itself; this app never
- * reads or stores credentials.
+ * Login happens inside the account WebView, or via a user-pasted Cookie
+ * header written only into that account's profile; cookies are never saved
+ * to account config or exported. Hark Google/Apple login may be blocked in
+ * embedded WebViews; email login or cookie import is the reliable path.
+ * Per-account proxy is not offered on Android: WebView proxy APIs are
+ * process-wide / unreliable per profile, so use a system VPN/proxy instead.
  */
 public class MainActivity extends Activity {
 
     private static final int MAX_LIVE_WEBVIEWS = 2;
-    private static final String HOME_URL = "https://muse.ai";
+    // Platform registry (extensible): muse / hark / custom.
+    private static final String[] PLATFORM_IDS = {"muse", "hark", "custom"};
+    private static final String[] PLATFORM_LABELS = {"Muse", "Hark", "自定义站点"};
     private static final int REQ_IMPORT = 41;
     private static final int REQ_EXPORT = 42;
 
@@ -79,7 +86,33 @@ public class MainActivity extends Activity {
     static final class Account {
         String id;
         String name;
-        Account(String id, String name) { this.id = id; this.name = name; }
+        String platform; // muse | hark | custom (missing in old data => muse)
+        String url;      // custom-site home URL; empty for muse/hark
+        Account(String id, String name) { this(id, name, "muse", ""); }
+        Account(String id, String name, String platform, String url) {
+            this.id = id;
+            this.name = name;
+            this.platform = platform == null || platform.isEmpty() ? "muse" : platform;
+            this.url = url == null ? "" : url;
+        }
+        String platformLabel() {
+            for (int i = 0; i < PLATFORM_IDS.length; i++) {
+                if (PLATFORM_IDS[i].equals(platform)) return PLATFORM_LABELS[i];
+            }
+            return "Muse";
+        }
+        String homeUrl() {
+            if ("hark".equals(platform)) return "https://hark.com";
+            if ("custom".equals(platform) && !url.isEmpty()) return url;
+            return "https://muse.ai";
+        }
+        String cookieDomain() {
+            if ("hark".equals(platform)) return ".hark.com";
+            if ("custom".equals(platform)) {
+                try { return Uri.parse(homeUrl()).getHost(); } catch (Exception e) { return ""; }
+            }
+            return ".muse.ai";
+        }
     }
 
     private final List<Account> accounts = new ArrayList<>();
@@ -98,6 +131,9 @@ public class MainActivity extends Activity {
     private View inventoryPanel;
     private TextView inventorySummary;
     private EditText inventoryText;
+    private UpdateManager updateManager;
+    private String platformFilter = "all";
+    private Button filterButton;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -112,6 +148,7 @@ public class MainActivity extends Activity {
         if (activeId == null || findAccount(activeId) == null) {
             activeId = accounts.get(0).id;
         }
+        updateManager = new UpdateManager(this);
         buildUi();
         showAccount(activeId);
     }
@@ -167,7 +204,7 @@ public class MainActivity extends Activity {
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView brand = label("MuseDesk", 20, INK, true);
+        TextView brand = label("MH 多开", 20, INK, true);
         brand.setTypeface(Typeface.SERIF, Typeface.BOLD);
         titleView = label("", 12, SECONDARY, false);
         titles.addView(brand);
@@ -187,9 +224,20 @@ public class MainActivity extends Activity {
         top.addView(hub);
         root.addView(top);
 
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
         statusView = label("", 11, SECONDARY, false);
-        statusView.setPadding(dp(16), 0, dp(16), dp(4));
-        root.addView(statusView);
+        statusView.setPadding(dp(16), 0, dp(4), dp(4));
+        statusRow.addView(statusView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        filterButton = chipButton("全部平台");
+        filterButton.setOnClickListener(v -> cyclePlatformFilter());
+        statusRow.addView(filterButton);
+        Button update = chipButton("检查更新");
+        update.setOnClickListener(v -> updateManager.checkForUpdates());
+        statusRow.addView(update);
+        root.addView(statusRow);
 
         // Stage: WebViews + inventory panel
         stage = new FrameLayout(this);
@@ -221,8 +269,9 @@ public class MainActivity extends Activity {
     private void refreshAccountBar() {
         accountBar.removeAllViews();
         for (Account a : accounts) {
+            if (!"all".equals(platformFilter) && !platformFilter.equals(a.platform)) continue;
             boolean active = a.id.equals(activeId);
-            Button b = chipButton((active ? "● " : "") + a.name);
+            Button b = chipButton((active ? "● " : "") + "[" + a.platformLabel() + "] " + a.name);
             if (active) {
                 b.setBackground(rounded(ACCENT, ACCENT, 999));
                 b.setTextColor(Color.WHITE);
@@ -232,31 +281,31 @@ public class MainActivity extends Activity {
             accountBar.addView(b);
         }
         Button add = chipButton("＋ 新账号");
-        add.setOnClickListener(v -> promptName("新账号", "Muse " + (accounts.size() + 1), name -> {
-            Account a = new Account(UUID.randomUUID().toString(), name);
-            accounts.add(a);
-            saveAccounts();
-            showAccount(a.id);
-        }));
+        add.setOnClickListener(v -> promptPlatform());
         accountBar.addView(add);
     }
 
     private void updateStatus() {
         Account a = findAccount(activeId);
-        titleView.setText(a == null ? "" : a.name);
-        statusView.setText(multiProfile
-                ? "账号隔离：已启用独立 WebView 配置（Cookie/存储互不串号） · 长按账号可重命名/删除"
-                : "⚠ 本机 WebView 不支持多配置隔离，账号会共享登录状态；升级 Android System WebView 后可隔离");
+        titleView.setText(a == null ? "" : "[" + a.platformLabel() + "] " + a.name);
+        String base = multiProfile
+                ? "账号隔离：独立 WebView 配置（不串号）· 长按账号可管理/Cookie 登录"
+                : "⚠ 本机 WebView 不支持多配置隔离，账号会共享登录状态；升级 Android System WebView 后可隔离";
+        if (a != null && "hark".equals(a.platform)) {
+            base += " · Hark 建议邮箱登录，Google/Apple 可能被内嵌窗口拦截";
+        }
+        statusView.setText(base);
     }
 
     // ---------------------------------------------------------- WebViews
 
+    @SuppressLint("RequiresFeature")
     private WebView obtainWebView(Account account) {
         WebView existing = liveViews.get(account.id);
         if (existing != null) return existing;
 
         WebView w = new WebView(this);
-        if (multiProfile) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             // Must set the profile before any load.
             WebViewCompat.setProfile(w, "muse-acct-" + account.id);
         }
@@ -268,7 +317,14 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setMediaPlaybackRequiresUserGesture(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                ProfileStore.getInstance().getOrCreateProfile("muse-acct-" + account.id)
+                        .getCookieManager().setAcceptThirdPartyCookies(w, true);
+            } else {
+                CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+            }
+        } catch (Exception ignored) { }
 
         w.setWebViewClient(new WebViewClient() {
             @Override
@@ -288,7 +344,7 @@ public class MainActivity extends Activity {
                 // OAuth popups: load in the same account view so the login
                 // flow stays inside this account's profile.
                 WebView popup = new WebView(MainActivity.this);
-                if (multiProfile) {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                     WebViewCompat.setProfile(popup, "muse-acct-" + account.id);
                 }
                 popup.getSettings().setJavaScriptEnabled(true);
@@ -310,7 +366,7 @@ public class MainActivity extends Activity {
 
         liveViews.put(account.id, w);
         evictOverflow(account.id);
-        w.loadUrl(HOME_URL);
+        w.loadUrl(account.homeUrl());
         return w;
     }
 
@@ -371,10 +427,99 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void cyclePlatformFilter() {
+        String[] order = {"all", "muse", "hark", "custom"};
+        String[] labels = {"全部平台", "Muse", "Hark", "自定义"};
+        int idx = 0;
+        for (int i = 0; i < order.length; i++) if (order[i].equals(platformFilter)) idx = i;
+        idx = (idx + 1) % order.length;
+        platformFilter = order[idx];
+        filterButton.setText(labels[idx]);
+        refreshAccountBar();
+    }
+
+    private void promptPlatform() {
+        new AlertDialog.Builder(this)
+                .setTitle("选择账号平台")
+                .setItems(PLATFORM_LABELS, (d, which) -> {
+                    String platform = PLATFORM_IDS[which];
+                    String label = PLATFORM_LABELS[which];
+                    if ("custom".equals(platform)) {
+                        promptName("自定义站点网址", "https://", url -> {
+                            String clean = url.startsWith("http") ? url : "https://" + url;
+                            promptName("新账号", "自定义 " + (accounts.size() + 1), name -> {
+                                Account a = new Account(UUID.randomUUID().toString(), name, platform, clean);
+                                accounts.add(a);
+                                saveAccounts();
+                                showAccount(a.id);
+                            });
+                        });
+                    } else {
+                        promptName("新" + label + "账号", label + " " + (accounts.size() + 1), name -> {
+                            Account a = new Account(UUID.randomUUID().toString(), name, platform, "");
+                            accounts.add(a);
+                            saveAccounts();
+                            showAccount(a.id);
+                        });
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    @SuppressLint("RequiresFeature")
+    private CookieManager cookieManagerFor(Account a) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            return ProfileStore.getInstance()
+                    .getOrCreateProfile("muse-acct-" + a.id).getCookieManager();
+        }
+        return CookieManager.getInstance();
+    }
+
+    private void promptCookieImport(Account a) {
+        EditText input = new EditText(this);
+        input.setHint("粘贴 Cookie 请求头");
+        input.setMinLines(3);
+        new AlertDialog.Builder(this)
+                .setTitle("Cookie 登录 · " + a.name)
+                .setMessage("用于绕过 Google/Apple 内嵌登录拦截。Cookie 等同登录凭证，只从你自己的浏览器复制；它只写入该账号的隔离配置，不保存到账号文件、不导出。"
+                        + (multiProfile ? "" : "\n⚠ 本机不支持多配置隔离，Cookie 会进入共享配置。"))
+                .setView(input)
+                .setPositiveButton("导入并打开", (d, w) -> {
+                    String header = input.getText().toString().trim();
+                    if (header.toLowerCase().startsWith("cookie:")) header = header.substring(7).trim();
+                    CookieManager cm = cookieManagerFor(a);
+                    cm.setAcceptCookie(true);
+                    int count = 0;
+                    for (String part : header.split(";")) {
+                        String pair = part.trim();
+                        int eq = pair.indexOf('=');
+                        if (eq <= 0) continue;
+                        String domain = a.cookieDomain();
+                        String value = pair + "; Path=/; Secure"
+                                + (domain == null || domain.isEmpty() ? "" : "; Domain=" + domain);
+                        cm.setCookie(a.homeUrl(), value);
+                        count++;
+                    }
+                    cm.flush();
+                    input.setText("");
+                    if (count == 0) {
+                        toast("未解析到 Cookie，请粘贴完整的 Cookie 请求头");
+                    } else {
+                        toast("已导入 " + count + " 个 Cookie 到「" + a.name + "」");
+                        WebView view = liveViews.get(a.id);
+                        if (a.id.equals(activeId) && view != null) view.loadUrl(a.homeUrl());
+                        else showAccount(a.id);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void accountMenu(Account a) {
         new AlertDialog.Builder(this)
                 .setTitle(a.name)
-                .setItems(new CharSequence[]{"重命名", "清除登录状态", "删除账号"}, (d, which) -> {
+                .setItems(new CharSequence[]{"重命名", "Cookie 登录（导入）", "清除登录状态", "删除账号"}, (d, which) -> {
                     if (which == 0) {
                         promptName("重命名", a.name, name -> {
                             a.name = name;
@@ -383,6 +528,8 @@ public class MainActivity extends Activity {
                             updateStatus();
                         });
                     } else if (which == 1) {
+                        promptCookieImport(a);
+                    } else if (which == 2) {
                         clearAccountData(a, false);
                     } else {
                         new AlertDialog.Builder(this)
@@ -396,6 +543,7 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    @SuppressLint("RequiresFeature")
     private void clearAccountData(Account a, boolean deleting) {
         WebView w = liveViews.remove(a.id);
         if (w != null) {
@@ -403,7 +551,7 @@ public class MainActivity extends Activity {
             w.stopLoading();
             w.destroy();
         }
-        if (multiProfile) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             try {
                 ProfileStore store = ProfileStore.getInstance();
                 Profile p = store.getProfile("muse-acct-" + a.id);
@@ -447,7 +595,7 @@ public class MainActivity extends Activity {
                 "导入/导出桌面版 MuseDesk 的盘点 JSON："
                         + "[{\"kind\":\"skill\",\"name\":…,\"description\":…,\"skillContent\":…},"
                         + " {\"kind\":\"mcp\",\"name\":…,\"mcpUrl\":…,\"mcpTransport\":…,\"mcpCommand\":…}]。"
-                        + "内容只保存在本机，不会自动发送给任何账号。",
+                        + "内容只保存在本机，不会自动发送给任何账号。技能/MCP 同步仅适用于 Muse 账号，Hark/自定义账号不会被同步。",
                 12, SECONDARY, false);
         hint.setPadding(0, dp(6), 0, dp(10));
         col.addView(hint);
@@ -578,7 +726,7 @@ public class MainActivity extends Activity {
             if (arr != null) {
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject o = arr.getJSONObject(i);
-                    accounts.add(new Account(o.getString("id"), o.optString("name", "Muse")));
+                    accounts.add(new Account(o.getString("id"), o.optString("name", "Muse"), o.optString("platform", "muse"), o.optString("url", "")));
                 }
             }
         } catch (Exception ignored) { }
@@ -590,7 +738,7 @@ public class MainActivity extends Activity {
             root.put("activeId", activeId);
             JSONArray arr = new JSONArray();
             for (Account a : accounts) {
-                arr.put(new JSONObject().put("id", a.id).put("name", a.name));
+                arr.put(new JSONObject().put("id", a.id).put("name", a.name).put("platform", a.platform).put("url", a.url));
             }
             root.put("accounts", arr);
             try (FileOutputStream out =
@@ -663,6 +811,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (updateManager != null) updateManager.onResume();
         WebView w = liveViews.get(activeId);
         if (w != null && inventoryPanel.getVisibility() != View.VISIBLE) w.onResume();
     }

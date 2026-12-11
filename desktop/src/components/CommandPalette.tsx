@@ -151,7 +151,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         id: 'action-top',
-        label: isAlwaysOnTop ? '取消窗口置顶' : '将 MuseDesk 窗口置顶',
+        label: isAlwaysOnTop ? '取消窗口置顶' : '将 MH 多开窗口置顶',
         icon: <Pin className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />,
         run: onToggleAlwaysOnTop,
       },
@@ -180,7 +180,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         id: 'action-settings',
-        label: '打开 MuseDesk 设置',
+        label: '打开 MH 多开设置',
         badge: 'Ctrl+,',
         icon: <Settings className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />,
         run: onOpenSettings,
@@ -188,7 +188,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'action-check-updates',
         label: '检查软件更新',
-        sublabel: '从 GitHub Releases 检查 MuseDesk 新版本',
+        sublabel: '从 GitHub Releases 检查 MH 多开新版本',
         icon: <RefreshCw className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />,
         run: onCheckUpdates,
       },

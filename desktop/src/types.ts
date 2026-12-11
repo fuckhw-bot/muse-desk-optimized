@@ -10,6 +10,44 @@ export type AccentColorKey =
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
+export type AccountPlatform = 'muse' | 'hark' | 'custom';
+
+export const PLATFORM_HOME_URL: Record<AccountPlatform, string> = {
+  muse: 'https://muse.ai',
+  hark: 'https://hark.com',
+  custom: 'https://example.com',
+};
+
+export interface PlatformDefinition {
+  id: AccountPlatform;
+  label: string;
+  homeUrl: string;
+  cookieDomain: string;
+  museSpecificFeatures: boolean;
+}
+
+/** Extensible platform registry: add Cue/custom services here later. */
+export const PLATFORM_REGISTRY: PlatformDefinition[] = [
+  { id: 'muse', label: 'Muse', homeUrl: 'https://muse.ai', cookieDomain: '.muse.ai', museSpecificFeatures: true },
+  { id: 'hark', label: 'Hark', homeUrl: 'https://hark.com', cookieDomain: '.hark.com', museSpecificFeatures: false },
+  { id: 'custom', label: '自定义站点', homeUrl: 'https://example.com', cookieDomain: '', museSpecificFeatures: false },
+];
+
+export const PLATFORM_LABEL: Record<AccountPlatform, string> = {
+  muse: 'Muse',
+  hark: 'Hark',
+  custom: '自定义',
+};
+
+export function accountPlatform(account: Pick<Account, 'platform' | 'url'>): AccountPlatform {
+  if (account.platform === 'hark' || account.platform === 'muse' || account.platform === 'custom') return account.platform;
+  try {
+    const host = new URL(account.url).hostname.toLowerCase();
+    if (host === 'hark.com' || host.endsWith('.hark.com')) return 'hark';
+  } catch { /* default below */ }
+  return 'muse';
+}
+
 export interface ScheduledTask {
   title: string;
   timeText: string;
@@ -39,6 +77,7 @@ export type SharedExtensionDraft = Omit<
 
 export interface Account {
   id: string;
+  platform?: AccountPlatform;
   name: string;
   url: string;
   color: AccentColorKey;
@@ -98,6 +137,8 @@ export interface AppSettings {
   autoLockMinutes: number;
   preloadAccounts: boolean;
   dynamicAccent: boolean;
+  maxActiveAccounts?: number;
+  onlyKeepCurrentAlive?: boolean;
 }
 
 export interface SplitState {
@@ -208,6 +249,7 @@ export interface MuseDeskAPI {
   hibernateInactive: () => Promise<void>;
   clearAccountSession: (id: string) => Promise<void>;
   syncAccountProfile: (accountId: string) => Promise<{ name?: string; avatarUrl?: string } | null>;
+  importAccountCookies: (accountId: string, cookieHeader: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
 
   setSplitEnabled: (enabled: boolean, secondaryId?: string | null) => Promise<void>;
   setFocusedPane: (pane: 'primary' | 'secondary') => Promise<void>;
@@ -270,6 +312,8 @@ export interface MuseDeskAPI {
   updateSettings: (patch: Partial<AppSettings>) => Promise<{ ok: boolean; error?: string }>;
   exportConfig: () => Promise<string>;
   importConfig: (jsonText: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
+  exportEncryptedConfig: (password: string) => Promise<string>;
+  importEncryptedConfig: (jsonText: string, password: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
 
   getUpdateState: () => Promise<UpdateState>;
   checkForUpdates: () => Promise<UpdateState>;

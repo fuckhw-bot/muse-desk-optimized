@@ -42,7 +42,7 @@ export const App: React.FC = () => {
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.5.3',
+    currentVersion: '1.6.0',
     canAutoInstall: false,
   });
 
@@ -371,7 +371,7 @@ export const App: React.FC = () => {
   if (!snapshot) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[var(--wf-canvas)] text-[var(--wf-secondary)] text-[13px]">
-        正在准备 MuseDesk…
+        正在准备 MH 多开…
       </div>
     );
   }
@@ -386,9 +386,9 @@ export const App: React.FC = () => {
   const handleSaveAccount = async (draft: AccountDraft, editingId?: string) => {
     if (editingId) {
       await window.museDesk.updateAccount(editingId, draft);
-    } else {
-      await window.museDesk.createAccount(draft);
+      return snapshot?.accounts.find((a) => a.id === editingId);
     }
+    return window.museDesk.createAccount(draft);
   };
 
   const handleUpdateSettings = (patch: Partial<AppSettings>) =>
@@ -479,7 +479,14 @@ export const App: React.FC = () => {
             split={snapshot.split}
             theaterOpen={theaterOpen}
             onFocusPane={(pane) => void window.museDesk.setFocusedPane(pane)}
-            onToggleTheater={() => setTheaterOpen((v) => !v)}
+            onToggleTheater={() => {
+              const ids = [snapshot.split.primaryId, snapshot.split.secondaryId];
+              const bothMuse = ids.every((id) => {
+                const a = snapshot.accounts.find((x) => x.id === id);
+                return a && (a.platform ?? 'muse') === 'muse';
+              });
+              if (bothMuse) setTheaterOpen((v) => !v);
+            }}
             onCloseSplit={() => {
               setTheaterOpen(false);
               void window.museDesk.setSplitEnabled(false);

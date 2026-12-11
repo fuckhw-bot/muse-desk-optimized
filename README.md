@@ -1,31 +1,59 @@
-# MuseDesk Optimized（桌面优化版 + 安卓版）
+# MH 多开（桌面版 + 安卓版）
 
-Muse 多账号工作台的优化分支：桌面端在原版基础上做性能、稳定性、安全与 UI 优化，并新增安卓 MVP。
+Muse / Hark / 自定义站点多账号工作台的优化分支：桌面端在原版基础上做性能、稳定性、安全与 UI 优化，并提供安卓版。当前版本 **1.6.0**，通过 GitHub Releases 更新。
 
-> 原项目：[Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）。本仓库保留其 Warm Folio 暖纸视觉与多账号隔离设计，优化与安卓实现为新增工作。非官方项目，与 Meta 无关。
+> 原项目：[Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）。本仓库保留其 Warm Folio 暖纸视觉与多账号隔离设计，优化、Hark 支持与安卓实现为新增工作。产品思路参考 [叠号 multi-agent-account-manager](https://github.com/ldjx7/multi-agent-account-manager)（Apache-2.0，未复制代码，见 `NOTICE` 与 [`docs/COMPARISON.md`](docs/COMPARISON.md)）。非官方项目，与 Meta / Hark 无关。
 
 ## 目录
 
 | 目录 | 内容 |
 |---|---|
 | `desktop/` | 优化后的 Electron 桌面端（Windows） |
-| `android/` | 安卓 MVP（原生 Java + WebView 多 profile 隔离） |
-| `docs/AUDIT.md` | 原版优化审计（问题、优先级、文件引用） |
+| `android/` | 安卓版（原生 Java + WebView 多 profile 隔离） |
+| `docs/AUDIT.md` | 原版优化审计 |
 | `docs/OPTIMIZATIONS.md` | 桌面端已实施优化与验证情况 |
+| `docs/COMPARISON.md` | 与叠号的对比与采用/延期决策 |
+| `docs/ROADMAP.md` | 分期路线图 |
 | `dist/` | 预构建安卓调试包 |
 
-## 安卓版（先行交付）
+## 多平台账号（1.6.0）
 
-- 多账号、独立 WebView profile 隔离（设备不支持时界面明确提示）、最多 2 个活 WebView 的 LRU 休眠、技能/MCP 清单导入导出。
-- 安装：把 `dist/MuseDesk-Android-debug.apk` 传到手机，允许「安装未知应用」后安装。调试签名，仅供自用测试。
+- 账号平台可选 **Muse**（https://muse.ai）、**Hark**（https://hark.com）或**自定义站点**；旧账号自动按 Muse 迁移。平台注册表可扩展，后续可加 Cue 等。
+- 每账号独立隔离：桌面独立 Electron partition，安卓独立 WebView profile（设备不支持时界面明确提示，不假装隔离）。账号列表有平台徽标与平台筛选。
+- Muse 专属功能（形象/名称同步、双 Muse 剧场、技能/MCP 同步）对 Hark/自定义账号自动跳过或禁用，不串号、不崩溃。
+- **Hark 登录提示**：Google/Apple 登录在内嵌 WebView/Electron 窗口中可能被拦截，**邮箱登录是可靠路径**；也可使用 Cookie 导入登录（桌面账号弹窗 / 安卓长按账号），Cookie 只写入该账号隔离存储，不保存到配置、不导出。Cookie 等同登录凭证，只从你自己的浏览器复制，不要分享。
+- 桌面每账号可设 HTTP/SOCKS5 代理并测速；安卓 WebView 没有可靠的 per-profile 代理 API，请用系统 VPN/代理（全机生效）。
+
+## 通过 GitHub 更新
+
+仓库：[fuckhw-bot/muse-desk-optimized](https://github.com/fuckhw-bot/muse-desk-optimized)
+
+- **桌面安装版（NSIS）**：应用内自动检查 GitHub Releases（启动检查可在设置关闭，也可手动检查），发现新版后下载并在重启/退出时静默安装。依赖 Release 中的 `latest.yml` 与 `*.blockmap`，工作流会自动附带。
+- **桌面便携版（Portable）**：无法原地自更新；应用内检查到新版后打开 GitHub Release 页，请手动下载新版便携 exe 替换。
+- **安卓版**：顶部「检查更新」查询 GitHub 最新 Release，比较版本后展示更新说明，下载 `MH-Android.apk` 并校验 SHA-256（Release 提供 `.sha256` 时），再打开系统安装器；Android 8+ 需按提示允许「安装未知应用」。
+
+### 如何发布新版本
+
+1. 同步 bump 版本号：`desktop/package.json`（及 lockfile）、`android/app/build.gradle` 与 `AndroidManifest.xml` 的 `versionName/versionCode`，更新 `desktop/CHANGELOG.md`。
+2. 推送代码后打标签 `vX.Y.Z`（如 `v1.6.0`）并推送标签。
+3. GitHub Actions 自动构建并把资产附到该标签的 Release：
+   - Windows：`MH-Setup-X.Y.Z.exe`、`MH-Portable-X.Y.Z.exe`、`latest.yml`、`*.blockmap`
+   - Android：`MH-Android.apk`、`MH-Android.apk.sha256`
+4. 已安装的桌面安装版与安卓版即可通过应用内更新拿到新版。
+
+## 安卓版
+
+- 多账号（Muse/Hark/自定义）、独立 WebView profile 隔离、最多 2 个活 WebView 的 LRU 休眠、技能/MCP 清单导入导出、Cookie 导入登录、应用内 GitHub 更新。
+- 安装：把 `dist/MH-Android-debug.apk` 传到手机，允许「安装未知应用」后安装。调试签名，仅供自用测试；正式分发请换发布签名（注意：换签名后无法覆盖升级调试包，需先卸载）。
 - 构建与隔离细节见 [`android/README.md`](android/README.md)。
 
 ## 桌面版优化要点
 
-- 预热按内存自适应、活跃账号上限 6、定时器降频、快照 IPC 合并、下载进度节流
+- 预热按内存自适应、保活上限可调/只保活当前账号、定时器降频、快照 IPC 合并、下载进度节流
 - 渲染进程崩溃自动恢复、配置损坏留档、备份恢复校验与回滚
 - 删除账号清登录态、权限默认拒绝、URL scheme 白名单
-- 账号搜索、焦点环、减少动态效果、小窗口适配
+- 账号搜索与平台筛选、焦点环、减少动态效果、小窗口适配
+- 配置加密导出/导入（AES-256-GCM + scrypt）；明文导出需确认警告
 
 详见 [`docs/OPTIMIZATIONS.md`](docs/OPTIMIZATIONS.md)。
 
@@ -36,7 +64,7 @@ Muse 多账号工作台的优化分支：桌面端在原版基础上做性能、
 ```powershell
 cd desktop
 npm install
-npm run dist   # 产出 release/ 下的安装版与便携版 exe
+npm run dist   # 产出 release/ 下的安装版、便携版、latest.yml 与 blockmap
 ```
 
 安卓：
@@ -46,14 +74,12 @@ cd android
 ./gradlew assembleDebug
 ```
 
-GitHub Actions 已配置：`android.yml` 构建 APK，`windows.yml` 在 windows-latest 构建安装版+便携版；推送 `v*` tag 时两者都会把产物附到 Release。
-
 ## 安全说明
 
-- 登录只发生在 muse.ai 页面内，本项目不读取、不保存账号密码。
-- 桌面端「完整环境备份」包含全部账号登录态且未加密，请妥善保管备份文件。
-- 安卓版 `allowBackup=false`；调试包为 debug 签名，正式分发请换发布签名。
+- 本项目不读取、不保存账号密码；登录发生在平台页面内，或由用户粘贴 Cookie 写入隔离存储。
+- 桌面端「完整环境备份」.zip 包含全部账号登录态且**未加密**，等同账号凭证，请妥善保管；日常迁移优先用加密配置导出。
+- 安卓版 `allowBackup=false`。
 
 ## License
 
-MIT，见 [LICENSE](LICENSE)。原作者 Uki1206。
+MIT，见 [LICENSE](LICENSE)。原作者 Uki1206。参考项目归属见 [NOTICE](NOTICE)。

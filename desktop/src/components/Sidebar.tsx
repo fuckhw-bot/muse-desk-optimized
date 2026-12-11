@@ -14,8 +14,10 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { EDITORIAL_SWATCHES } from '../theme/tokens';
+import { accountPlatform, PLATFORM_LABEL } from '../types';
 import type {
   Account,
+  AccountPlatform,
   AccountRuntimeState,
   SplitState,
   ThemeMode,
@@ -77,13 +79,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
 }) => {
   const [query, setQuery] = useState('');
+  const [platformFilter, setPlatformFilter] = useState<'all' | AccountPlatform>('all');
   const visibleAccounts = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return accounts;
-    return accounts.filter((a) =>
-      [a.name, a.note, extractHost(a.url)].join(' ').toLowerCase().includes(q)
-    );
-  }, [accounts, query]);
+    return accounts.filter((a) => {
+      if (platformFilter !== 'all' && accountPlatform(a) !== platformFilter) return false;
+      if (!q) return true;
+      return [a.name, a.note, extractHost(a.url), PLATFORM_LABEL[accountPlatform(a)]]
+        .join(' ').toLowerCase().includes(q);
+    });
+  }, [accounts, query, platformFilter]);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -136,7 +141,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {collapsed ? (
             <div
               className="w-9 h-9 rounded-[12px] bg-[var(--wf-accent)] text-[var(--wf-page)] font-editorial text-[17px] flex items-center justify-center shadow-xs"
-              title="MuseDesk"
+              title="MH 多开"
             >
               M
             </div>
@@ -147,7 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   COMPANION STUDIO
                 </div>
                 <div className="font-editorial text-[21px] leading-none tracking-[-0.02em] text-[var(--wf-ink)]">
-                  Muse<em className="italic text-[var(--wf-accent)]">Desk</em>
+                  MH <em className="italic text-[var(--wf-accent)]">多开</em>
                 </div>
               </div>
               <span
@@ -160,6 +165,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
+        {!collapsed && accounts.length > 1 && (
+          <div className="mb-2 grid grid-cols-4 gap-0.5 p-0.5 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)]">
+            {([
+              { id: 'all', label: '全部' },
+              { id: 'muse', label: 'Muse' },
+              { id: 'hark', label: 'Hark' },
+              { id: 'custom', label: '自定义' },
+            ] as const).map((item) => (
+              <button key={item.id} type="button" onClick={() => setPlatformFilter(item.id)}
+                className={`h-6 rounded-full text-[10.5px] font-medium ${platformFilter === item.id ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] shadow-2xs' : 'text-[var(--wf-secondary)]'}`}>
+                {item.label}
+              </button>
+                    ))}
+          </div>
+        )}
         {!collapsed && accounts.length > 4 && (
           <input
             value={query}
@@ -285,6 +305,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {acct.pinned && (
                         <Pin className="w-2.5 h-2.5 text-[var(--wf-tertiary)] shrink-0" />
                       )}
+                      <span className="px-1.5 py-0.2 rounded-full text-[9px] font-semibold bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">
+                        {PLATFORM_LABEL[accountPlatform(acct)]}
+                      </span>
                       {acct.muted && (
                         <VolumeX className="w-2.5 h-2.5 text-[var(--wf-flag)] shrink-0" />
                       )}
@@ -385,13 +408,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onAddAccount}
-          title="添加 Muse 账号 (Ctrl+N)"
+          title="添加 Muse / Hark / 自定义账号 (Ctrl+N)"
           className={`wf-press h-9.5 rounded-full flex items-center justify-center gap-1.5 text-[12.5px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-accent-hover)] shadow-xs ${
             collapsed ? 'w-full px-0' : 'px-4'
           }`}
         >
           <Plus className="w-4 h-4" />
-          {!collapsed && <span>添加新 Muse</span>}
+          {!collapsed && <span>添加账号</span>}
         </button>
 
         {/* Warm Folio Floating Segmented Capsule Dock */}

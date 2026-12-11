@@ -2,8 +2,10 @@ import { BrowserWindow, app, net, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import type { UpdateState } from '../src/types';
 
-const RELEASES_API = 'https://api.github.com/repos/Uki1206/muse-desk/releases/latest';
-const RELEASES_PAGE = 'https://github.com/Uki1206/muse-desk/releases/latest';
+const GITHUB_OWNER = 'fuckhw-bot';
+const GITHUB_REPO = 'muse-desk-optimized';
+const RELEASES_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+const RELEASES_PAGE = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 
 function parseSemver(ver: string): [number, number, number] {
   const clean = ver.trim().replace(/^v/i, '').split('-')[0] ?? '0.0.0';
@@ -87,6 +89,15 @@ export class UpdateService {
   private wireAutoUpdater(): void {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.allowPrerelease = false;
+    autoUpdater.allowDowngrade = false;
+    // Pin the feed to this fork's releases even if an older packaged
+    // app-update.yml still points at the upstream repository.
+    autoUpdater.setFeedURL({
+      provider: 'github',
+      owner: GITHUB_OWNER,
+      repo: GITHUB_REPO,
+    });
 
     autoUpdater.on('checking-for-update', () => {
       this.emitState({ status: 'checking', errorMessage: undefined });
@@ -97,7 +108,7 @@ export class UpdateService {
         status: 'available',
         latestVersion: info.version,
         releaseNotes: formatReleaseNotes(info.releaseNotes),
-        releaseUrl: `https://github.com/Uki1206/muse-desk/releases/tag/v${info.version}`,
+        releaseUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/v${info.version}`,
         checkedAt: Date.now(),
         errorMessage: undefined,
       });
@@ -108,7 +119,7 @@ export class UpdateService {
         status: 'up-to-date',
         latestVersion: info.version,
         releaseNotes: formatReleaseNotes(info.releaseNotes) ?? this.state.releaseNotes,
-        releaseUrl: `https://github.com/Uki1206/muse-desk/releases/tag/v${info.version}`,
+        releaseUrl: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/v${info.version}`,
         checkedAt: Date.now(),
         errorMessage: undefined,
       });
@@ -231,6 +242,10 @@ export class UpdateService {
     if (this.state.status === 'downloading' || this.state.status === 'downloaded') {
       return;
     }
+    if (this.state.status !== 'available') {
+      await this.checkForUpdates(false);
+      if (this.getState().status !== 'available') return;
+    }
     this.emitState({ status: 'downloading', downloadPercent: 0, errorMessage: undefined });
     try {
       await autoUpdater.downloadUpdate();
@@ -249,7 +264,9 @@ export class UpdateService {
   }
 
   public openReleasesPage(url?: string): void {
-    void shell.openExternal(url || this.state.releaseUrl || RELEASES_PAGE);
+    const target = url || this.state.releaseUrl || RELEASES_PAGE;
+    const allowedPrefix = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
+    void shell.openExternal(target.startsWith(allowedPrefix) ? target : RELEASES_PAGE);
   }
 
   public dispose(): void {

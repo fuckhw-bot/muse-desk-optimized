@@ -9,6 +9,7 @@ import {
 } from 'electron';
 import crypto from 'node:crypto';
 import os from 'node:os';
+import { accountPlatform, PLATFORM_REGISTRY } from '../src/types';
 import type {
   AcceleratorCommand,
   Account,
@@ -630,6 +631,8 @@ export class ViewManager {
   }
 
   private scheduleProfileSync(accountId: string): void {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== 'muse') return;
     this.clearProfileSyncTimers(accountId);
     const t1 = setTimeout(() => void this.syncAccountProfile(accountId, false), 2200);
     const t2 = setTimeout(() => void this.syncAccountProfile(accountId, false), 6500);
@@ -640,7 +643,7 @@ export class ViewManager {
     if (this.mainWindow.isDestroyed() || !this.mainWindow.isVisible()) return;
     for (const id of this.getVisibleIds()) {
       const acct = this.store.getAccount(id);
-      if (!acct) continue;
+      if (!acct || accountPlatform(acct) !== 'muse') continue;
       if (acct.customName && acct.customAvatar) continue;
       if (!isPlaceholderAccountName(acct.name) && acct.avatarUrl) continue;
       const tab = this.getActiveTab(acct.id);
@@ -654,7 +657,7 @@ export class ViewManager {
     force = false
   ): Promise<{ name?: string; avatarUrl?: string } | null> {
     const account = this.store.getAccount(accountId);
-    if (!account) return null;
+    if (!account || accountPlatform(account) !== 'muse') return null;
     const activeTab = this.getActiveTab(accountId);
     if (!activeTab || activeTab.view.webContents.isDestroyed()) return null;
 
@@ -707,6 +710,8 @@ export class ViewManager {
   }
 
   public async theaterExtractLastReply(accountId: string): Promise<string | null> {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== 'muse') return null;
     const tab = this.getActiveTab(accountId);
     if (!tab || tab.view.webContents.isDestroyed()) return null;
     return extractLastAssistantReply(tab.view.webContents);
@@ -717,12 +722,16 @@ export class ViewManager {
     text: string,
     autoSend: boolean
   ): Promise<boolean> {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== 'muse') return false;
     const tab = this.getActiveTab(accountId);
     if (!tab || tab.view.webContents.isDestroyed()) return false;
     return injectTheaterMessage(tab.view.webContents, text, autoSend);
   }
 
   public async theaterNewSideChat(accountId: string): Promise<boolean> {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== 'muse') return false;
     const tab = this.getActiveTab(accountId);
     if (!tab || tab.view.webContents.isDestroyed()) return false;
     return clickNewSideChat(tab.view.webContents);
@@ -745,6 +754,8 @@ export class ViewManager {
   }
 
   public async auditAccountExtensions(accountId: string): Promise<boolean> {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== 'muse') return false;
     if (!this.getActiveTab(accountId)) {
       await this.activateAccount(accountId);
     }
@@ -756,6 +767,10 @@ export class ViewManager {
   public async importExtensionsFromReply(
     accountId: string
   ): Promise<{ ok: boolean; imported: number; error?: string }> {
+    const acct = this.store.getAccount(accountId);
+    if (!acct || accountPlatform(acct) !== 'muse') {
+      return { ok: false, imported: 0, error: '技能/MCP 盘点仅支持 Muse 账号，Hark 账号已跳过' };
+    }
     const tab = this.getActiveTab(accountId);
     if (!tab || tab.view.webContents.isDestroyed()) {
       return { ok: false, imported: 0, error: '目标账号尚未加载或已休眠' };
@@ -783,6 +798,10 @@ export class ViewManager {
   ): Promise<{ ok: boolean; error?: string }> {
     const ext = this.store.getExtension(extensionId);
     if (!ext) return { ok: false, error: '未找到该扩展记录' };
+    const target = this.store.getAccount(targetAccountId);
+    if (!target || accountPlatform(target) !== 'muse') {
+      return { ok: false, error: '技能/MCP 同步仅支持 Muse 账号，Hark 账号已跳过' };
+    }
     if (!this.getActiveTab(targetAccountId)) {
       await this.activateAccount(targetAccountId);
     }
@@ -811,6 +830,10 @@ export class ViewManager {
     targetAccountId: string,
     kind: 'all' | 'mcp' | 'skill' = 'all'
   ): Promise<{ ok: boolean; count: number; error?: string }> {
+    const target = this.store.getAccount(targetAccountId);
+    if (!target || accountPlatform(target) !== 'muse') {
+      return { ok: false, count: 0, error: '技能/MCP 同步仅支持 Muse 账号，Hark 账号已跳过' };
+    }
     const pending = this.store.getExtensions().filter((ext) => {
       if (kind !== 'all' && ext.kind !== kind) return false;
       if (ext.installedAccountIds.includes(targetAccountId)) return false;
@@ -1310,6 +1333,64 @@ export class ViewManager {
     this.emitSnapshot();
   }
 
+  /**
+   * Import a pasted Cookie header into ONLY this account's isolated partition.
+   * The header itself is never persisted to config, logged, or exported.
+   * This is a fallback for Google/Apple OAuth being blocked in embedded views.
+   */
+  public async importAccountCookies(
+    accountId: string,
+    cookieHeader: string
+  ): Promise<{ ok: boolean; count?: number; error?: string }> {
+    const account = this.store.getAccount(accountId);
+    if (!account) return { ok: false, error: '账号不存在' };
+    const platform = accountPlatform(account);
+    const def = PLATFORM_REGISTRY.find((p) => p.id === platform);
+    let homeUrl = account.url;
+    let domain = def?.cookieDomain ?? '';
+    try {
+      const u = new URL(account.url);
+      homeUrl = `${u.protocol}//${u.hostname}/`;
+      if (!domain) domain = u.hostname;
+    } catch {
+      return { ok: false, error: '账号网址无效，无法确定 Cookie 域名' };
+    }
+    const pairs = cookieHeader
+      .replace(/^cookie:\s*/i, '')
+      .split(';')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const eq = part.indexOf('=');
+        return eq > 0 ? { name: part.slice(0, eq).trim(), value: part.slice(eq + 1).trim() } : null;
+      })
+      .filter((x): x is { name: string; value: string } => Boolean(x?.name));
+    if (pairs.length === 0) return { ok: false, error: '未解析到 Cookie，请粘贴完整的 Cookie 请求头' };
+    const ses = session.fromPartition(this.getPartition(accountId));
+    let count = 0;
+    for (const pair of pairs) {
+      try {
+        await ses.cookies.set({
+          url: homeUrl,
+          name: pair.name,
+          value: pair.value,
+          domain,
+          path: '/',
+          secure: homeUrl.startsWith('https:'),
+          httpOnly: false,
+          expirationDate: Math.floor(Date.now() / 1000) + 180 * 24 * 3600,
+        });
+        count += 1;
+      } catch { /* skip malformed cookie */ }
+    }
+    if (count === 0) return { ok: false, error: 'Cookie 写入失败，请检查格式' };
+    const tab = this.getActiveTab(accountId);
+    if (tab && !tab.view.webContents.isDestroyed()) {
+      void tab.view.webContents.loadURL(normalizeUrl(account.url));
+    }
+    return { ok: true, count };
+  }
+
   public async createAccount(draft: AccountDraft): Promise<Account> {
     const extracted = draft.avatarUrl
       ? extractAccentFromDataUrl(draft.avatarUrl)
@@ -1530,6 +1611,7 @@ export class ViewManager {
         }
       }
     }
+    this.enforceKeepalivePolicy();
     this.emitSnapshot();
   }
 
@@ -1577,8 +1659,35 @@ export class ViewManager {
     }, 40);
   }
 
+  public enforceKeepalivePolicy(): void {
+    const settings = this.store.getSettings();
+    if (settings.onlyKeepCurrentAlive) {
+      const visible = new Set(this.getVisibleIds());
+      for (const acct of this.store.getAccounts()) {
+        if (!visible.has(acct.id) && !acct.pinned && this.accountTabs.has(acct.id)) {
+          this.hibernateAccount(acct.id);
+        }
+      }
+      return;
+    }
+    const cap = Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
+    if (this.accountTabs.size <= cap) return;
+    const visible = new Set(this.getVisibleIds());
+    const candidates = this.store.getAccounts()
+      .filter((a) => this.accountTabs.has(a.id) && !visible.has(a.id) && !a.pinned)
+      .sort((a, b) => (this.runtime.get(a.id)?.lastActiveAt ?? 0) - (this.runtime.get(b.id)?.lastActiveAt ?? 0));
+    for (const acct of candidates) {
+      if (this.accountTabs.size <= cap) break;
+      this.hibernateAccount(acct.id);
+    }
+  }
+
   private enforceLiveCap(exceptId: string): void {
-    const MAX_LIVE_ACCOUNTS = 6;
+    const settings = this.store.getSettings();
+    const visibleCount = Math.max(1, this.getVisibleIds().length);
+    const MAX_LIVE_ACCOUNTS = settings.onlyKeepCurrentAlive
+      ? visibleCount
+      : Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
     if (this.accountTabs.size < MAX_LIVE_ACCOUNTS) return;
     const visible = new Set(this.getVisibleIds());
     const candidates = this.store

@@ -2,6 +2,7 @@ import { app } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { accountPlatform } from '../src/types';
 import type {
   Account,
   AccountDraft,
@@ -37,6 +38,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoLockMinutes: 0,
   preloadAccounts: true,
   dynamicAccent: true,
+  maxActiveAccounts: 6,
+  onlyKeepCurrentAlive: false,
 };
 
 export const DEFAULT_SPLIT: SplitState = {
@@ -52,6 +55,7 @@ function createStarterAccounts(): Account[] {
   return [
     {
       id: crypto.randomUUID(),
+      platform: 'muse',
       name: 'Muse 1',
       url: 'https://muse.ai',
       color: 'sage',
@@ -65,6 +69,7 @@ function createStarterAccounts(): Account[] {
     },
     {
       id: crypto.randomUUID(),
+      platform: 'muse',
       name: 'Muse 2',
       url: 'https://muse.ai',
       color: 'amber',
@@ -93,7 +98,9 @@ export class ConfigStore {
       if (fs.existsSync(this.filePath)) {
         const raw = fs.readFileSync(this.filePath, 'utf-8');
         const parsed = JSON.parse(raw) as Partial<PersistedConfig>;
-        const accounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
+        const accounts = (Array.isArray(parsed.accounts) ? parsed.accounts : []).map(
+          (a) => ({ ...a, platform: accountPlatform(a) })
+        );
         const settings: AppSettings = { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) };
         const extensions: SharedExtension[] = Array.isArray(parsed.extensions)
           ? parsed.extensions
@@ -168,6 +175,7 @@ export class ConfigStore {
   createAccount(draft: AccountDraft): Account {
     const account: Account = {
       ...draft,
+      platform: accountPlatform(draft),
       id: crypto.randomUUID(),
       createdAt: Date.now(),
     };
@@ -180,7 +188,7 @@ export class ConfigStore {
     let updated: Account | undefined;
     this.data.accounts = this.data.accounts.map((a) => {
       if (a.id !== id) return a;
-      updated = { ...a, ...patch, id: a.id, createdAt: a.createdAt };
+      updated = { ...a, ...patch, platform: accountPlatform({ ...a, ...patch }), id: a.id, createdAt: a.createdAt };
       return updated;
     });
     if (updated) this.persist();
@@ -391,6 +399,10 @@ export class ConfigStore {
       }
       const imported: Account[] = parsed.accounts.map((item, idx) => ({
         id: typeof item.id === 'string' && item.id ? item.id : crypto.randomUUID(),
+        platform: accountPlatform({
+          platform: item.platform,
+          url: typeof item.url === 'string' ? item.url : '',
+        }),
         name: typeof item.name === 'string' && item.name ? item.name : `Muse ${idx + 1}`,
         url: typeof item.url === 'string' && item.url ? item.url : DEFAULT_SETTINGS.defaultUrl,
         color: (item.color as Account['color']) ?? 'sage',

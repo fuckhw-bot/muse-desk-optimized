@@ -1,5 +1,6 @@
 import React from 'react';
 import { Sparkles, X } from 'lucide-react';
+import { accountPlatform, PLATFORM_LABEL } from '../types';
 import type { Account, SplitState } from '../types';
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
 
@@ -60,6 +61,9 @@ export const SplitBar: React.FC<SplitBarProps> = ({
           <DefaultMuseAvatar color={acct.color} size={16} className="rounded-full" />
         )}
         <span className="font-editorial text-[13px] truncate">{acct.name}</span>
+        <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">
+          {PLATFORM_LABEL[accountPlatform(acct)]}
+        </span>
       </button>
     );
   };
@@ -70,16 +74,17 @@ export const SplitBar: React.FC<SplitBarProps> = ({
       {renderPaneBadge(secondary, 'secondary', '右屏')}
       <button
         type="button"
+        disabled={accountPlatform(primary) !== 'muse' || accountPlatform(secondary) !== 'muse'}
         onClick={onToggleTheater}
-        title="开启/关闭双 Muse 互动剧场"
-        className={`wf-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${
+        title={accountPlatform(primary) === 'muse' && accountPlatform(secondary) === 'muse' ? '开启/关闭双 Muse 互动剧场' : '互动剧场仅支持双 Muse 账号，Hark/自定义账号已禁用'}
+        className={`wf-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
           theaterOpen
             ? 'bg-[var(--wf-accent)] text-[var(--wf-page)]'
             : 'bg-[var(--wf-page)] text-[var(--wf-accent)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-accent-soft)]'
         }`}
       >
         <Sparkles className="w-3 h-3" />
-        <span>互动剧场</span>
+        <span>{accountPlatform(primary) === 'muse' && accountPlatform(secondary) === 'muse' ? '互动剧场' : '剧场仅 Muse'}</span>
       </button>
       <button
         type="button"

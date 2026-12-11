@@ -5,6 +5,7 @@ import {
   dialog,
   shell,
 } from 'electron';
+import { accountPlatform } from '../src/types';
 import type { ConfigStore } from './store';
 import type { ViewManager } from './viewManager';
 
@@ -89,8 +90,8 @@ export function showAccountContextMenu(
     },
     { type: 'separator' },
     {
-      label: '从当前页面同步形象与名称',
-      enabled: !isSleeping,
+      label: accountPlatform(account) === 'muse' ? '从当前页面同步形象与名称' : '形象同步仅支持 Muse 账号',
+      enabled: !isSleeping && accountPlatform(account) === 'muse',
       click: () => void viewManager.syncAccountProfile(accountId, true),
     },
     {
@@ -125,7 +126,7 @@ export function showAccountContextMenu(
           cancelId: 0,
           title: '清除登录缓存',
           message: `确定要清除「${account.name}」的 Cookie 与本地缓存吗？`,
-          detail: '清除后需要重新登录该 Muse 账号，不影响其他账号。',
+          detail: '清除后需要重新登录该账号，不影响其他账号。',
         });
         if (res.response === 1) {
           await viewManager.clearAccountSession(accountId);

@@ -35,6 +35,8 @@ const api: MuseDeskAPI = {
   clearAccountSession: (id: string) => ipcRenderer.invoke('account:clear-session', id),
   syncAccountProfile: (accountId: string) =>
     ipcRenderer.invoke('account:sync-profile', accountId),
+  importAccountCookies: (accountId: string, cookieHeader: string) =>
+    ipcRenderer.invoke('account:import-cookies', accountId, cookieHeader),
 
   setSplitEnabled: (enabled: boolean, secondaryId?: string | null) =>
     ipcRenderer.invoke('split:set-enabled', enabled, secondaryId),
@@ -112,6 +114,10 @@ const api: MuseDeskAPI = {
     ipcRenderer.invoke('settings:update', patch),
   exportConfig: () => ipcRenderer.invoke('config:export'),
   importConfig: (jsonText: string) => ipcRenderer.invoke('config:import', jsonText),
+  exportEncryptedConfig: (password: string) =>
+    ipcRenderer.invoke('config:export-encrypted', password),
+  importEncryptedConfig: (jsonText: string, password: string) =>
+    ipcRenderer.invoke('config:import-encrypted', jsonText, password),
 
   getUpdateState: () => ipcRenderer.invoke('update:get-state'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),

@@ -19,21 +19,29 @@ jobs:
       run:
         working-directory: android
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
       - name: Build debug APK
-        run: ./gradlew assembleDebug --no-daemon
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk MuseDesk-Android-debug.apk
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk MH-Android.apk
+          sha256sum MH-Android.apk > MH-Android.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: MuseDesk-Android-debug
-          path: android/MuseDesk-Android-debug.apk
+          name: MH-Android
+          path: |
+            android/MH-Android.apk
+            android/MH-Android.apk.sha256
       - name: Attach to Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: android/MuseDesk-Android-debug.apk
+          files: |
+            android/MH-Android.apk
+            android/MH-Android.apk.sha256

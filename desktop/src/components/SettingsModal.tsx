@@ -54,6 +54,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [proxyDraft, setProxyDraft] = useState(settings.globalProxyUrl);
   const [defaultUrlDraft, setDefaultUrlDraft] = useState(settings.defaultUrl);
   const [pinDraft, setPinDraft] = useState('');
+  const [backupPassword, setBackupPassword] = useState('');
   const [testingProxy, setTestingProxy] = useState(false);
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -76,21 +77,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleExport = async () => {
+    if (!window.confirm('明文配置包含账号备注与代理地址（不含 Cookie）。建议优先使用加密导出。仍要导出明文吗？')) return;
     const json = await window.museDesk.exportConfig();
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `musedesk-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `mh-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleEncryptedExport = async () => {
+    if (backupPassword.length < 8) {
+      setFeedback('加密备份密码至少 8 位');
+      return;
+    }
+    try {
+      const json = await window.museDesk.exportEncryptedConfig(backupPassword);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mh-backup-encrypted-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setFeedback('加密配置已导出（AES-256-GCM + scrypt）');
+    } catch {
+      setFeedback('加密导出失败，请检查密码长度');
+    }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
-    const res = await window.museDesk.importConfig(text);
+    const isEncrypted = text.includes('musedesk-encrypted-config');
+    const res = isEncrypted
+      ? await window.museDesk.importEncryptedConfig(text, backupPassword)
+      : await window.museDesk.importConfig(text);
     setFeedback(
       res.ok ? `已成功导入 ${res.count ?? 0} 个账号配置` : res.error || '导入失败'
     );
@@ -108,7 +133,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="px-5 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div>
             <h2 className="font-editorial text-[19px] text-[var(--wf-ink)]">
-              Muse<em className="italic text-[var(--wf-accent)]">Desk</em> 偏好设置
+              MH <em className="italic text-[var(--wf-accent)]">多开</em> 偏好设置
             </h2>
             <p className="text-[11.5px] text-[var(--wf-secondary)] mt-0.5">
               在线更新、外观材质、后台预热、代理测速与隐私安全
@@ -151,7 +176,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               ? '当前已是最新版本'
                               : updateState.status === 'error'
                                 ? '检查更新失败'
-                                : `MuseDesk v${appVersion}`}
+                                : `MH 多开 v${appVersion}`}
                   </span>
                   {updateState.status === 'up-to-date' && (
                     <CheckCircle2 className="w-3.5 h-3.5 text-[var(--wf-accent)] shrink-0" />
@@ -425,6 +450,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <option value={60}>60 分钟</option>
               </select>
             </div>
+          <div className="flex items-center justify-between py-1">
+            <div>
+              <div className="text-[12.5px] text-[var(--wf-ink)]">后台保活账号上限</div>
+              <div className="text-[11px] text-[var(--wf-tertiary)]">超过上限按最近使用顺序休眠（可见/置顶账号除外）</div>
+            </div>
+            <select
+              value={settings.maxActiveAccounts ?? 6}
+              disabled={Boolean(settings.onlyKeepCurrentAlive)}
+              onChange={(e) => void onUpdateSettings({ maxActiveAccounts: Number(e.target.value) })}
+              className="h-8 px-3 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)] text-[12px] text-[var(--wf-ink)] outline-none disabled:opacity-50"
+            >
+              {[1, 2, 4, 6, 8, 12].map((n) => <option key={n} value={n}>{n} 个</option>)}
+            </select>
+          </div>
+          <label className="flex items-center justify-between py-1 cursor-pointer">
+            <div>
+              <div className="text-[12.5px] text-[var(--wf-ink)]">只保活当前账号</div>
+              <div className="text-[11px] text-[var(--wf-tertiary)]">分屏时保活左右屏；置顶账号仍不休眠。最省内存/流量</div>
+            </div>
+            <input type="checkbox" checked={Boolean(settings.onlyKeepCurrentAlive)}
+              onChange={(e) => void onUpdateSettings({ onlyKeepCurrentAlive: e.target.checked })}
+              className="w-4 h-4 accent-[var(--wf-accent)]" />
+          </label>
           </section>
 
           {/* Desktop & Proxy */}
@@ -603,6 +651,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h3 className="text-[11px] font-semibold uppercase tracking-[1.2px] text-[var(--wf-accent)]">
               配置备份与整机迁移
             </h3>
+            <input
+              type="password"
+              value={backupPassword}
+              onChange={(e) => setBackupPassword(e.target.value)}
+              placeholder="加密备份密码（至少 8 位，导入加密文件时也填这里）"
+              className="w-full h-9 px-3.5 rounded-xl bg-[var(--wf-well)] text-[12.5px] text-[var(--wf-ink)] outline-none select-text"
+            />
+            <button
+              type="button"
+              onClick={() => void handleEncryptedExport()}
+              className="wf-press w-full h-9 rounded-full bg-[var(--wf-accent)] hover:bg-[var(--wf-accent-hover)] text-[12px] font-medium text-[var(--wf-page)] flex items-center justify-center gap-1.5"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              加密导出配置（推荐，AES-256-GCM）
+            </button>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -610,7 +673,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="wf-press flex-1 h-9 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[12px] font-medium text-[var(--wf-ink)] flex items-center justify-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" />
-                导出配置 JSON
+                明文导出（有警告）
               </button>
               <button
                 type="button"
@@ -639,7 +702,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="wf-press flex-1 h-9 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[12px] font-medium text-[var(--wf-ink)] flex items-center justify-center gap-1.5"
               >
                 <Archive className="w-3.5 h-3.5 text-[var(--wf-accent)]" />
-                打包完整环境 (.zip，含登录态)
+                打包完整环境 (.zip，含登录态，明文！)
               </button>
               <button
                 type="button"
@@ -653,6 +716,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 从 .zip 恢复环境
               </button>
             </div>
+            <p className="text-[11px] text-[var(--wf-flag)] leading-relaxed">
+              完整环境 .zip 含全部登录态且未加密，等同账号凭证，请只存放在可信位置；日常迁移优先用加密配置导出。
+            </p>
           </section>
         </div>
       </div>

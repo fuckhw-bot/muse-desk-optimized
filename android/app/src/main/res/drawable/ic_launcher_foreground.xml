@@ -1,6 +1,27 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
+    <!-- MH 多开: stacked account cards (coral / amber / warm paper) -->
+    <group android:pivotX="54" android:pivotY="54" android:rotation="-9">
+        <path android:fillColor="#E07856"
+            android:pathData="M34,22 h40 a8,8 0 0 1 8,8 v56 a8,8 0 0 1 -8,8 h-40 a8,8 0 0 1 -8,-8 v-56 a8,8 0 0 1 8,-8 z"/>
+    </group>
+    <group android:pivotX="54" android:pivotY="54" android:rotation="6">
+        <path android:fillColor="#E3A72F"
+            android:pathData="M34,22 h40 a8,8 0 0 1 8,8 v56 a8,8 0 0 1 -8,8 h-40 a8,8 0 0 1 -8,-8 v-56 a8,8 0 0 1 8,-8 z"/>
+    </group>
+    <path android:fillColor="#FBF6EC"
+        android:pathData="M34,22 h40 a8,8 0 0 1 8,8 v56 a8,8 0 0 1 -8,8 h-40 a8,8 0 0 1 -8,-8 v-56 a8,8 0 0 1 8,-8 z"/>
     <path android:fillColor="#2F5D46"
-        android:pathData="M28,78 L28,30 L40,30 L54,58 L68,30 L80,30 L80,78 L68,78 L68,50 L54,76 L40,50 L40,78 Z"/>
+        android:pathData="M40,36 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0"/>
+    <path android:fillColor="#E3A72F"
+        android:pathData="M54,36 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0"/>
+    <path android:fillColor="#E07856"
+        android:pathData="M68,36 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0"/>
+    <path android:fillColor="#234636"
+        android:pathData="M38,52 h32 a3,3 0 0 1 0,6 h-32 a3,3 0 0 1 0,-6 z"/>
+    <path android:fillColor="#9A9488"
+        android:pathData="M38,64 h22 a3,3 0 0 1 0,6 h-22 a3,3 0 0 1 0,-6 z"/>
+    <path android:fillColor="#C9BFA3"
+        android:pathData="M38,76 h26 a3,3 0 0 1 0,6 h-26 a3,3 0 0 1 0,-6 z"/>
 </vector>

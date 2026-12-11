@@ -1,10 +1,10 @@
 {
   "name": "muse-desk",
-  "version": "1.5.3",
-  "description": "MuseDesk — Clean multi-account desktop manager for Muse AI",
+  "version": "1.6.0",
+  "description": "MH 多开 — Muse + Hark multi-account workspace",
   "main": "dist-electron/main.js",
-  "repository": "https://github.com/Uki1206/muse-desk.git",
-  "author": "MuseDesk",
+  "repository": "https://github.com/fuckhw-bot/muse-desk-optimized.git",
+  "author": "MH 多开",
   "license": "MIT",
   "scripts": {
     "dev:renderer": "vite",
@@ -40,15 +40,15 @@
   },
   "build": {
     "appId": "com.musedesk.app",
-    "productName": "MuseDesk",
+    "productName": "MH 多开",
     "directories": {
       "output": "release"
     },
     "publish": [
       {
         "provider": "github",
-        "owner": "Uki1206",
-        "repo": "muse-desk"
+        "owner": "fuckhw-bot",
+        "repo": "muse-desk-optimized"
       }
     ],
     "files": [
@@ -76,10 +76,10 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "MuseDesk-Setup-${version}.exe"
+      "artifactName": "MH-Setup-${version}.exe"
     },
     "portable": {
-      "artifactName": "MuseDesk-Portable-${version}.exe"
+      "artifactName": "MH-Portable-${version}.exe"
     }
   }
 }

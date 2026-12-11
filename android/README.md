@@ -1,11 +1,14 @@
-# MuseDesk for Android（MVP）
+# MH 多开 for Android
 
-Muse 多账号工作台的安卓版，源自桌面版 [Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）的产品思路与 Warm Folio 暖纸视觉。
+Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.0），源自桌面版 [Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）的产品思路与 Warm Folio 暖纸视觉。
 
-## 功能（MVP）
+## 功能
 
-- 多账号列表：新增、长按重命名/清除登录状态/删除账号
-- 每账号独立打开 https://muse.ai，底部账号条一键切换
+- 多账号列表：新增时选择平台（Muse https://muse.ai / Hark https://hark.com / 自定义站点），长按可重命名、Cookie 登录导入、清除登录状态、删除账号；顶部可按平台筛选
+- 账号条显示平台徽标，一键切换；每账号独立 WebView profile
+- Hark 提示：Google/Apple 登录在内嵌 WebView 中可能被拦截，邮箱登录更可靠，也可长按账号用 Cookie 导入登录（只写该账号 profile，不保存/不导出）
+- 应用内更新：顶部「检查更新」查 GitHub Releases，下载 APK、校验 SHA-256（Release 提供时）并打开系统安装器
+- 每账号代理：安卓 WebView 无可靠的 per-profile 代理 API，本版不提供；请用系统 VPN/代理（全机生效）
 - 账号隔离：使用 AndroidX WebKit 多配置（ProfileStore / `WebViewCompat.setProfile`），每个账号独立 Cookie 与站点存储
 - 内存控制：最多同时保留 2 个活 WebView（LRU），其余销毁休眠，登录态保留在各自 profile 中，切回自动恢复
 - OAuth 弹窗在同账号 profile 内打开，不串号
@@ -20,7 +23,7 @@ Muse 多账号工作台的安卓版，源自桌面版 [Uki1206/muse-desk](https:
 - 隔离依赖设备 WebView 的 `MULTI_PROFILE` 特性（较新的 Android System WebView 支持）。App 启动时会检测并在顶部状态行明确提示：
   - 支持：每账号独立 profile，Cookie/LocalStorage/IndexedDB 互不串号，删除账号会删除其 profile。
   - 不支持：所有账号共享同一 profile，登录状态会互相覆盖——此时请升级 Android System WebView，或只用一个账号。App 不会假装已隔离。
-- 登录只发生在 muse.ai 页面内，App 不读取、不保存任何账号密码或 Cookie 内容。
+- App 不读取、不保存账号密码；用户粘贴的 Cookie 只写入该账号 profile，不写入账号文件、不导出。
 - `allowBackup=false`，避免登录态随系统备份外泄。
 
 ## 安装调试包
@@ -46,7 +49,7 @@ cd android
 ```bash
 cd android
 ./build-manual.sh   # 需要 toolchain/ 下的 JDK、SDK 与 webkit.aar，见脚本注释
-# 产物：dist/MuseDesk-Android-debug.apk
+# 产物：dist/MH-Android-debug.apk
 ```
 
 GitHub Actions 的 `android.yml` 会在云端用标准方式构建并上传 APK artifact，打 tag 时附到 Release。
@@ -62,5 +65,5 @@ GitHub Actions 的 `android.yml` 会在云端用标准方式构建并上传 APK 
 
 ## 未验证事项
 
-- 未在真机验证 muse.ai 登录、OAuth 跳转与多 profile 隔离的实际效果（构建机无真机/模拟器）。
+- 未在真机验证 Muse/Hark 登录、OAuth 跳转、多 profile 隔离与应用内更新安装的实际效果（构建机无真机/模拟器）。
 - 不同厂商 WebView 版本对 MULTI_PROFILE 的支持情况以顶部状态提示为准。
