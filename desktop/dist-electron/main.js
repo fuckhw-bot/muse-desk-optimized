@@ -2267,6 +2267,7 @@ var ViewManager = class {
   registeredSessions = /* @__PURE__ */ new Set();
   appliedProxies = /* @__PURE__ */ new Map();
   profileSyncTimers = /* @__PURE__ */ new Map();
+  lastProfileSyncAt = /* @__PURE__ */ new Map();
   prewarmTimers = [];
   prewarmTriggered = false;
   popoutWindows = /* @__PURE__ */ new Set();
@@ -2718,19 +2719,21 @@ var ViewManager = class {
   }
   scheduleProfileSync(accountId) {
     const acct = this.store.getAccount(accountId);
-    if (!acct || accountPlatform(acct) !== "muse") return;
+    if (!acct || accountPlatform(acct) === "custom") return;
     this.clearProfileSyncTimers(accountId);
-    const t1 = setTimeout(() => void this.syncAccountProfile(accountId, false), 2200);
-    const t2 = setTimeout(() => void this.syncAccountProfile(accountId, false), 6500);
-    this.profileSyncTimers.set(accountId, [t1, t2]);
+    const timers = [1200, 3500, 8e3, 16e3].map(
+      (delay) => setTimeout(() => void this.syncAccountProfile(accountId, false), delay)
+    );
+    this.profileSyncTimers.set(accountId, timers);
   }
   pollVisibleAccountProfiles() {
     if (this.mainWindow.isDestroyed() || !this.mainWindow.isVisible()) return;
     for (const id of this.getVisibleIds()) {
       const acct = this.store.getAccount(id);
-      if (!acct || accountPlatform(acct) !== "muse") continue;
+      if (!acct || accountPlatform(acct) === "custom") continue;
       if (acct.customName && acct.customAvatar) continue;
-      if (!isPlaceholderAccountName(acct.name) && acct.avatarUrl) continue;
+      const lastSync = this.lastProfileSyncAt.get(id) ?? 0;
+      if (!isPlaceholderAccountName(acct.name) && acct.avatarUrl && Date.now() - lastSync < 10 * 6e4) continue;
       const tab = this.getActiveTab(acct.id);
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) continue;
       void this.syncAccountProfile(acct.id, false);
@@ -2738,13 +2741,27 @@ var ViewManager = class {
   }
   async syncAccountProfile(accountId, force = false) {
     const account = this.store.getAccount(accountId);
-    if (!account || accountPlatform(account) !== "muse") return null;
+    if (!account || accountPlatform(account) === "custom") return null;
     const activeTab = this.getActiveTab(accountId);
     if (!activeTab || activeTab.view.webContents.isDestroyed()) return null;
     const currentUrl = activeTab.view.webContents.getURL() || account.url;
     if (!force && isLoginPageUrl(currentUrl)) return null;
     const ses = import_electron8.session.fromPartition(this.getPartition(accountId));
-    const profile = await extractAndSyncProfile(activeTab.view.webContents, ses);
+    const rt = this.runtime.get(accountId);
+    if (rt && !rt.profileSyncing) {
+      rt.profileSyncing = true;
+      this.emitSnapshot();
+    }
+    let profile;
+    try {
+      profile = await extractAndSyncProfile(activeTab.view.webContents, ses);
+    } finally {
+      if (rt) {
+        rt.profileSyncing = false;
+        this.emitSnapshot();
+      }
+    }
+    this.lastProfileSyncAt.set(accountId, Date.now());
     if (!profile) return null;
     const patch = {};
     if (profile.name && (force || !account.customName || isPlaceholderAccountName(account.name)) && profile.name !== account.name) {
@@ -2761,7 +2778,7 @@ var ViewManager = class {
         patch.accentHexDark = extracted.darkHex;
       }
     }
-    if (profile.scheduledTasks) {
+    if (profile.scheduledTasks && accountPlatform(account) === "muse") {
       const prevJson = JSON.stringify(account.scheduledTasks ?? []);
       const nextJson = JSON.stringify(profile.scheduledTasks);
       if (prevJson !== nextJson) {
@@ -3294,6 +3311,14 @@ var ViewManager = class {
     await ses.clearCache();
     const rt = this.runtime.get(id);
     if (rt) rt.authExpired = false;
+    this.lastProfileSyncAt.delete(id);
+    if (account.avatarUrl && !account.customAvatar) {
+      this.store.updateAccount(id, {
+        avatarUrl: void 0,
+        accentHexLight: void 0,
+        accentHexDark: void 0
+      });
+    }
     const activeTab = this.getActiveTab(id);
     if (activeTab && !activeTab.view.webContents.isDestroyed()) {
       activeTab.hadAuthenticatedPage = false;

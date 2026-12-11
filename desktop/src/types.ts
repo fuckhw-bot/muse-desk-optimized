@@ -119,6 +119,7 @@ export interface AccountRuntimeState {
   activeTabId: string | null;
   memoryMB?: number;
   authExpired: boolean;
+  profileSyncing?: boolean;
   errorMessage?: string;
 }
 

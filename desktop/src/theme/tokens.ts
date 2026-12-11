@@ -9,7 +9,7 @@ export const WARM_FOLIO_TOKENS = {
     ink: '#23251D',
     secondary: '#5E5A52',
     tertiary: '#9A9488',
-    accent: '#2F5D46',
+    accent: '#1677FF',
     accentHover: '#264C39',
     accentSoft: '#D7E3D2',
     barMuted: '#AFC0A9',
@@ -46,7 +46,7 @@ export const EDITORIAL_SWATCHES: Record<AccentColorKey, EditorialSwatch> = {
   sage: {
     key: 'sage',
     label: '青苔绿',
-    hex: '#2F5D46',
+    hex: '#1677FF',
     backdrop: '#537165',
     softBg: 'rgba(47, 93, 70, 0.14)',
   },
@@ -109,7 +109,7 @@ export const DESIGN_TOKENS = {
   type: { xs: 12, sm: 13, base: 14, lg: 16, xl: 20 },
   radius: { sm: 8, md: 12, lg: 16, pill: 999 },
   layout: { railWidth: 64, railCollapsedWidth: 76, listWidth: 300, rowMinHeight: 68, pagePadding: 16 },
-  wechat: { green: '#07C160', primary: '#177A4C', primaryHover: '#12663F', rail: '#2F5D46' },
+  wechat: { green: '#1677FF', primary: '#1677FF', primaryHover: '#0F66E0', rail: '#16324F' },
   platformBadge: {
     muse: { fg: 'var(--wf-coral)', bg: 'var(--wf-coral-soft)' },
     hark: { fg: 'var(--wf-teal)', bg: 'var(--wf-teal-soft)' },

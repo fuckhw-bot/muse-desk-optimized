@@ -92,6 +92,7 @@ export class ViewManager {
   private registeredSessions = new Set<string>();
   private appliedProxies = new Map<string, string>();
   private profileSyncTimers = new Map<string, NodeJS.Timeout[]>();
+  private lastProfileSyncAt = new Map<string, number>();
   private prewarmTimers: NodeJS.Timeout[] = [];
   private prewarmTriggered = false;
   private popoutWindows = new Set<BrowserWindow>();
@@ -632,20 +633,27 @@ export class ViewManager {
 
   private scheduleProfileSync(accountId: string): void {
     const acct = this.store.getAccount(accountId);
-    if (!acct || accountPlatform(acct) !== 'muse') return;
+    // Muse + Hark: avatar/name auto-sync right after login lands on the
+    // main app page (syncNav calls this once the URL leaves login pages).
+    if (!acct || accountPlatform(acct) === 'custom') return;
     this.clearProfileSyncTimers(accountId);
-    const t1 = setTimeout(() => void this.syncAccountProfile(accountId, false), 2200);
-    const t2 = setTimeout(() => void this.syncAccountProfile(accountId, false), 6500);
-    this.profileSyncTimers.set(accountId, [t1, t2]);
+    const timers = [1200, 3500, 8000, 16000].map((delay) =>
+      setTimeout(() => void this.syncAccountProfile(accountId, false), delay)
+    );
+    this.profileSyncTimers.set(accountId, timers);
   }
 
   private pollVisibleAccountProfiles(): void {
     if (this.mainWindow.isDestroyed() || !this.mainWindow.isVisible()) return;
     for (const id of this.getVisibleIds()) {
       const acct = this.store.getAccount(id);
-      if (!acct || accountPlatform(acct) !== 'muse') continue;
+      if (!acct || accountPlatform(acct) === 'custom') continue;
       if (acct.customName && acct.customAvatar) continue;
-      if (!isPlaceholderAccountName(acct.name) && acct.avatarUrl) continue;
+      // Already synced: refresh the avatar/name at most every 10 minutes
+      // while visible, so a changed Muse形象 propagates without polling hard.
+      const lastSync = this.lastProfileSyncAt.get(id) ?? 0;
+      if (!isPlaceholderAccountName(acct.name) && acct.avatarUrl &&
+          Date.now() - lastSync < 10 * 60_000) continue;
       const tab = this.getActiveTab(acct.id);
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) continue;
       void this.syncAccountProfile(acct.id, false);
@@ -657,7 +665,7 @@ export class ViewManager {
     force = false
   ): Promise<{ name?: string; avatarUrl?: string } | null> {
     const account = this.store.getAccount(accountId);
-    if (!account || accountPlatform(account) !== 'muse') return null;
+    if (!account || accountPlatform(account) === 'custom') return null;
     const activeTab = this.getActiveTab(accountId);
     if (!activeTab || activeTab.view.webContents.isDestroyed()) return null;
 
@@ -665,7 +673,21 @@ export class ViewManager {
     if (!force && isLoginPageUrl(currentUrl)) return null;
 
     const ses = session.fromPartition(this.getPartition(accountId));
-    const profile = await extractAndSyncProfile(activeTab.view.webContents, ses);
+    const rt = this.runtime.get(accountId);
+    if (rt && !rt.profileSyncing) {
+      rt.profileSyncing = true;
+      this.emitSnapshot();
+    }
+    let profile: Awaited<ReturnType<typeof extractAndSyncProfile>>;
+    try {
+      profile = await extractAndSyncProfile(activeTab.view.webContents, ses);
+    } finally {
+      if (rt) {
+        rt.profileSyncing = false;
+        this.emitSnapshot();
+      }
+    }
+    this.lastProfileSyncAt.set(accountId, Date.now());
     if (!profile) return null;
 
     const patch: Partial<Account> = {};
@@ -693,7 +715,7 @@ export class ViewManager {
       }
     }
 
-    if (profile.scheduledTasks) {
+    if (profile.scheduledTasks && accountPlatform(account) === 'muse') {
       const prevJson = JSON.stringify(account.scheduledTasks ?? []);
       const nextJson = JSON.stringify(profile.scheduledTasks);
       if (prevJson !== nextJson) {
@@ -1325,6 +1347,15 @@ export class ViewManager {
     await ses.clearCache();
     const rt = this.runtime.get(id);
     if (rt) rt.authExpired = false;
+    // Avatar/name were synced from the old login; drop the local cache.
+    this.lastProfileSyncAt.delete(id);
+    if (account.avatarUrl && !account.customAvatar) {
+      this.store.updateAccount(id, {
+        avatarUrl: undefined,
+        accentHexLight: undefined,
+        accentHexDark: undefined,
+      });
+    }
     const activeTab = this.getActiveTab(id);
     if (activeTab && !activeTab.view.webContents.isDestroyed()) {
       activeTab.hadAuthenticatedPage = false;

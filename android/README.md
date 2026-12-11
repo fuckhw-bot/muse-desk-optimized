@@ -1,6 +1,6 @@
 # MH 多开 for Android
 
-Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.1），源自桌面版 [Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）的产品思路与 Warm Folio 暖纸视觉。
+Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.2），源自桌面版 [Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）的产品思路与 Warm Folio 暖纸视觉。
 
 ## 功能
 

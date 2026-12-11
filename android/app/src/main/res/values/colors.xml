@@ -1,22 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Design tokens. MainActivity constants mirror these values exactly. -->
 <resources>
-    <color name="ic_launcher_background">#234636</color>
-    <color name="canvas">#F2EFE9</color>
+    <color name="ic_launcher_background">#1677FF</color>
+    <color name="canvas">#EEF2F7</color>
     <color name="page">#FFFFFF</color>
     <color name="ink">#191919</color>
-    <color name="secondary">#7A766C</color>
-    <color name="tertiary">#A39C8E</color>
-    <color name="hairline">#E7E2D6</color>
-    <color name="chip">#EFEAE0</color>
-    <color name="pinned_bg">#F2EFE9</color>
-    <color name="accent">#2F5D46</color>
-    <color name="tab_active">#07C160</color>
+    <color name="secondary">#54657D</color>
+    <color name="tertiary">#8A9BB3</color>
+    <color name="hairline">#DDE6F0</color>
+    <color name="chip">#E8EEF6</color>
+    <color name="pinned_bg">#F2F6FC</color>
+    <color name="accent">#1677FF</color>
+    <color name="tab_active">#1677FF</color>
     <color name="muse_coral">#B85A42</color>
     <color name="muse_coral_soft">#F6E3DC</color>
     <color name="hark_teal">#0F766E</color>
     <color name="hark_teal_soft">#D9ECE9</color>
-    <color name="custom_soft">#D7E3D2</color>
+    <color name="custom_soft">#DBEAFE</color>
     <color name="danger">#E5484D</color>
     <color name="warn_bg">#FDF0E2</color>
     <color name="warn_ink">#9A5B13</color>

@@ -1,6 +1,6 @@
 # MH 多开（桌面版 + 安卓版）
 
-Muse / Hark / 自定义站点多账号工作台的优化分支：桌面端在原版基础上做性能、稳定性、安全与 UI 优化，并提供安卓版。当前版本 **1.6.1**，通过 GitHub Releases 更新。
+Muse / Hark / 自定义站点多账号工作台的优化分支：桌面端在原版基础上做性能、稳定性、安全与 UI 优化，并提供安卓版。当前版本 **1.6.2**，通过 GitHub Releases 更新。
 
 > 原项目：[Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）。本仓库保留其 Warm Folio 暖纸视觉与多账号隔离设计，优化、Hark 支持与安卓实现为新增工作。产品思路参考 [叠号 multi-agent-account-manager](https://github.com/ldjx7/multi-agent-account-manager)（Apache-2.0，未复制代码，见 `NOTICE` 与 [`docs/COMPARISON.md`](docs/COMPARISON.md)）。非官方项目，与 Meta / Hark 无关。
 
@@ -14,6 +14,7 @@ Muse / Hark / 自定义站点多账号工作台的优化分支：桌面端在原
 | `docs/OPTIMIZATIONS.md` | 桌面端已实施优化与验证情况 |
 | `docs/COMPARISON.md` | 与叠号的对比与采用/延期决策 |
 | `docs/ROADMAP.md` | 分期路线图 |
+| `docs/WECHAT-DEEP.md` | 微信模式深研与 1.6.2 落地映射表 |
 | `dist/` | 预构建安卓调试包 |
 
 ## 多平台账号（1.6.0）

@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.MuseDesk" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#F2EFE9</item>
-        <item name="android:statusBarColor">#F2EFE9</item>
+        <item name="android:windowBackground">#EEF2F7</item>
+        <item name="android:statusBarColor">#EEF2F7</item>
         <item name="android:navigationBarColor">#FFFFFF</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+    </style>
+    <style name="BottomSheetAnim">
+        <item name="android:windowEnterAnimation">@anim/sheet_slide_up</item>
+        <item name="android:windowExitAnimation">@anim/sheet_slide_down</item>
     </style>
 </resources>

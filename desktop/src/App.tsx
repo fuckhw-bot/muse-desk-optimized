@@ -42,7 +42,7 @@ export const App: React.FC = () => {
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.6.1',
+    currentVersion: '1.6.2',
     canAutoInstall: false,
   });
 
@@ -476,6 +476,13 @@ export const App: React.FC = () => {
             onOpenExtensions={() =>
               void openModalWithBackdrop(() => setExtensionsModalOpen(true))
             }
+            onOpenCommandPalette={() =>
+              void openModalWithBackdrop(() => setCommandPaletteOpen(true))
+            }
+            onCheckUpdates={() => {
+              void openModalWithBackdrop(() => setSettingsModalOpen(true));
+              void window.museDesk.checkForUpdates();
+            }}
           />
         )}
 
