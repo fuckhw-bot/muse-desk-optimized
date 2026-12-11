@@ -1,0 +1,78 @@
+import React from 'react';
+import { Loader2, Plus, X } from 'lucide-react';
+import type { AccountTab } from '../types';
+
+interface TabStripProps {
+  accountId: string;
+  tabs: AccountTab[];
+  activeTabId: string | null;
+  accentHex: string;
+  onSwitchTab: (accountId: string, tabId: string) => void;
+  onCloseTab: (accountId: string, tabId: string) => void;
+  onCreateTab: (accountId: string) => void;
+}
+
+export const TabStrip: React.FC<TabStripProps> = ({
+  accountId,
+  tabs,
+  activeTabId,
+  accentHex,
+  onSwitchTab,
+  onCloseTab,
+  onCreateTab,
+}) => {
+  if (tabs.length <= 1) return null;
+
+  return (
+    <div className="mb-2 h-8 px-1 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)] flex items-center gap-1 overflow-x-auto shrink-0">
+      {tabs.map((tab) => {
+        const isActive = tab.id === activeTabId;
+        return (
+          <div
+            key={tab.id}
+            onClick={() => onSwitchTab(accountId, tab.id)}
+            title={tab.url}
+            className={`group h-6.5 max-w-[200px] min-w-[110px] pl-2.5 pr-1.5 rounded-full flex items-center gap-1.5 cursor-pointer transition-all text-[11.5px] shrink-0 ${
+              isActive
+                ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-semibold shadow-xs'
+                : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
+            }`}
+          >
+            {tab.loading ? (
+              <Loader2 className="w-3 h-3 animate-spin shrink-0" style={{ color: accentHex }} />
+            ) : (
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{
+                  backgroundColor: accentHex,
+                  opacity: isActive ? 1 : 0.35,
+                }}
+              />
+            )}
+            <span className="truncate flex-1">{tab.title || '新标签页'}</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCloseTab(accountId, tab.id);
+              }}
+              title="关闭标签页 (Ctrl+W)"
+              className="w-4 h-4 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] transition-opacity"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        );
+      })}
+
+      <button
+        type="button"
+        onClick={() => onCreateTab(accountId)}
+        title="新建子标签页 (Ctrl+T)"
+        className="w-6.5 h-6.5 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] shrink-0 transition-colors"
+      >
+        <Plus className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+};

@@ -1,0 +1,26 @@
+# MuseDesk Changelog
+
+## v1.5.3
+- 修复本地 / stdio 类型的 VM 内置 MCP（如 `chrome-devtools-mcp`、`codebase-memory-mcp`、`lightpanda` 等无远程 URL 的工具）无法单项或一键批量同步的问题
+
+## v1.5.2
+- 「技能 & MCP 共享中心」新增「一键全量导入」按钮，可将筛选出的全部未安装 Skill 与 MCP 一次性合并发送给指定 Muse 账号，不再需要逐条点击同步
+
+## v1.5.1
+- 新增英文版仓库说明文档（`README.en.md`）及中/英文切换入口
+- 新增 `CHANGELOG.md` 并在 GitHub Actions 发版时自动提取版本更新说明同步至 GitHub Releases
+- 增强应用内检查更新弹窗（设置 → 软件更新）：检查后直观展示对应版本的更新内容卡片，并支持查看发布页链接
+- English documentation (`README.en.md`), structured release notes in GitHub Releases, and detailed in-app changelog display after checking for updates
+
+## v1.5.0
+- 按 `muse.ai` 真实页面结构重写「双 Muse 互动剧场」，采用精准选择器与原生真点击，解决「开启旁聊」无反应与抓取回复失败问题
+- 新增「技能 & MCP 共享中心」：盘点并收录各账号自定义 Skill（`SKILL.md`）与远程 MCP Connector，一键同步到其他 Muse 账号
+- 开启应用内更新静默安装（从本版本升级至后续版本起不再弹出 NSIS 安装向导）
+
+## v1.4.1
+- 优化互动剧场窄屏提取与一键直传体验
+
+## v1.4.0
+- 新增「双 Muse 互动剧场」（支持原生旁聊、防记忆污染声明、单步转发与 2/3/5 轮自动接龙）
+- 新增「桌面迷你伴侣小窗 (`Ctrl+M`)」置顶窄窗模式
+- 新增「随 Muse 头像自动适配配色」与「多号预定任务聚合看板」

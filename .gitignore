@@ -1,0 +1,11 @@
+node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+android/.gradle/
+android/app/build/
+android/build-manual/
+android/toolchain/
+android/local.properties
+*.keystore
+.DS_Store
