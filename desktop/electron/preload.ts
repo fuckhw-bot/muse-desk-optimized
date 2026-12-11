@@ -8,6 +8,8 @@ import type {
   ContextActionEvent,
   DownloadItem,
   MuseDeskAPI,
+  NoteDraft,
+  NoteItem,
   SharedExtension,
   SharedExtensionDraft,
   StageBounds,
@@ -35,8 +37,21 @@ const api: MuseDeskAPI = {
   clearAccountSession: (id: string) => ipcRenderer.invoke('account:clear-session', id),
   syncAccountProfile: (accountId: string) =>
     ipcRenderer.invoke('account:sync-profile', accountId),
-  importAccountCookies: (accountId: string, cookieHeader: string) =>
-    ipcRenderer.invoke('account:import-cookies', accountId, cookieHeader),
+  importAccountCookies: (accountId: string, cookieText: string) =>
+    ipcRenderer.invoke('account:import-cookies', accountId, cookieText),
+  checkAllLoginStatus: () => ipcRenderer.invoke('account:check-login-status'),
+  addNote: (draft: NoteDraft) => ipcRenderer.invoke('notes:add', draft),
+  updateNote: (id: string, patch: Partial<NoteItem>) =>
+    ipcRenderer.invoke('notes:update', id, patch),
+  deleteNote: (id: string) => ipcRenderer.invoke('notes:delete', id),
+  getStorageUsage: () => ipcRenderer.invoke('storage:usage'),
+  clearCache: () => ipcRenderer.invoke('storage:clear-cache'),
+  fetchProxySubscription: (url: string) =>
+    ipcRenderer.invoke('proxy:fetch-subscription', url),
+  webdavTest: () => ipcRenderer.invoke('webdav:test'),
+  webdavSyncUp: (syncPassword: string) => ipcRenderer.invoke('webdav:sync-up', syncPassword),
+  webdavSyncDown: (syncPassword: string) =>
+    ipcRenderer.invoke('webdav:sync-down', syncPassword),
 
   setSplitEnabled: (enabled: boolean, secondaryId?: string | null) =>
     ipcRenderer.invoke('split:set-enabled', enabled, secondaryId),

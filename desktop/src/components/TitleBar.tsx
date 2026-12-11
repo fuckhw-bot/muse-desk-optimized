@@ -3,8 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpCircle,
-  Blocks,
-  CalendarClock,
   Columns2,
   Copy,
   Download,
@@ -38,8 +36,6 @@ interface TitleBarProps {
   isAlwaysOnTop: boolean;
   isMiniMode: boolean;
   hasPin: boolean;
-  totalTaskCount: number;
-  extensionsCount: number;
   updateDownloadedVersion?: string;
   hasDownloads: boolean;
   downloadsOpen: boolean;
@@ -49,8 +45,6 @@ interface TitleBarProps {
   onToggleFind: () => void;
   onToggleDownloads: () => void;
   onOpenCommandPalette: () => void;
-  onOpenTasks: () => void;
-  onOpenExtensions: () => void;
   onToggleSplit: (secondaryId?: string) => void;
   onCreateTab: () => void;
   onToggleAlwaysOnTop: () => void;
@@ -77,8 +71,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   isAlwaysOnTop,
   isMiniMode,
   hasPin,
-  totalTaskCount,
-  extensionsCount,
   updateDownloadedVersion,
   hasDownloads,
   downloadsOpen,
@@ -88,8 +80,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onToggleFind,
   onToggleDownloads,
   onOpenCommandPalette,
-  onOpenTasks,
-  onOpenExtensions,
   onToggleSplit,
   onCreateTab,
   onToggleAlwaysOnTop,
@@ -349,24 +339,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           className={split.enabled ? iconBtnActive : iconBtn}>
           <Columns2 className="w-4 h-4" />
         </button>
-        <button type="button" onClick={onOpenTasks} title="多号预定任务看板"
-          className={`${iconBtn} relative`}>
-          <CalendarClock className="w-4 h-4" />
-          {totalTaskCount > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-semibold tabular-nums bg-[var(--wf-accent-soft)] text-[var(--wf-accent)] flex items-center justify-center">
-              {totalTaskCount}
-            </span>
-          )}
-        </button>
-        <button type="button" onClick={onOpenExtensions} title="技能 & MCP 共享中心"
-          className={`${iconBtn} relative`}>
-          <Blocks className="w-4 h-4" />
-          {extensionsCount > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-semibold tabular-nums bg-[var(--wf-accent-soft)] text-[var(--wf-accent)] flex items-center justify-center">
-              {extensionsCount}
-            </span>
-          )}
-        </button>
 
         <div className="relative">
           <button type="button" onClick={() => setOverflowOpen((v) => !v)} title="更多"
@@ -378,7 +350,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <>
               <div className="fixed inset-0 z-40" onClick={() => setOverflowOpen(false)} />
               <div role="menu"
-                className="absolute right-0 top-10 z-50 w-56 p-1.5 rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)]">
+                className="absolute right-0 top-10 z-50 w-56 p-1.5 rounded-lg bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)]">
                 {focusedAccount && (
                   <button type="button" role="menuitem" className={menuItem}
                     onClick={() => { setOverflowOpen(false); window.museDesk.toggleMute(focusedAccount.id); }}>

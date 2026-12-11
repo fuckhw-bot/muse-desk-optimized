@@ -229,7 +229,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
   };
 
   return (
-    <div className="mb-2 px-3 py-2 rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-xs space-y-2 shrink-0">
+    <div className="px-3 py-2 bg-[var(--wf-list)] border-b border-[var(--wf-hairline)] space-y-2 shrink-0">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--wf-accent)]">

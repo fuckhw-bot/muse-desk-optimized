@@ -13,6 +13,7 @@ import { EDITORIAL_SWATCHES } from '../theme/tokens';
 import { accountPlatform, PLATFORM_HOME_URL, PLATFORM_LABEL, PLATFORM_REGISTRY } from '../types';
 import type { AccentColorKey, Account, AccountDraft, AccountPlatform, ProxyTestResult } from '../types';
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
+import { PlatformIcon } from './PlatformIcon';
 
 interface AccountModalProps {
   open: boolean;
@@ -183,6 +184,12 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           setCookieFeedback(res.error || 'Cookie 导入失败');
           return;
         }
+        if (res.skipped && res.skipped > 0) {
+          setCookieFeedback(
+            `已导入 ${res.count ?? 0} 条 Cookie；另有 ${res.skipped} 条域名不属于该平台，已跳过。确认无误后关闭即可。`
+          );
+          return;
+        }
       }
       onClose();
     } finally {
@@ -197,10 +204,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[520px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+      <div className="w-full max-w-[520px] rounded-lg bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
         <div className="px-7 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between">
           <div>
-            <h2 className="font-editorial text-[20px] text-[var(--wf-ink)]">
+            <h2 className="text-[20px] text-[var(--wf-ink)]">
               {editingAccount ? `编辑朋友「${editingAccount.note?.trim() || editingAccount.name}」` : '添加朋友'}
             </h2>
             <p className="text-[12.5px] text-[var(--wf-secondary)] mt-1">
@@ -241,8 +248,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                             platform === def.id
                               ? 'border-[var(--wf-primary)] bg-[var(--wf-well)]'
                               : 'border-[var(--wf-hairline)] hover:bg-[var(--wf-well)]/60'}`}>
-                          <span className="w-6 h-6 rounded-[7px] text-white text-[11px] font-semibold flex items-center justify-center"
-                            style={{ backgroundColor: def.color }}>{def.glyph}</span>
+                          <span className="w-6 h-6 rounded-[7px] text-white flex items-center justify-center"
+                            style={{ backgroundColor: def.color }}>
+                            <PlatformIcon platform={def.id} className="w-3.5 h-3.5" />
+                          </span>
                           <span className="text-[11px] text-[var(--wf-ink)] leading-none">{def.label}</span>
                         </button>
                       ))}
@@ -432,8 +441,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   }`}
                 >
                   {proxyResult.ok
-                    ? `✓ ${proxyResult.latencyMs}ms${proxyResult.region ? ` · ${proxyResult.region}` : ''}${proxyResult.ip ? ` (${proxyResult.ip})` : ''}`
-                    : `✗ ${proxyResult.error || '连接失败'}`}
+                    ? `可用 ${proxyResult.latencyMs}ms${proxyResult.region ? ` · ${proxyResult.region}` : ''}${proxyResult.ip ? ` (${proxyResult.ip})` : ''}`
+                    : `不可用：${proxyResult.error || '连接失败'}`}
                 </p>
               )}
             </div>
@@ -441,7 +450,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
           <div>
             <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
-              Cookie 登录（可选，绕过 Google/Apple 内嵌登录拦截）
+              Cookie 登录（可选，支持请求头 / cookies.txt / JSON，绕过内嵌登录拦截）
             </label>
             <textarea
               value={cookieHeader}
@@ -449,7 +458,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               rows={2}
               autoComplete="off"
               spellCheck={false}
-              placeholder="粘贴浏览器中的 Cookie 请求头（仅写入该账号隔离分区，不保存到配置、不导出）"
+              placeholder="粘贴 Cookie 请求头 / Netscape cookies.txt / JSON 数组（自动按平台域名过滤；仅写入该账号隔离分区，不保存到配置、不导出）"
               className="w-full px-3.5 py-2.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] text-[13px] text-[var(--wf-ink)] outline-none select-text resize-y"
             />
             <p className="text-[10.5px] text-[var(--wf-flag)] mt-1">

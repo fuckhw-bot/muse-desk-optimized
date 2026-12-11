@@ -33,6 +33,11 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.ValueCallback;
+import android.webkit.PermissionRequest;
+import android.webkit.URLUtil;
+import android.app.DownloadManager;
+import android.os.Environment;
+import java.util.Collections;
 import android.provider.MediaStore;
 import android.os.Build;
 import android.content.pm.PackageManager;
@@ -132,7 +137,7 @@ public class MainActivity extends Activity {
     private static int DANGER = Color.parseColor("#E5484D");
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.7.0";
+    private static final String APP_VERSION = "1.7.1";
 
     static final class Account {
         String id;
@@ -181,7 +186,8 @@ public class MainActivity extends Activity {
     private FrameLayout stage;
     private View mainRoot;
     private View webRoot;
-    private final View[] tabPages = new View[4];       // 消息 / 通讯录 / 发现 / 我
+    private final View[] tabPages = new View[4];
+    private FrameLayout tabContent;       // 消息 / 通讯录 / 发现 / 我
     private final ImageView[] tabIcons = new ImageView[4];
     private final TextView[] tabLabels = new TextView[4];
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -202,8 +208,6 @@ public class MainActivity extends Activity {
     private TextView webTitle;
     private TextView webBadge;
     private FrameLayout webAvatarHolder;
-    private TextView meFilterValue;
-    private TextView meIsolationValue;
     private TextView inventorySummary;
     private EditText inventoryText;
     private UpdateManager updateManager;
@@ -244,27 +248,27 @@ public class MainActivity extends Activity {
         boolean dark = "dark".equals(theme)
                 || ("system".equals(theme) && night == Configuration.UI_MODE_NIGHT_YES);
         if (!dark) {
-            CANVAS = Color.parseColor("#EEF2F7"); PAGE = Color.parseColor("#FFFFFF");
-            INK = Color.parseColor("#191919"); SECONDARY = Color.parseColor("#54657D");
-            TERTIARY = Color.parseColor("#8A9BB3"); ACCENT = Color.parseColor("#1677FF");
-            TAB_ACTIVE = Color.parseColor("#1677FF"); HAIRLINE = Color.parseColor("#DDE6F0");
-            CHIP = Color.parseColor("#E8EEF6"); PINNED_BG = Color.parseColor("#F2F6FC");
+            CANVAS = Color.parseColor("#EDEDED"); PAGE = Color.parseColor("#FFFFFF");
+            INK = Color.parseColor("#1A1A1A"); SECONDARY = Color.parseColor("#737373");
+            TERTIARY = Color.parseColor("#B2B2B2"); ACCENT = Color.parseColor("#1677FF");
+            TAB_ACTIVE = Color.parseColor("#1677FF"); HAIRLINE = Color.parseColor("#E6E6E6");
+            CHIP = Color.parseColor("#F7F7F7"); PINNED_BG = Color.parseColor("#F7F7F7");
             CORAL = Color.parseColor("#B85A42"); CORAL_SOFT = Color.parseColor("#F6E3DC");
             TEAL = Color.parseColor("#0F766E"); TEAL_SOFT = Color.parseColor("#D9ECE9");
             CUSTOM_SOFT = Color.parseColor("#DBEAFE"); DANGER = Color.parseColor("#E5484D");
             WARN_BG = Color.parseColor("#FDF0E2"); WARN_INK = Color.parseColor("#9A5B13");
             return;
         }
-        CANVAS = Color.parseColor("#0E141C");
-        PAGE = Color.parseColor("#18222E");
-        INK = Color.parseColor("#E8EFF8");
-        SECONDARY = Color.parseColor("#9DB0C6");
-        TERTIARY = Color.parseColor("#64788F");
+        CANVAS = Color.parseColor("#111111");
+        PAGE = Color.parseColor("#191919");
+        INK = Color.parseColor("#CCCCCC");
+        SECONDARY = Color.parseColor("#808080");
+        TERTIARY = Color.parseColor("#4D4D4D");
         ACCENT = Color.parseColor("#5EA8FF");
         TAB_ACTIVE = Color.parseColor("#5EA8FF");
-        HAIRLINE = Color.parseColor("#263242");
-        CHIP = Color.parseColor("#243140");
-        PINNED_BG = Color.parseColor("#1D2A3A");
+        HAIRLINE = Color.parseColor("#262626");
+        CHIP = Color.parseColor("#2C2C2C");
+        PINNED_BG = Color.parseColor("#1E1E1E");
         CORAL = Color.parseColor("#F0A184");
         CORAL_SOFT = Color.parseColor("#4A2C20");
         TEAL = Color.parseColor("#5EC8BC");
@@ -276,7 +280,10 @@ public class MainActivity extends Activity {
     }
 
     private boolean isPlaceholderName(Account a) {
-        return a.name.matches("^(Muse|Hark|自定义)\\s*\\d+$");
+        for (String l : PLATFORM_LABELS) {
+            if (a.name.matches("^" + java.util.regex.Pattern.quote(l) + "\\s*\\d+$")) return true;
+        }
+        return a.name.matches("^(自定义|自定义站点)\\s*\\d+$");
     }
 
     /** Friend display name: user remark wins, else synced Muse/Hark name. */
@@ -346,7 +353,7 @@ public class MainActivity extends Activity {
     /** Colored rounded-square tile with a white line icon (WeChat entry style). */
     private FrameLayout iconTile(int resId, int color, int tileDp) {
         FrameLayout tile = new FrameLayout(this);
-        tile.setBackground(rounded(color, 0, 10));
+        tile.setBackground(rounded(color, 0, 8));
         ImageView iv = new ImageView(this);
         iv.setImageResource(resId);
         iv.setColorFilter(Color.WHITE);
@@ -361,8 +368,8 @@ public class MainActivity extends Activity {
     private LinearLayout topBar(String title, boolean withSearch, boolean withPlus) {
         FrameLayout bar = new FrameLayout(this);
         bar.setBackgroundColor(CANVAS);
-        bar.setMinimumHeight(dp(52));
-        TextView t = label(title, 17, INK, true);
+        bar.setMinimumHeight(dp(56));
+        TextView t = label(title, 17, INK, false);
         t.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -450,7 +457,7 @@ public class MainActivity extends Activity {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.HORIZONTAL);
         wrap.setGravity(Gravity.CENTER_VERTICAL);
-        wrap.setBackground(rounded(PAGE, 0, 8));
+        wrap.setBackground(rounded(PAGE, 0, 6));
         wrap.setPadding(dp(12), 0, dp(12), 0);
         wrap.addView(iconView(R.drawable.ic_search, 18, TERTIARY));
         searchInput = new EditText(this);
@@ -487,7 +494,7 @@ public class MainActivity extends Activity {
         LinearLayout outer = new LinearLayout(this);
         outer.setPadding(dp(12), dp(4), dp(12), dp(8));
         outer.addView(wrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
         return outer;
     }
 
@@ -500,6 +507,7 @@ public class MainActivity extends Activity {
         main.setOrientation(LinearLayout.VERTICAL);
         mainRoot = main;
         FrameLayout content = new FrameLayout(this);
+        tabContent = content;
         main.addView(content, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         tabPages[0] = buildMessagesPage();
@@ -555,7 +563,7 @@ public class MainActivity extends Activity {
             ImageView icon = new ImageView(this);
             icon.setImageResource(icons[i]);
             item.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
-            TextView text = label(names[i], 11, SECONDARY, false);
+            TextView text = label(names[i], 10, SECONDARY, false);
             text.setGravity(Gravity.CENTER);
             item.addView(text);
             tabIcons[i] = icon;
@@ -575,6 +583,17 @@ public class MainActivity extends Activity {
     }
 
     private void showTab(int tab) {
+        // Rebuild 发现/我 each visit so profile header, storage and
+        // discover-management toggles are never stale.
+        if (tabContent != null && (tab == 2 || tab == 3)) {
+            View old = tabPages[tab];
+            int idx = tabContent.indexOfChild(old);
+            tabContent.removeView(old);
+            tabPages[tab] = tab == 2 ? buildDiscoverPage() : buildMePage();
+            tabContent.addView(tabPages[tab], idx, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
         currentTab = tab;
         inventoryOpen = false;
         inventoryPage.setVisibility(View.GONE);
@@ -624,7 +643,9 @@ public class MainActivity extends Activity {
         if (!"all".equals(platformFilter)
                 && !platformFilter.equals(PLATFORM_REGIONS[platformIndex(a.platform)])) return false;
         return searchQuery.isEmpty()
-                || displayName(a).toLowerCase(Locale.ROOT).contains(searchQuery);
+                || displayName(a).toLowerCase(Locale.ROOT).contains(searchQuery)
+                || a.platformLabel().toLowerCase(Locale.ROOT).contains(searchQuery)
+                || hostOf(a).toLowerCase(Locale.ROOT).contains(searchQuery);
     }
 
     private void refreshMessageList() {
@@ -697,9 +718,12 @@ public class MainActivity extends Activity {
     }
 
     private int platformSoft(Account a) {
-        if ("hark".equals(a.platform)) return TEAL_SOFT;
-        if ("custom".equals(a.platform)) return CUSTOM_SOFT;
-        return CORAL_SOFT;
+        int c = platformColor(a);
+        // 14% tint of the platform color over the page surface.
+        return Color.rgb(
+                (int) (Color.red(PAGE) * 0.86 + Color.red(c) * 0.14),
+                (int) (Color.green(PAGE) * 0.86 + Color.green(c) * 0.14),
+                (int) (Color.blue(PAGE) * 0.86 + Color.blue(c) * 0.14));
     }
 
     private String hostOf(Account a) {
@@ -722,7 +746,9 @@ public class MainActivity extends Activity {
         try {
             File f = new File(new File(getFilesDir(), "avatars"), a.avatarFile);
             if (!f.exists()) return null;
-            Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = 2;
+            Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
             if (bmp != null) avatarCache.put(a.id, bmp);
             return bmp;
         } catch (Exception e) { return null; }
@@ -735,7 +761,7 @@ public class MainActivity extends Activity {
             ImageView img = new ImageView(this);
             img.setImageBitmap(bmp);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            img.setBackground(rounded(CHIP, 0, 6));
+            img.setBackground(rounded(CHIP, 0, 5));
             img.setClipToOutline(true);
             holder.addView(img, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -745,7 +771,7 @@ public class MainActivity extends Activity {
             String initial = name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT);
             TextView avatar = label(initial, sizeDp >= 48 ? 20 : 15, Color.WHITE, true);
             avatar.setGravity(Gravity.CENTER);
-            avatar.setBackground(rounded(platformColor(a), 0, 6));
+            avatar.setBackground(rounded(platformColor(a), 0, 5));
             holder.addView(avatar, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
@@ -830,7 +856,7 @@ public class MainActivity extends Activity {
         if ("hark".equals(a.platform) && !contactsStyle) {
             subtitle += " · 建议邮箱登录";
         }
-        TextView sub = label(subtitle, 13, SECONDARY, false);
+        TextView sub = label(subtitle, 14, SECONDARY, false);
         sub.setSingleLine(true);
         sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         sub.setPadding(0, dp(4), 0, 0);
@@ -841,13 +867,8 @@ public class MainActivity extends Activity {
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
         right.setGravity(Gravity.END);
-        TextView time = label(timeLabel(a.lastUsed), 11, TERTIARY, false);
+        TextView time = label(timeLabel(a.lastUsed), 12, TERTIARY, false);
         right.addView(time);
-        if (a.pinned) {
-            TextView pin = label("置顶", 10, SECONDARY, false);
-            pin.setPadding(0, dp(4), 0, 0);
-            right.addView(pin);
-        }
         row.addView(right);
 
         row.setOnClickListener(v -> showAccount(a.id));
@@ -860,7 +881,7 @@ public class MainActivity extends Activity {
     private View buildContactsPage() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.addView(topBar("联系人", false, true));
+        page.addView(topBar("通讯录", false, true));
         if (!multiProfile) page.addView(isolationWarning());
         FrameLayout body = new FrameLayout(this);
         ScrollView scroll = new ScrollView(this);
@@ -876,8 +897,13 @@ public class MainActivity extends Activity {
         LinearLayout rail = new LinearLayout(this);
         rail.setOrientation(LinearLayout.VERTICAL);
         rail.setGravity(Gravity.CENTER);
-        String[][] indexItems = {{"\u2605", "pinned"}, {"M", "muse"}, {"H", "hark"}, {"自", "custom"}};
-        for (String[] item : indexItems) {
+        java.util.List<String[]> indexList = new java.util.ArrayList<>();
+        for (int i = 0; i < PLATFORM_IDS.length; i++) {
+            boolean has = "muse".equals(PLATFORM_IDS[i]);
+            for (Account a : accounts) if (PLATFORM_IDS[i].equals(a.platform)) has = true;
+            if (has) indexList.add(new String[]{PLATFORM_GLYPHS[i], PLATFORM_IDS[i]});
+        }
+        for (String[] item : indexList) {
             final String key = item[1];
             TextView t = label(item[0], 11, TERTIARY, false);
             t.setGravity(Gravity.CENTER);
@@ -907,8 +933,8 @@ public class MainActivity extends Activity {
         row.setBackgroundColor(PAGE);
         row.setPadding(dp(16), dp(8), dp(16), dp(8));
         row.setMinimumHeight(dp(64));
-        row.addView(iconTile(iconRes, color, 44));
-        TextView text = label(title, 16, INK, false);
+        row.addView(iconTile(iconRes, color, 40));
+        TextView text = label(title, 17, INK, false);
         text.setPadding(dp(14), 0, 0, 0);
         row.addView(text, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -922,11 +948,6 @@ public class MainActivity extends Activity {
         contactGroupHeaders.clear();
         contactsList.addView(entryRow(R.drawable.ic_person_add, Color.parseColor("#F5A623"), "新的朋友",
                 () -> addFriendMenu()));
-        contactsList.addView(entryRow(R.drawable.ic_group, TAB_ACTIVE, "群聊 · 双账号剧场",
-                () -> new AlertDialog.Builder(this)
-                        .setTitle("双账号剧场")
-                        .setMessage("剧场（双 Muse 互动）在桌面版提供；安卓版可从消息列表快速切换账号对话。")
-                        .setPositiveButton("知道了", null).show()));
         contactsList.addView(entryRow(R.drawable.ic_tag, Color.parseColor("#4C8DFF"), "标签 · 平台筛选",
                 () -> cyclePlatformFilter()));
         for (int g = 0; g < PLATFORM_IDS.length; g++) {
@@ -935,6 +956,8 @@ public class MainActivity extends Activity {
             int online = 0;
             for (Account a : accounts) {
                 if (!platform.equals(a.platform)) continue;
+                if (!"all".equals(platformFilter)
+                        && !platformFilter.equals(PLATFORM_REGIONS[g])) continue;
                 members.add(a);
                 if (liveViews.containsKey(a.id)) online++;
             }
@@ -957,7 +980,7 @@ public class MainActivity extends Activity {
             TextView title = label(PLATFORM_LABELS[g] + " 好友", 15, INK, false);
             header.addView(title, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            header.addView(label(online + "/" + members.size() + " 在线",
+            header.addView(label(online + "/" + members.size() + " 已打开",
                     13, SECONDARY, false));
             header.setOnClickListener(v -> {
                 if (collapsed) collapsedGroups.remove(platform);
@@ -1000,12 +1023,21 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         // 发现 owns tools only: theater + skills/MCP. Settings/update/add
         // live in 我/通讯录 respectively (single ownership, see QA doc).
-        col.addView(cellGroup(new View[]{
+        java.util.List<View> tools = new java.util.ArrayList<>();
+        if (prefs.getBoolean("discoverTheater", true)) tools.add(
                 meCell(R.drawable.ic_theater, TAB_ACTIVE, "双账号剧场", null, v -> new AlertDialog.Builder(this)
                         .setTitle("双账号剧场")
-                        .setMessage("剧场（双 Muse 互动）在桌面版提供；安卓版可从消息列表快速切换账号对话。")
-                        .setPositiveButton("知道了", null).show()),
-                meCell(R.drawable.ic_puzzle, TEAL, "技能 · MCP 共享中心", null, v -> openInventory()),
+                        .setMessage("剧场（双 AI 互动接力）在桌面版提供；安卓版可用下方「群发提问」把同一问题发给多个账号，或从消息列表快速切换。")
+                        .setPositiveButton("知道了", null).show()));
+        if (prefs.getBoolean("discoverSkills", true)) tools.add(
+                meCell(R.drawable.ic_puzzle, TEAL, "技能 · MCP 共享中心", null, v -> openInventory()));
+        tools.add(meCell(R.drawable.ic_file, CORAL, "全局笔记本", null, v -> openNotes()));
+        tools.add(meCell(R.drawable.ic_group, TAB_ACTIVE, "群发提问", null, v -> groupBroadcast()));
+        col.addView(cellGroup(tools.toArray(new View[0])));
+        col.addView(cellGroup(new View[]{
+                meCell(R.drawable.ic_refresh, TEAL, "智能切号", null, v -> smartSwitch()),
+                meCell(R.drawable.ic_info, CORAL, "账号总览", null, v -> accountOverview()),
+                meCell(R.drawable.ic_shield, TAB_ACTIVE, "登录状态检查", null, v -> healthCheck()),
         }));
         TextView note = label("发现页只放工具；添加朋友在通讯录，设置与更新在「我」。",
                 12, TERTIARY, false);
@@ -1040,7 +1072,7 @@ public class MainActivity extends Activity {
         if (me != null) {
             head.addView(avatarView(me, 64));
         } else {
-            TextView logo = label("MH", 20, Color.WHITE, true);
+            TextView logo = label("AI", 20, Color.WHITE, true);
             logo.setGravity(Gravity.CENTER);
             logo.setBackground(rounded(ACCENT, 0, 8));
             head.addView(logo, new LinearLayout.LayoutParams(dp(64), dp(64)));
@@ -1051,7 +1083,7 @@ public class MainActivity extends Activity {
         headTexts.addView(label(me != null ? displayName(me) : "AI Pro", 20, INK, true));
         TextView sub = label(me != null
                 ? me.platformLabel() + " · " + hostOf(me)
-                : "Muse / Hark 多账号工作台", 13, SECONDARY, false);
+                : "20+ 主流 AI 多账号工作台", 13, SECONDARY, false);
         sub.setPadding(0, dp(4), 0, 0);
         headTexts.addView(sub);
         TextView pill = label(multiProfile ? "＋ 隔离生效" : "＋ 共享登录状态", 12, SECONDARY, false);
@@ -1071,7 +1103,11 @@ public class MainActivity extends Activity {
         TextView themeVal = label(themeLabel(), 13, SECONDARY, false);
         TextView fontVal = label(fontLabel(), 13, SECONDARY, false);
         TextView keepVal = label(maxLiveWebViews + " 个", 13, SECONDARY, false);
-        TextView storageVal = label(storageSummary(), 13, SECONDARY, false);
+        TextView storageVal = label("计算中…", 13, SECONDARY, false);
+        new Thread(() -> {
+            String v = storageSummary();
+            uiHandler.post(() -> storageVal.setText(v));
+        }).start();
 
         col.addView(settingsGroupTitle("账号与安全"));
         col.addView(cellGroup(new View[]{
@@ -1093,6 +1129,20 @@ public class MainActivity extends Activity {
                                     keepVal.setText(maxLiveWebViews + " 个");
                                     evictOverflow(activeId);
                                     toast("保活上限已设为 " + maxLiveWebViews + " 个账号");
+                                })),
+                meCell(R.drawable.ic_tag, CORAL, "发现页管理", null, v ->
+                        choiceDialog("发现页管理",
+                                new String[]{"剧场+技能都显示", "隐藏剧场", "隐藏技能", "都隐藏"},
+                                (!prefs.getBoolean("discoverTheater", true) ? 1 : 0)
+                                        + (!prefs.getBoolean("discoverSkills", true) ? 2 : 0) == 3 ? 3
+                                        : !prefs.getBoolean("discoverTheater", true) ? 1
+                                        : !prefs.getBoolean("discoverSkills", true) ? 2 : 0,
+                                idx -> {
+                                    prefs.edit()
+                                            .putBoolean("discoverTheater", idx == 0 || idx == 2)
+                                            .putBoolean("discoverSkills", idx == 0 || idx == 1)
+                                            .apply();
+                                    toast("发现页入口已更新");
                                 })),
                 meCell(R.drawable.ic_filter, TEAL, "代理说明", null, v -> new AlertDialog.Builder(this)
                         .setTitle("代理")
@@ -1261,7 +1311,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         new AlertDialog.Builder(this)
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -1450,7 +1500,7 @@ public class MainActivity extends Activity {
         ilp.gravity = Gravity.CENTER;
         iconHolder.addView(icon, ilp);
         cell.addView(iconHolder, new LinearLayout.LayoutParams(dp(32), dp(32)));
-        TextView t = label(title, 16, INK, false);
+        TextView t = label(title, 17, INK, false);
         t.setPadding(dp(16), 0, 0, 0);
         cell.addView(t, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1552,23 +1602,13 @@ public class MainActivity extends Activity {
         bottom.setGravity(Gravity.CENTER_VERTICAL);
         bottom.setBackgroundColor(CANVAS);
         bottom.setPadding(dp(12), dp(8), dp(12), dp(8));
-        ImageView micBtn = iconView(R.drawable.ic_mic, 26, SECONDARY);
-        micBtn.setContentDescription("语音输入");
-        micBtn.setPadding(dp(6), dp(6), dp(6), dp(6));
-        micBtn.setOnClickListener(v -> toast("语音输入请使用页面内的麦克风按钮"));
-        bottom.addView(micBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        TextView hint = label("在上方页面中输入消息", 14, TERTIARY, false);
+        TextView hint = label("在上方页面输入框中发消息，＋ 可上传图片/文件", 14, TERTIARY, false);
         hint.setBackground(rounded(PAGE, 0, 8));
         hint.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         hintLp.setMargins(dp(6), 0, dp(6), 0);
         bottom.addView(hint, hintLp);
-        ImageView emojiBtn = iconView(R.drawable.ic_smile, 26, SECONDARY);
-        emojiBtn.setContentDescription("表情");
-        emojiBtn.setPadding(dp(6), dp(6), dp(6), dp(6));
-        emojiBtn.setOnClickListener(v -> toast("表情请使用页面内的表情按钮，或系统键盘表情"));
-        bottom.addView(emojiBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
         ImageView gridBtn = iconView(R.drawable.ic_plus_circle, 28, SECONDARY);
         gridBtn.setContentDescription("更多功能：相册、拍摄、文件");
         gridBtn.setPadding(dp(5), dp(5), dp(5), dp(5));
@@ -1684,6 +1724,9 @@ public class MainActivity extends Activity {
         WebView w = liveViews.get(activeId);
         if (w == null) { toast("请先打开一个账号对话"); return; }
         pendingAcceptOverride = mode;
+        uiHandler.postDelayed(() -> {
+            if (mode.equals(pendingAcceptOverride)) pendingAcceptOverride = null;
+        }, 15000);
         String script = "(function(){try{"
                 + "var inputs=[].slice.call(document.querySelectorAll('input[type=file]'));"
                 + "if(inputs.length){inputs[inputs.length-1].click();return 'input';}"
@@ -1788,6 +1831,7 @@ public class MainActivity extends Activity {
             i.putExtra(MediaStore.EXTRA_OUTPUT, pendingCameraUri);
             i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            i.setClipData(ClipData.newRawUri("capture", pendingCameraUri));
             return i;
         } catch (Exception e) {
             return null;
@@ -2042,6 +2086,7 @@ public class MainActivity extends Activity {
                 byte[] bytes;
                 if (avatar.startsWith("data:image")) {
                     int comma = avatar.indexOf(',');
+                    if (avatar.length() > 4 * 1024 * 1024) return;
                     bytes = Base64.decode(avatar.substring(comma + 1), Base64.DEFAULT);
                 } else if (avatar.startsWith("http")) {
                     java.net.HttpURLConnection conn =
@@ -2054,7 +2099,12 @@ public class MainActivity extends Activity {
                          java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
                         byte[] buf = new byte[8192];
                         int n;
-                        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                        while ((n = in.read(buf)) > 0) {
+                            bos.write(buf, 0, n);
+                            if (bos.size() > 3 * 1024 * 1024) {
+                                throw new java.io.IOException("头像文件过大，已放弃");
+                            }
+                        }
                         bytes = bos.toByteArray();
                     }
                 } else {
@@ -2300,6 +2350,21 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public boolean onRenderProcessGone(WebView view,
+                    android.webkit.RenderProcessGoneDetail detail) {
+                // Renderer crashed/OOM: drop this view, keep app + other
+                // accounts alive; reopening recreates it from the profile.
+                liveViews.remove(account.id);
+                if (view.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) view.getParent()).removeView(view);
+                }
+                try { view.destroy(); } catch (Exception ignored) { }
+                toast("「" + displayName(account) + "」页面进程已恢复，点开即可重新加载");
+                refreshAll();
+                return true;
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 String scheme = req.getUrl().getScheme();
                 if ("https".equals(scheme) || "http".equals(scheme)) return false;
@@ -2315,6 +2380,19 @@ public class MainActivity extends Activity {
                                              ValueCallback<Uri[]> callback,
                                              FileChooserParams params) {
                 return openFileChooser(callback, params);
+            }
+
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("网页请求设备权限")
+                        .setMessage("「" + account.platformLabel() + "」页面请求使用："
+                                + String.join(", ", request.getResources())
+                                + "\n仅在你确认后授予当前页面。")
+                        .setPositiveButton("允许", (d, w2) -> request.grant(request.getResources()))
+                        .setNegativeButton("拒绝", (d, w2) -> request.deny())
+                        .setOnCancelListener(d -> request.deny())
+                        .show());
             }
 
             @Override
@@ -2343,6 +2421,33 @@ public class MainActivity extends Activity {
             }
         });
 
+        // Inject identity hook before page scripts run (document-start),
+        // so early API JSON responses are not missed. Falls back to
+        // onPageStarted evaluateJavascript on older WebViews.
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(w, IDENTITY_HOOK_SCRIPT,
+                        Collections.singleton("*"));
+            }
+        } catch (Exception ignored) { }
+        w.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            try {
+                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                req.setMimeType(mimeType);
+                req.addRequestHeader("User-Agent", userAgent);
+                String cookies = cookieManagerFor(account).getCookie(url);
+                if (cookies != null) req.addRequestHeader("Cookie", cookies);
+                req.setTitle(URLUtil.guessFileName(url, contentDisposition, mimeType));
+                req.setNotificationVisibility(
+                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
+                        URLUtil.guessFileName(url, contentDisposition, mimeType));
+                DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm != null) { dm.enqueue(req); toast("已开始下载到系统下载目录"); }
+            } catch (Exception e) {
+                toast("下载失败：" + e.getMessage());
+            }
+        });
         liveViews.put(account.id, w);
         evictOverflow(account.id);
         w.loadUrl(account.homeUrl());
@@ -2426,11 +2531,18 @@ public class MainActivity extends Activity {
     }
 
     private void promptAddAccount(String platform) {
-        String label = "custom".equals(platform) ? "自定义站点"
-                : "hark".equals(platform) ? "Hark" : "Muse";
+        String label = PLATFORM_LABELS[platformIndex(platform)];
         if ("custom".equals(platform)) {
             promptName("自定义站点网址", "https://", url -> {
-                String clean = url.startsWith("http") ? url : "https://" + url;
+                String clean = url.startsWith("https://") ? url
+                        : url.startsWith("http://") ? url : "https://" + url;
+                if (Uri.parse(clean).getHost() == null) {
+                    toast("网址格式不正确，请输入完整域名");
+                    return;
+                }
+                if (clean.startsWith("http://")) {
+                    toast("注意：http 站点可能被系统拦截，建议使用 https");
+                }
                 promptName("新朋友备注", "自定义 " + (accounts.size() + 1), name -> {
                     Account a = new Account(UUID.randomUUID().toString(), name, platform, clean);
                     accounts.add(a);
@@ -2468,20 +2580,9 @@ public class MainActivity extends Activity {
                 .setView(input)
                 .setPositiveButton("导入并打开", (d, w) -> {
                     String header = input.getText().toString().trim();
-                    if (header.toLowerCase().startsWith("cookie:")) header = header.substring(7).trim();
                     CookieManager cm = cookieManagerFor(a);
                     cm.setAcceptCookie(true);
-                    int count = 0;
-                    for (String part : header.split(";")) {
-                        String pair = part.trim();
-                        int eq = pair.indexOf('=');
-                        if (eq <= 0) continue;
-                        String domain = a.cookieDomain();
-                        String value = pair + "; Path=/; Secure"
-                                + (domain == null || domain.isEmpty() ? "" : "; Domain=" + domain);
-                        cm.setCookie(a.homeUrl(), value);
-                        count++;
-                    }
+                    int count = importCookies(a, cm, header);
                     cm.flush();
                     input.setText("");
                     if (count == 0) {
@@ -2495,6 +2596,63 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+
+    /** Cookie import, three formats: Cookie header, Netscape cookies.txt,
+     *  JSON array. Only domains belonging to this platform are imported
+     *  (Muse also accepts .meta.com so Meta account identity works). */
+    private int importCookies(Account a, CookieManager cm, String text) {
+        java.util.Set<String> allowed = new java.util.HashSet<>();
+        allowed.add(a.cookieDomain());
+        if ("muse".equals(a.platform)) { allowed.add(".meta.com"); allowed.add(".muse.ai"); }
+        int count = 0;
+        try {
+            if (text.startsWith("[")) {
+                JSONArray arr = new JSONArray(text);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String domain = o.optString("domain", a.cookieDomain());
+                    if (!allowed.contains(domain) && !allowed.contains("." + domain)) continue;
+                    String name = o.optString("name"), value = o.optString("value");
+                    if (name.isEmpty()) continue;
+                    cm.setCookie("https://" + domain.replaceFirst("^\\.", ""),
+                            name + "=" + value + "; Path=" + o.optString("path", "/")
+                                    + "; Secure; Domain=" + domain);
+                    count++;
+                }
+                return count;
+            }
+        } catch (Exception ignored) { }
+        boolean netscape = text.contains("\t");
+        for (String line : text.split("\n")) {
+            line = line.trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            if (netscape && line.contains("\t")) {
+                String[] f = line.split("\t");
+                if (f.length < 7) continue;
+                String domain = f[0].trim();
+                if (!allowed.contains(domain)) continue;
+                cm.setCookie("https://" + domain.replaceFirst("^\\.", ""),
+                        f[5].trim() + "=" + f[6].trim() + "; Path=" + f[2].trim()
+                                + "; Secure; Domain=" + domain);
+                count++;
+            } else {
+                String header = line.toLowerCase().startsWith("cookie:")
+                        ? line.substring(7).trim() : line;
+                for (String part : header.split(";")) {
+                    String pair = part.trim();
+                    int eq = pair.indexOf('=');
+                    if (eq <= 0) continue;
+                    String domain = a.cookieDomain();
+                    cm.setCookie(a.homeUrl(), pair + "; Path=/; Secure"
+                            + (domain.isEmpty() ? "" : "; Domain=" + domain));
+                    count++;
+                }
+            }
+        }
+        return count;
     }
 
     private void showAccountDetail(Account a) {
@@ -2588,6 +2746,105 @@ public class MainActivity extends Activity {
         if (wasOpen) exitWebView(); else refreshAll();
     }
 
+
+    // ------------------------------------------- 叠号-style tools (WeChat homes)
+    /** 智能切号: least-recently-used account of same platform (quota data
+     *  needs private protocols, so recency is the honest signal). */
+    private void smartSwitch() {
+        Account cur = findAccount(activeId);
+        Account best = null;
+        for (Account a : accounts) {
+            if (cur != null && a.id.equals(cur.id)) continue;
+            if (cur != null && !a.platform.equals(cur.platform)) continue;
+            if (best == null || a.lastUsed < best.lastUsed) best = a;
+        }
+        if (best == null) { toast("没有同平台的其他账号可切换"); return; }
+        toast("智能切号 → " + displayName(best));
+        showAccount(best.id);
+    }
+
+    private void accountOverview() {
+        StringBuilder sb = new StringBuilder();
+        for (Account a : accounts) {
+            sb.append(displayName(a)).append(" · ").append(a.platformLabel())
+              .append(liveViews.containsKey(a.id) ? " · 已打开" : " · 未打开")
+              .append(a.avatarFile != null ? " · 头像已同步" : " · 头像未同步")
+              .append("\n最近使用：")
+              .append(a.lastUsed > 0 ? timeLabel(a.lastUsed) : "从未").append("\n\n");
+        }
+        new AlertDialog.Builder(this).setTitle("账号总览（" + accounts.size() + "）")
+                .setMessage(sb.toString().trim())
+                .setPositiveButton("关闭", null).show();
+    }
+
+    /** Login-state check for live views; unopened accounts are not guessed. */
+    private void healthCheck() {
+        StringBuilder sb = new StringBuilder();
+        for (Account a : accounts) {
+            WebView w = liveViews.get(a.id);
+            String state = w == null ? "未打开（不猜测登录态）"
+                    : isLoginUrl(w.getUrl()) ? "⚠ 停在登录页，可能已掉线" : "页面正常";
+            sb.append(displayName(a)).append("：").append(state).append("\n");
+        }
+        new AlertDialog.Builder(this).setTitle("登录状态检查")
+                .setMessage(sb.toString().trim())
+                .setPositiveButton("关闭", null).show();
+    }
+
+    private File notesFile() { return new File(getFilesDir(), "notes.md"); }
+
+    /** 全局笔记本: local Markdown notes, exportable, insertable into chat. */
+    private void openNotes() {
+        EditText input = new EditText(this);
+        input.setHint("Markdown 笔记（保存在本机）…");
+        input.setMinLines(10);
+        input.setGravity(Gravity.TOP);
+        try {
+            if (notesFile().exists()) input.setText(readAll(new FileInputStream(notesFile())));
+        } catch (Exception ignored) { }
+        new AlertDialog.Builder(this).setTitle("全局笔记本")
+                .setView(input)
+                .setPositiveButton("保存", (d, w) -> {
+                    try (FileOutputStream out = new FileOutputStream(notesFile())) {
+                        out.write(input.getText().toString().getBytes(StandardCharsets.UTF_8));
+                        toast("笔记已保存");
+                    } catch (Exception e) { toast("保存失败：" + e.getMessage()); }
+                })
+                .setNeutralButton("复制全文", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(ClipData.newPlainText("notes", input.getText()));
+                    toast("已复制，可粘贴到任意账号对话");
+                })
+                .setNegativeButton("关闭", null).show();
+    }
+
+    /** 群发提问: same prompt into every live account composer (web
+     *  automation; user reviews and sends in each page). */
+    private void groupBroadcast() {
+        if (liveViews.isEmpty()) { toast("先打开至少一个账号对话再群发"); return; }
+        EditText input = new EditText(this);
+        input.setHint("要发给所有已打开账号的问题…");
+        input.setMinLines(3);
+        new AlertDialog.Builder(this).setTitle("群发提问（" + liveViews.size() + " 个已打开账号）")
+                .setView(input)
+                .setPositiveButton("填入各账号输入框", (d, w) -> {
+                    String text = input.getText().toString().trim();
+                    if (text.isEmpty()) return;
+                    String js = "(function(){var t=" + JSONObject.quote(text) + ";"
+                            + "var el=document.querySelector('textarea,[contenteditable=true]');"
+                            + "if(!el)return 'none';el.focus();"
+                            + "if(el.tagName==='TEXTAREA'){var s=Object.getOwnPropertyDescriptor("
+                            + "window.HTMLTextAreaElement.prototype,'value').set;s.call(el,t);"
+                            + "el.dispatchEvent(new Event('input',{bubbles:true}));}"
+                            + "else{document.execCommand('selectAll',false,null);"
+                            + "document.execCommand('insertText',false,t);}"
+                            + "return 'ok';})()";
+                    for (WebView view : liveViews.values()) view.evaluateJavascript(js, null);
+                    toast("已填入，请逐个账号检查后发送");
+                })
+                .setNegativeButton("取消", null).show();
+    }
+
     // ------------------------------------------------- inventory (skills)
 
     private View buildInventoryPage() {
@@ -2598,8 +2855,8 @@ public class MainActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackgroundColor(CANVAS);
         bar.setPadding(dp(4), dp(4), dp(16), dp(4));
-        TextView back = iconButton("‹", 28, "返回我的");
-        back.setOnClickListener(v -> showTab(3));
+        TextView back = iconButton("‹", 28, "返回发现");
+        back.setOnClickListener(v -> showTab(2));
         bar.addView(back);
         TextView title = label("技能 · MCP", 18, INK, true);
         bar.addView(title, new LinearLayout.LayoutParams(
@@ -2755,7 +3012,14 @@ public class MainActivity extends Activity {
         try {
             File f = new File(getFilesDir(), "accounts.json");
             if (!f.exists()) return;
-            JSONObject root = new JSONObject(readAll(new FileInputStream(f)));
+            JSONObject root;
+            try {
+                root = new JSONObject(readAll(new FileInputStream(f)));
+            } catch (Exception corrupt) {
+                File bak = new File(getFilesDir(), "accounts.json.bak");
+                if (!bak.exists()) throw corrupt;
+                root = new JSONObject(readAll(new FileInputStream(bak)));
+            }
             activeId = root.optString("activeId", null);
             JSONArray arr = root.optJSONArray("accounts");
             if (arr != null) {
@@ -2786,9 +3050,23 @@ public class MainActivity extends Activity {
                         .put("avatarFile", a.avatarFile == null ? "" : a.avatarFile));
             }
             root.put("accounts", arr);
-            try (FileOutputStream out =
-                         new FileOutputStream(new File(getFilesDir(), "accounts.json"))) {
+            File tmp = new File(getFilesDir(), "accounts.json.tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(root.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            File dest = new File(getFilesDir(), "accounts.json");
+            if (dest.exists()) {
+                try {
+                    java.nio.file.Files.copy(dest.toPath(),
+                            new File(getFilesDir(), "accounts.json.bak").toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } catch (Exception ignored) { }
+            }
+            if (!tmp.renameTo(dest)) {
+                try (FileOutputStream out = new FileOutputStream(dest)) {
+                    out.write(root.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                tmp.delete();
             }
         } catch (Exception ignored) { }
     }
@@ -2852,7 +3130,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (inventoryOpen) {
-            showTab(3);
+            showTab(2);
             return;
         }
         if (currentTab != 0) {

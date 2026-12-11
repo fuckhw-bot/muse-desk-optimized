@@ -13,12 +13,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { AppSettings, ProxyTestResult, ThemeMode, UpdateState } from '../types';
+import { assignProxiesRoundRobin, parseProxyList } from '../lib/parsers';
+import type { Account, AppSettings, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
   initialSection?: string;
   settings: AppSettings;
+  accounts: Account[];
   appVersion: string;
   totalMemoryMB: number;
   updateState: UpdateState;
@@ -38,10 +40,19 @@ function formatSpeed(bytesPerSecond?: number): string {
   return `${Math.round(bytesPerSecond / 1024)} KB/s`;
 }
 
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   initialSection = 'general',
   settings,
+  accounts,
   appVersion,
   totalMemoryMB,
   updateState,
@@ -62,10 +73,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [feedback, setFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [section, setSection] = useState(initialSection);
+  const [storage, setStorage] = useState<StorageUsage | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [webdavDraft, setWebdavDraft] = useState({
+    url: settings.webdavUrl ?? '',
+    user: settings.webdavUser ?? '',
+    password: settings.webdavPassword ?? '',
+  });
+  const [syncPassword, setSyncPassword] = useState('');
+  const [webdavBusy, setWebdavBusy] = useState('');
+  const [poolText, setPoolText] = useState('');
+  const [subUrl, setSubUrl] = useState('');
+  const [poolBusy, setPoolBusy] = useState('');
+  const [poolResults, setPoolResults] = useState<Record<string, ProxyTestResult>>({});
+  const [onlyEmptyProxy, setOnlyEmptyProxy] = useState(true);
+  useEffect(() => {
+    if (open) {
+      setWebdavDraft({
+        url: settings.webdavUrl ?? '',
+        user: settings.webdavUser ?? '',
+        password: settings.webdavPassword ?? '',
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  useEffect(() => {
+    if (open && section === 'performance') {
+      void window.museDesk.getStorageUsage().then(setStorage).catch(() => setStorage(null));
+    }
+  }, [open, section]);
   useEffect(() => { if (open) setSection(initialSection); }, [open, initialSection]);
   const categories = [
     { id: 'security', label: '账号与安全' },
     { id: 'general', label: '通用' },
+    { id: 'proxy', label: '代理池' },
     { id: 'appearance', label: '外观' },
     { id: 'performance', label: '性能与存储' },
     { id: 'update', label: '更新' },
@@ -96,7 +137,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `mh-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `ai-pro-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -112,7 +153,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `mh-backup-encrypted-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `ai-pro-backup-encrypted-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
       setFeedback('加密配置已导出（AES-256-GCM + scrypt）');
@@ -142,11 +183,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[820px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-canvas)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+      <div className="w-full max-w-[820px] max-h-[86vh] flex flex-col rounded-lg bg-[var(--wf-canvas)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
         <div className="px-7 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div>
-            <h2 className="font-editorial text-[20px] text-[var(--wf-ink)]">
-              MH <em className="italic text-[var(--wf-accent)]">多开</em> 设置中心
+            <h2 className="text-[20px] text-[var(--wf-ink)]">
+              AI Pro 设置中心
             </h2>
             <p className="text-[12.5px] text-[var(--wf-secondary)] mt-1">
               在线更新、外观材质、后台预热、代理测速与隐私安全
@@ -177,7 +218,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </nav>
         <div className="flex-1 min-w-0 px-6 py-6 overflow-y-auto space-y-6">
           {/* Software Updates */}
-          <section data-section="update" className={`${section === 'update' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
+          <section data-section="update" className={`${section === 'update' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
             <div className="flex items-center justify-between">
               <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
                 软件更新
@@ -190,7 +231,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between gap-4 py-2.5">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="font-editorial text-[15.5px] text-[var(--wf-ink)]">
+                  <span className="text-[15.5px] text-[var(--wf-ink)]">
                     {updateState.status === 'checking'
                       ? '正在检查新版本…'
                       : updateState.status === 'available'
@@ -342,7 +383,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Appearance */}
-          <section data-section="appearance" className={`${section === 'appearance' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
+          <section data-section="appearance" className={`${section === 'appearance' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
             <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
               外观与材质
             </h3>
@@ -416,10 +457,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="w-4 h-4 accent-[var(--wf-accent)]"
               />
             </label>
+
+            <div className="flex items-center justify-between gap-4 py-2.5">
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">界面字号</div>
+                <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">调整外壳根字号（账号网页缩放另行设置）</div>
+              </div>
+              <div className="p-1 rounded-md bg-[var(--wf-well)] grid grid-cols-3 gap-1">
+                {([
+                  { value: 0.9, label: '小' },
+                  { value: 1, label: '标准' },
+                  { value: 1.15, label: '大' },
+                ] as const).map((item) => (
+                  <button key={item.value} type="button"
+                    onClick={() => void onUpdateSettings({ uiFontScale: item.value })}
+                    aria-pressed={(settings.uiFontScale ?? 1) === item.value}
+                    className={`h-8 px-3.5 rounded-md text-[13px] transition-colors ${
+                      (settings.uiFontScale ?? 1) === item.value
+                        ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-semibold shadow-xs'
+                        : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
+                    }`}>
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-1">
+              <p className="text-[13px] font-medium text-[var(--wf-secondary)]">发现页管理</p>
+              <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+                <span className="text-[14px] text-[var(--wf-ink)]">隐藏「双账号分屏剧场」入口</span>
+                <input type="checkbox" checked={Boolean(settings.hideDiscoverTheater)}
+                  onChange={(e) => void onUpdateSettings({ hideDiscoverTheater: e.target.checked })}
+                  className="w-4 h-4 accent-[var(--wf-accent)]" />
+              </label>
+              <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+                <span className="text-[14px] text-[var(--wf-ink)]">隐藏「技能 · MCP」入口</span>
+                <input type="checkbox" checked={Boolean(settings.hideDiscoverSkills)}
+                  onChange={(e) => void onUpdateSettings({ hideDiscoverSkills: e.target.checked })}
+                  className="w-4 h-4 accent-[var(--wf-accent)]" />
+              </label>
+            </div>
           </section>
 
           {/* Speed & Memory Optimization */}
-          <section data-section="performance" className={`${section === 'performance' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
+          <section data-section="performance" className={`${section === 'performance' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
@@ -500,10 +582,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={(e) => void onUpdateSettings({ onlyKeepCurrentAlive: e.target.checked })}
               className="w-4 h-4 accent-[var(--wf-accent)]" />
           </label>
+
+          <div className="flex items-center justify-between gap-4 py-2.5 border-t border-[var(--wf-hairline)]">
+            <div>
+              <div className="text-[14px] text-[var(--wf-ink)]">存储占用</div>
+              <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5 tabular-nums">
+                {storage
+                  ? `数据目录 ${formatBytes(storage.totalBytes)} · 其中网页缓存 ${formatBytes(storage.cacheBytes)}`
+                  : '正在统计…'}
+              </div>
+            </div>
+            <button type="button" disabled={clearingCache}
+              onClick={async () => {
+                if (!window.confirm('清理全部账号的网页缓存？登录状态（Cookie）会保留。')) return;
+                setClearingCache(true);
+                try {
+                  const res = await window.museDesk.clearCache();
+                  setFeedback(res.ok
+                    ? `缓存已清理，释放约 ${formatBytes(res.freedBytes ?? 0)}`
+                    : res.error || '清理失败');
+                  setStorage(await window.museDesk.getStorageUsage());
+                } finally {
+                  setClearingCache(false);
+                }
+              }}
+              className="wf-press h-9 px-4 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+              {clearingCache ? '清理中…' : '清理缓存'}
+            </button>
+          </div>
           </section>
 
           {/* Desktop & Proxy */}
-          <section data-section="general" className={`${section === 'general' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
+          <section data-section="general" className={`${section === 'general' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
             <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
               桌面行为与全局代理
             </h3>
@@ -528,6 +638,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="checkbox"
                 checked={settings.muteNotifications}
                 onChange={(e) => void onUpdateSettings({ muteNotifications: e.target.checked })}
+                className="w-4 h-4 accent-[var(--wf-accent)]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">新消息提示音</div>
+                <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">后台账号有新消息（未读红点）时播放提示音</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.notificationSound)}
+                onChange={(e) => void onUpdateSettings({ notificationSound: e.target.checked })}
                 className="w-4 h-4 accent-[var(--wf-accent)]"
               />
             </label>
@@ -585,8 +708,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }`}
                   >
                     {proxyResult.ok
-                      ? `✓ ${proxyResult.latencyMs}ms${proxyResult.region ? ` · ${proxyResult.region}` : ''}${proxyResult.ip ? ` (${proxyResult.ip})` : ''}`
-                      : `✗ ${proxyResult.error || '连接失败'}`}
+                      ? `可用 ${proxyResult.latencyMs}ms${proxyResult.region ? ` · ${proxyResult.region}` : ''}${proxyResult.ip ? ` (${proxyResult.ip})` : ''}`
+                      : `不可用：${proxyResult.error || '连接失败'}`}
                   </p>
                 )}
               </div>
@@ -605,7 +728,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Privacy Lock */}
-          <section data-section="security" className={`${section === 'security' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
+          <section data-section="security" className={`${section === 'security' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
             <div className="flex items-center justify-between">
               <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
                 隐私锁保护 (PIN)
@@ -674,7 +797,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Backup */}
-          <section data-section="backup" className={`${section === 'backup' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
+          <section data-section="backup" className={`${section === 'backup' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
             <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
               配置备份与整机迁移
             </h3>
@@ -746,11 +869,215 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <p className="text-[11px] text-[var(--wf-flag)] leading-relaxed">
               完整环境 .zip 含全部登录态且未加密，等同账号凭证，请只存放在可信位置；日常迁移优先用加密配置导出。
             </p>
+            <div className="pt-3 border-t border-[var(--wf-hairline)] space-y-2">
+              <p className="text-[13px] font-medium text-[var(--wf-secondary)]">WebDAV 加密同步</p>
+              <p className="text-[11.5px] leading-relaxed text-[var(--wf-tertiary)]">
+                配置先用同步密码加密（AES-256-GCM）再上传，云端只有密文。同步密码不保存；
+                WebDAV 账号密码保存在本机配置中（导出配置时自动剔除 WebDAV 密码）。
+                地址可填目录或完整文件路径（.json/.enc 结尾）。
+              </p>
+              <input type="text" value={webdavDraft.url}
+                onChange={(e) => setWebdavDraft((d) => ({ ...d, url: e.target.value }))}
+                placeholder="https://dav.example.com/remote.php/dav/files/me/ai-pro/"
+                aria-label="WebDAV 地址"
+                className="w-full h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+              <div className="grid grid-cols-2 gap-2">
+                <input type="text" value={webdavDraft.user}
+                  onChange={(e) => setWebdavDraft((d) => ({ ...d, user: e.target.value }))}
+                  placeholder="WebDAV 用户名" aria-label="WebDAV 用户名" autoComplete="off"
+                  className="h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+                <input type="password" value={webdavDraft.password}
+                  onChange={(e) => setWebdavDraft((d) => ({ ...d, password: e.target.value }))}
+                  placeholder="WebDAV 密码" aria-label="WebDAV 密码" autoComplete="off"
+                  className="h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+              </div>
+              <input type="password" value={syncPassword}
+                onChange={(e) => setSyncPassword(e.target.value)}
+                placeholder="同步加密密码（至少 8 位，不保存）" aria-label="同步加密密码" autoComplete="off"
+                className="w-full h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={webdavBusy !== ''}
+                  onClick={async () => {
+                    await onUpdateSettings({
+                      webdavUrl: webdavDraft.url.trim(),
+                      webdavUser: webdavDraft.user.trim(),
+                      webdavPassword: webdavDraft.password,
+                    });
+                    setFeedback('WebDAV 设置已保存');
+                  }}
+                  className="wf-press h-9 px-4 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                  保存 WebDAV 设置
+                </button>
+                <button type="button" disabled={webdavBusy !== ''}
+                  onClick={async () => {
+                    setWebdavBusy('test');
+                    try {
+                      await onUpdateSettings({
+                        webdavUrl: webdavDraft.url.trim(),
+                        webdavUser: webdavDraft.user.trim(),
+                        webdavPassword: webdavDraft.password,
+                      });
+                      const res = await window.museDesk.webdavTest();
+                      setFeedback(res.ok ? 'WebDAV 连接正常' : `连接失败：${res.error || ''}`);
+                    } finally { setWebdavBusy(''); }
+                  }}
+                  className="wf-press h-9 px-4 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                  {webdavBusy === 'test' ? '测试中…' : '测试连接'}
+                </button>
+                <button type="button" disabled={webdavBusy !== '' || syncPassword.length < 8}
+                  onClick={async () => {
+                    setWebdavBusy('up');
+                    try {
+                      await onUpdateSettings({
+                        webdavUrl: webdavDraft.url.trim(),
+                        webdavUser: webdavDraft.user.trim(),
+                        webdavPassword: webdavDraft.password,
+                      });
+                      const res = await window.museDesk.webdavSyncUp(syncPassword);
+                      setFeedback(res.ok ? '加密配置已上传到 WebDAV' : `上传失败：${res.error || ''}`);
+                    } finally { setWebdavBusy(''); }
+                  }}
+                  className="wf-press h-9 px-4 rounded-md bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium disabled:opacity-50">
+                  {webdavBusy === 'up' ? '上传中…' : '加密上传'}
+                </button>
+                <button type="button" disabled={webdavBusy !== '' || syncPassword.length < 8}
+                  onClick={async () => {
+                    if (!window.confirm('从 WebDAV 下载并覆盖当前账号配置？')) return;
+                    setWebdavBusy('down');
+                    try {
+                      await onUpdateSettings({
+                        webdavUrl: webdavDraft.url.trim(),
+                        webdavUser: webdavDraft.user.trim(),
+                        webdavPassword: webdavDraft.password,
+                      });
+                      const res = await window.museDesk.webdavSyncDown(syncPassword);
+                      setFeedback(res.ok
+                        ? `已同步下载 ${res.count ?? 0} 个账号配置`
+                        : `下载失败：${res.error || ''}`);
+                    } finally { setWebdavBusy(''); }
+                  }}
+                  className="wf-press h-9 px-4 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                  {webdavBusy === 'down' ? '下载中…' : '下载并恢复'}
+                </button>
+              </div>
+            </div>
+
           </section>
-          <section data-section="about" className={`${section === 'about' ? '' : 'hidden'} space-y-2 rounded-[16px] bg-[var(--wf-list)] border border-[var(--wf-hairline)] px-5 py-4`}>
+
+          {/* Proxy pool */}
+          <section data-section="proxy" className={`${section === 'proxy' ? '' : 'hidden'} space-y-3 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
+            <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">代理池</h3>
+            <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+              粘贴多行代理（http/https/socks5，支持 host:port、user:pass@host:port、host:port:user:pass），
+              或拉取 Clash 订阅。vmess/vless/ss/trojan 等协议桌面端无客户端，会被计为不支持并跳过——
+              这类节点请先在 Clash 等本地客户端里转成 http/socks 端口再填。
+            </p>
+            <textarea value={poolText} onChange={(e) => { setPoolText(e.target.value); setPoolResults({}); }}
+              rows={5} spellCheck={false} placeholder={'http://127.0.0.1:7890\nsocks5://user:pass@1.2.3.4:1080'}
+              aria-label="代理列表"
+              className="w-full px-3 py-2.5 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text resize-y" />
+            <div className="flex items-center gap-2">
+              <input type="text" value={subUrl} onChange={(e) => setSubUrl(e.target.value)}
+                placeholder="Clash 订阅地址 https://…" aria-label="Clash 订阅地址"
+                className="flex-1 h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+              <button type="button" disabled={!subUrl.trim() || poolBusy !== ''}
+                onClick={async () => {
+                  setPoolBusy('fetch');
+                  try {
+                    const res = await window.museDesk.fetchProxySubscription(subUrl.trim());
+                    if (res.ok && res.text) {
+                      setPoolText(res.text);
+                      setPoolResults({});
+                      setFeedback('订阅已拉取，请确认下方解析结果');
+                    } else {
+                      setFeedback(res.error || '订阅拉取失败');
+                    }
+                  } finally { setPoolBusy(''); }
+                }}
+                className="wf-press h-9 px-4 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                {poolBusy === 'fetch' ? '拉取中…' : '拉取订阅'}
+              </button>
+            </div>
+            {(() => {
+              const parsed = parseProxyList(poolText);
+              if (!poolText.trim()) return null;
+              return (
+                <div className="space-y-2">
+                  <p className="text-[12.5px] text-[var(--wf-secondary)]">
+                    可用节点 {parsed.proxies.length} 个
+                    {parsed.unsupported > 0 && ` · 不支持协议 ${parsed.unsupported} 个（已跳过）`}
+                    {parsed.invalid > 0 && ` · 无效行 ${parsed.invalid}`}
+                  </p>
+                  <div className="max-h-44 overflow-y-auto space-y-1">
+                    {parsed.proxies.map((proxy) => {
+                      const r = poolResults[proxy.url];
+                      return (
+                        <div key={proxy.url} className="flex items-center gap-2 text-[12px]">
+                          <span className="flex-1 min-w-0 truncate text-[var(--wf-ink)]">{proxy.label}</span>
+                          <span className="truncate text-[var(--wf-tertiary)]">{proxy.url.replace(/\/\/[^@/]+@/, '//***@')}</span>
+                          {r && (
+                            <span className={r.ok ? 'text-[var(--wf-accent)] shrink-0' : 'text-[var(--wf-flag)] shrink-0'}>
+                              {r.ok ? `${r.latencyMs}ms${r.region ? ` · ${r.region}` : ''}` : '不可用'}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button type="button" disabled={parsed.proxies.length === 0 || poolBusy !== ''}
+                      onClick={async () => {
+                        setPoolBusy('test');
+                        try {
+                          for (const proxy of parsed.proxies) {
+                            const r = await window.museDesk.testProxy(proxy.url);
+                            setPoolResults((prev) => ({ ...prev, [proxy.url]: r }));
+                          }
+                        } finally { setPoolBusy(''); }
+                      }}
+                      className="wf-press h-9 px-4 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                      {poolBusy === 'test' ? '逐个测速中…' : '全部测速'}
+                    </button>
+                    <label className="flex items-center gap-1.5 text-[12.5px] text-[var(--wf-secondary)] cursor-pointer">
+                      <input type="checkbox" checked={onlyEmptyProxy}
+                        onChange={(e) => setOnlyEmptyProxy(e.target.checked)}
+                        className="w-4 h-4 accent-[var(--wf-accent)]" />
+                      只分配给未设置代理的账号
+                    </label>
+                    <button type="button" disabled={parsed.proxies.length === 0 || poolBusy !== ''}
+                      onClick={async () => {
+                        const targets = (accounts ?? []).filter(
+                          (a) => !onlyEmptyProxy || !a.proxyUrl.trim()
+                        );
+                        if (targets.length === 0) {
+                          setFeedback('没有可分配的账号（都已设置代理，或取消勾选后重试）');
+                          return;
+                        }
+                        if (!window.confirm(`把 ${parsed.proxies.length} 个代理轮流分配给 ${targets.length} 个账号？`)) return;
+                        setPoolBusy('assign');
+                        try {
+                          const mapping = assignProxiesRoundRobin(
+                            targets.map((a) => a.id),
+                            parsed.proxies.map((x) => x.url)
+                          );
+                          for (const [accountId, proxyUrl] of Object.entries(mapping)) {
+                            await window.museDesk.updateAccount(accountId, { proxyUrl });
+                          }
+                          setFeedback(`已轮流分配代理给 ${targets.length} 个账号`);
+                        } finally { setPoolBusy(''); }
+                      }}
+                      className="wf-press h-9 px-4 rounded-md bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium disabled:opacity-50">
+                      {poolBusy === 'assign' ? '分配中…' : '轮流分配到账号'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+          </section>
+          <section data-section="about" className={`${section === 'about' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
             <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">关于 AI Pro</h3>
             <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)]">
-              当前版本 v{appVersion}。Muse / Hark / 自定义站点多账号工作台，每位账号像好友一样独立隔离。
+              当前版本 v{appVersion}。20+ AI 平台多账号工作台，每位账号像好友一样独立隔离。
             </p>
             <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
               基于 Uki1206/muse-desk（MIT）优化；参考 ldjx7/multi-agent-account-manager

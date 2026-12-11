@@ -256,7 +256,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
               <Blocks className="w-4 h-4 text-[var(--wf-accent)]" />
             </div>
             <div>
-              <h2 className="font-editorial text-[19px] text-[var(--wf-ink)]">
+              <h2 className="text-[19px] text-[var(--wf-ink)]">
                 技能 &amp; MCP <em className="italic text-[var(--wf-accent)]">共享中心</em>
               </h2>
               <p className="text-[11.5px] text-[var(--wf-secondary)]">
@@ -570,7 +570,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
           {filtered.length === 0 ? (
             <div className="py-10 text-center space-y-2.5">
               <Sparkles className="w-8 h-8 mx-auto text-[var(--wf-tertiary)] opacity-60" />
-              <p className="font-editorial text-[16px] text-[var(--wf-ink)]">
+              <p className="text-[16px] text-[var(--wf-ink)]">
                 暂无已收录的 Skill 或 MCP
               </p>
               <p className="text-[12px] text-[var(--wf-secondary)] max-w-md mx-auto leading-relaxed">
@@ -596,7 +596,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                         >
                           {ext.kind === 'mcp' ? 'MCP' : 'Skill'}
                         </span>
-                        <span className="font-editorial text-[15px] text-[var(--wf-ink)] truncate">
+                        <span className="text-[15px] text-[var(--wf-ink)] truncate">
                           {ext.name}
                         </span>
                       </div>

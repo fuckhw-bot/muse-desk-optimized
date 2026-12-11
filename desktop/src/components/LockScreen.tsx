@@ -37,7 +37,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({ open, onUnlock }) => {
         <div className="w-12 h-12 mx-auto mb-3.5 rounded-full bg-[var(--wf-accent)] flex items-center justify-center shadow-sm">
           <Lock className="w-5 h-5 text-[var(--wf-page)]" />
         </div>
-        <h2 className="font-editorial text-[20px] text-[var(--wf-ink)]">
+        <h2 className="text-[20px] text-[var(--wf-ink)]">
           Muse<em className="italic text-[var(--wf-accent)]">Desk</em> 已锁定
         </h2>
         <p className="text-[12px] text-[var(--wf-secondary)] mt-1 mb-5">

@@ -17,6 +17,8 @@ import type {
   Account,
   AccountDraft,
   AppSettings,
+  NoteDraft,
+  NoteItem,
   SharedExtension,
   SharedExtensionDraft,
   StageBounds,
@@ -242,6 +244,21 @@ function createWindow(): void {
     viewManager.emitSnapshot();
   });
 
+  // Renderer crash recovery: reload the shell (account views are separate
+  // WebContentsViews and keep their login state), capped to avoid loops.
+  let rendererReloads = 0;
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    if (details.reason === 'clean-exit' || !mainWindow || mainWindow.isDestroyed()) return;
+    if (rendererReloads >= 3) return;
+    rendererReloads += 1;
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+    }, 500);
+  });
+  mainWindow.webContents.on('did-finish-load', () => {
+    rendererReloads = 0;
+  });
+
   mainWindow.on('close', (event) => {
     if (!isQuitting && store.getSettings().minimizeToTray) {
       event.preventDefault();
@@ -269,7 +286,7 @@ function createWindow(): void {
     ? nativeImage.createFromPath(trayPath)
     : appIcon ?? nativeImage.createEmpty();
   tray = new Tray(trayImg);
-  tray.setToolTip('AI Pro — Muse + Hark 多账号工作台');
+  tray.setToolTip('AI Pro — 20+ AI 平台多账号工作台');
   tray.on('click', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isVisible()) {
@@ -300,6 +317,50 @@ function createWindow(): void {
     void mainWindow.loadURL(devServerUrl);
   } else {
     void mainWindow.loadFile(distIndex);
+  }
+}
+
+
+function webdavTargetUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (/\.(json|enc)$/i.test(trimmed)) return trimmed;
+  return `${trimmed.replace(/\/+$/, '')}/ai-pro-config.encrypted.json`;
+}
+
+async function webdavRequest(
+  method: string,
+  body?: string
+): Promise<{ ok: boolean; status: number; text?: string; error?: string }> {
+  const settings = store.getSettings();
+  const url = (settings.webdavUrl ?? '').trim();
+  if (!url) return { ok: false, status: 0, error: '请先填写 WebDAV 地址' };
+  if (!/^https?:\/\//i.test(url)) return { ok: false, status: 0, error: 'WebDAV 地址需以 http(s):// 开头' };
+  const auth = Buffer.from(
+    `${settings.webdavUser ?? ''}:${settings.webdavPassword ?? ''}`,
+    'utf-8'
+  ).toString('base64');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const res = await fetch(webdavTargetUrl(url), {
+      method,
+      headers: {
+        Authorization: `Basic ${auth}`,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body,
+      signal: controller.signal,
+    });
+    const text = method === 'GET' ? await res.text() : undefined;
+    return { ok: res.ok, status: res.status, text, error: res.ok ? undefined : `HTTP ${res.status}` };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err instanceof Error ? err.message : 'WebDAV 请求失败',
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -474,6 +535,69 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('proxy:test', (_e, proxyUrl: string) => testProxy(proxyUrl));
+  ipcMain.handle('account:check-login-status', () => viewManager.checkAllLoginStatus());
+  ipcMain.handle('notes:add', (_e, draft: NoteDraft) => viewManager.addNote(draft));
+  ipcMain.handle('notes:update', (_e, id: string, patch: Partial<NoteItem>) =>
+    viewManager.updateNote(id, patch)
+  );
+  ipcMain.handle('notes:delete', (_e, id: string) => viewManager.deleteNote(id));
+  ipcMain.handle('storage:usage', () => viewManager.getStorageUsage());
+  ipcMain.handle('storage:clear-cache', () => viewManager.clearAllCaches());
+  ipcMain.handle('proxy:fetch-subscription', async (_e, url: string) => {
+    const trimmed = (url ?? '').trim();
+    if (!/^https?:\/\//i.test(trimmed)) {
+      return { ok: false, error: '订阅地址需以 http(s):// 开头' };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    try {
+      const res = await fetch(trimmed, {
+        headers: { 'User-Agent': 'clash.meta' },
+        signal: controller.signal,
+      });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const text = await res.text();
+      if (text.length > 2_000_000) return { ok: false, error: '订阅内容过大（>2MB）' };
+      return { ok: true, text };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '订阅拉取失败' };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  ipcMain.handle('webdav:test', async () => {
+    const res = await webdavRequest('PROPFIND');
+    // 404 = reachable + authorized, file just not uploaded yet.
+    if (res.ok || res.status === 404) return { ok: true };
+    return { ok: false, error: res.error || '连接失败' };
+  });
+  ipcMain.handle('webdav:sync-up', async (_e, syncPassword: string) => {
+    try {
+      const blob = encryptConfigJson(store.exportConfig(), syncPassword);
+      const res = await webdavRequest('PUT', blob);
+      return res.ok ? { ok: true } : { ok: false, error: res.error || '上传失败' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '加密失败' };
+    }
+  });
+  ipcMain.handle('webdav:sync-down', async (_e, syncPassword: string) => {
+    const res = await webdavRequest('GET');
+    if (!res.ok || !res.text) {
+      return { ok: false, error: res.status === 404 ? '远端还没有同步文件，请先上传' : res.error || '下载失败' };
+    }
+    try {
+      const plain = decryptConfigJson(res.text, syncPassword);
+      const imported = store.importConfig(plain);
+      if (imported.ok) {
+        const nextActive = store.getAll().activeAccountId;
+        if (nextActive) void viewManager.activateAccount(nextActive);
+        else viewManager.emitSnapshot();
+      }
+      return imported;
+    } catch {
+      return { ok: false, error: '解密失败：同步密码错误或远端文件已损坏' };
+    }
+  });
 
   ipcMain.handle('privacy:set-pin', (_e, pin: string) => {
     const clean = pin.trim();

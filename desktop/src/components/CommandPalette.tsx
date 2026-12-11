@@ -242,7 +242,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[520px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+      <div className="w-full max-w-[520px] rounded-lg bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
         <div className="px-4 h-14 border-b border-[var(--wf-hairline)] flex items-center gap-2.5">
           <Search className="w-4 h-4 text-[var(--wf-tertiary)] shrink-0" />
           <input

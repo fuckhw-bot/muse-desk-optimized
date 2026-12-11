@@ -8,6 +8,8 @@ import {
   shell,
 } from 'electron';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import os from 'node:os';
 import { accountPlatform, PLATFORM_REGISTRY } from '../src/types';
 import type {
@@ -19,10 +21,15 @@ import type {
   AppSettings,
   AppSnapshot,
   DownloadItem,
+  LoginCheckResult,
+  NoteDraft,
+  NoteItem,
   SharedExtension,
   SharedExtensionDraft,
   StageBounds,
+  StorageUsage,
 } from '../src/types';
+import { isLoginPageUrl, parseCookies, platformCookieDomains } from '../src/lib/parsers';
 import { extractAccentFromDataUrl } from './colorExtract';
 import {
   AUDIT_EXTENSIONS_PROMPT,
@@ -69,10 +76,6 @@ function normalizeUrl(raw: string): string {
     return `https://${trimmed}`;
   }
   return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
-}
-
-function isLoginPageUrl(url: string): boolean {
-  return /\/(login|signin|sign-in|auth\/login|passport)\b/i.test(url);
 }
 
 function isPlaceholderAccountName(name: string): boolean {
@@ -315,7 +318,13 @@ export class ViewManager {
       }
 
       const lower = input.key.toLowerCase();
-      if (input.key === 'Tab') {
+      if (input.key === 'ArrowDown' && !input.shift) {
+        sendAccel({ type: 'cycle-account', delta: 1 });
+      } else if (input.key === 'ArrowUp' && !input.shift) {
+        sendAccel({ type: 'cycle-account', delta: -1 });
+      } else if (lower === 's' && input.shift) {
+        sendAccel({ type: 'smart-switch' });
+      } else if (input.key === 'Tab') {
         sendAccel({ type: 'cycle-account', delta: input.shift ? -1 : 1 });
       } else if (lower === 'k' && !input.shift) {
         sendAccel({ type: 'command-palette' });
@@ -465,12 +474,14 @@ export class ViewManager {
 
       if (currentUrl.startsWith('http')) {
         if (isLoginPageUrl(currentUrl)) {
+          rt.needsLogin = true;
           if (tab.hadAuthenticatedPage) {
             rt.authExpired = true;
           }
         } else {
           tab.hadAuthenticatedPage = true;
           rt.authExpired = false;
+          rt.needsLogin = false;
           if (isActiveTab()) {
             this.scheduleProfileSync(account.id);
           }
@@ -731,11 +742,31 @@ export class ViewManager {
     return profile;
   }
 
-  public async theaterExtractLastReply(accountId: string): Promise<string | null> {
+  /** Live tab for automation, spawning (hidden) + waiting for load if needed. */
+  private async ensureAutomationTab(accountId: string): Promise<TabInstance | null> {
     const acct = this.store.getAccount(accountId);
-    if (!acct || accountPlatform(acct) !== 'muse') return null;
-    const tab = this.getActiveTab(accountId);
-    if (!tab || tab.view.webContents.isDestroyed()) return null;
+    if (!acct) return null;
+    let tab = this.getActiveTab(accountId);
+    if (!tab || tab.view.webContents.isDestroyed()) {
+      tab = await this.ensureAccountHasTab(acct);
+    }
+    const wc = tab.view.webContents;
+    if (wc.isDestroyed()) return null;
+    if (wc.isLoading()) {
+      await new Promise<void>((resolve) => {
+        const done = () => resolve();
+        wc.once('did-stop-loading', done);
+        setTimeout(done, 15_000);
+      });
+    }
+    return wc.isDestroyed() ? null : tab;
+  }
+
+  public async theaterExtractLastReply(accountId: string): Promise<string | null> {
+    // Generic composer/bubble heuristics; Muse selectors are exact,
+    // other platforms are best-effort.
+    const tab = await this.ensureAutomationTab(accountId);
+    if (!tab) return null;
     return extractLastAssistantReply(tab.view.webContents);
   }
 
@@ -744,10 +775,8 @@ export class ViewManager {
     text: string,
     autoSend: boolean
   ): Promise<boolean> {
-    const acct = this.store.getAccount(accountId);
-    if (!acct || accountPlatform(acct) !== 'muse') return false;
-    const tab = this.getActiveTab(accountId);
-    if (!tab || tab.view.webContents.isDestroyed()) return false;
+    const tab = await this.ensureAutomationTab(accountId);
+    if (!tab) return false;
     return injectTheaterMessage(tab.view.webContents, text, autoSend);
   }
 
@@ -1303,7 +1332,7 @@ export class ViewManager {
 
         if (Notification.isSupported()) {
           const n = new Notification({
-            title: 'MuseDesk 额度恢复提醒',
+            title: 'AI Pro 额度恢复提醒',
             body: `「${acct.name}」冷却倒计时已结束，点击切换回该账号`,
           });
           n.on('click', () => {
@@ -1365,61 +1394,151 @@ export class ViewManager {
   }
 
   /**
-   * Import a pasted Cookie header into ONLY this account's isolated partition.
-   * The header itself is never persisted to config, logged, or exported.
-   * This is a fallback for Google/Apple OAuth being blocked in embedded views.
+   * Import pasted cookies (Cookie header / Netscape cookies.txt / JSON
+   * array) into ONLY this account's isolated partition, filtered to the
+   * platform's domains. Cookie values are never persisted to config,
+   * logged, or exported.
    */
   public async importAccountCookies(
     accountId: string,
-    cookieHeader: string
-  ): Promise<{ ok: boolean; count?: number; error?: string }> {
+    cookieText: string
+  ): Promise<{ ok: boolean; count?: number; skipped?: number; error?: string }> {
     const account = this.store.getAccount(accountId);
     if (!account) return { ok: false, error: '账号不存在' };
     const platform = accountPlatform(account);
     const def = PLATFORM_REGISTRY.find((p) => p.id === platform);
-    let homeUrl = account.url;
-    let domain = def?.cookieDomain ?? '';
+    let homeUrl: string;
     try {
       const u = new URL(account.url);
       homeUrl = `${u.protocol}//${u.hostname}/`;
-      if (!domain) domain = u.hostname;
     } catch {
       return { ok: false, error: '账号网址无效，无法确定 Cookie 域名' };
     }
-    const pairs = cookieHeader
-      .replace(/^cookie:\s*/i, '')
-      .split(';')
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) => {
-        const eq = part.indexOf('=');
-        return eq > 0 ? { name: part.slice(0, eq).trim(), value: part.slice(eq + 1).trim() } : null;
-      })
-      .filter((x): x is { name: string; value: string } => Boolean(x?.name));
-    if (pairs.length === 0) return { ok: false, error: '未解析到 Cookie，请粘贴完整的 Cookie 请求头' };
+    const allowed = platformCookieDomains(platform, def?.cookieDomain ?? '', account.url);
+    const { cookies, skipped } = parseCookies(cookieText, allowed);
+    if (cookies.length === 0) {
+      return {
+        ok: false,
+        skipped,
+        error: skipped > 0
+          ? `解析到的 ${skipped} 条 Cookie 域名不属于该平台，已全部跳过`
+          : '未解析到 Cookie，请粘贴 Cookie 请求头、cookies.txt 或 JSON 数组',
+      };
+    }
     const ses = session.fromPartition(this.getPartition(accountId));
     let count = 0;
-    for (const pair of pairs) {
+    for (const cookie of cookies) {
       try {
+        const host = cookie.domain.replace(/^\./, '');
         await ses.cookies.set({
-          url: homeUrl,
-          name: pair.name,
-          value: pair.value,
-          domain,
-          path: '/',
-          secure: homeUrl.startsWith('https:'),
-          httpOnly: false,
-          expirationDate: Math.floor(Date.now() / 1000) + 180 * 24 * 3600,
+          url: `https://${host}/`,
+          name: cookie.name,
+          value: cookie.value,
+          domain: cookie.domain,
+          path: cookie.path || '/',
+          secure: cookie.secure || homeUrl.startsWith('https:'),
+          httpOnly: cookie.httpOnly,
+          expirationDate:
+            cookie.expirationDate ??
+            Math.floor(Date.now() / 1000) + 180 * 24 * 3600,
         });
         count += 1;
       } catch { /* skip malformed cookie */ }
     }
-    if (count === 0) return { ok: false, error: 'Cookie 写入失败，请检查格式' };
+    if (count === 0) return { ok: false, skipped, error: 'Cookie 写入失败，请检查格式' };
     const tab = this.getActiveTab(accountId);
     if (tab && !tab.view.webContents.isDestroyed()) {
       void tab.view.webContents.loadURL(normalizeUrl(account.url));
     }
-    return { ok: true, count };
+    return { ok: true, count, skipped };
+  }
+
+  /** Manual health check: live views sitting on a login page -> 待登录. */
+  public checkAllLoginStatus(): LoginCheckResult {
+    let checked = 0;
+    let needsLogin = 0;
+    let sleeping = 0;
+    for (const acct of this.store.getAccounts()) {
+      const tab = this.getActiveTab(acct.id);
+      const rt = this.runtime.get(acct.id);
+      if (!tab || tab.view.webContents.isDestroyed()) {
+        sleeping += 1;
+        continue;
+      }
+      checked += 1;
+      const url = tab.view.webContents.getURL() || tab.url;
+      const onLogin = isLoginPageUrl(url);
+      if (rt) {
+        rt.needsLogin = onLogin;
+        if (onLogin && tab.hadAuthenticatedPage) rt.authExpired = true;
+      }
+      if (onLogin) needsLogin += 1;
+    }
+    this.emitSnapshot();
+    return { checked, needsLogin, sleeping };
+  }
+
+  public addNote(draft: NoteDraft): NoteItem {
+    const note = this.store.addNote(draft);
+    this.emitSnapshot();
+    return note;
+  }
+
+  public updateNote(id: string, patch: Partial<NoteItem>): void {
+    this.store.updateNote(id, patch);
+    this.emitSnapshot();
+  }
+
+  public deleteNote(id: string): void {
+    this.store.deleteNote(id);
+    this.emitSnapshot();
+  }
+
+  private dirSizeBytes(dir: string): number {
+    let total = 0;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return 0;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      try {
+        if (entry.isDirectory()) total += this.dirSizeBytes(full);
+        else if (entry.isFile()) total += fs.statSync(full).size;
+      } catch { /* file vanished mid-scan */ }
+    }
+    return total;
+  }
+
+  public async getStorageUsage(): Promise<StorageUsage> {
+    const totalBytes = this.dirSizeBytes(app.getPath('userData'));
+    let cacheBytes = 0;
+    try {
+      cacheBytes += await session.defaultSession.getCacheSize();
+    } catch { /* ignore */ }
+    for (const acct of this.store.getAccounts()) {
+      try {
+        cacheBytes += await session.fromPartition(this.getPartition(acct.id)).getCacheSize();
+      } catch { /* ignore */ }
+    }
+    return { totalBytes, cacheBytes };
+  }
+
+  /** Clear HTTP caches only; cookies / login state are kept. */
+  public async clearAllCaches(): Promise<{ ok: boolean; freedBytes?: number; error?: string }> {
+    try {
+      const before = (await this.getStorageUsage()).cacheBytes;
+      await session.defaultSession.clearCache();
+      for (const acct of this.store.getAccounts()) {
+        await session.fromPartition(this.getPartition(acct.id)).clearCache();
+      }
+      const after = (await this.getStorageUsage()).cacheBytes;
+      return { ok: true, freedBytes: Math.max(0, before - after) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '清理缓存失败' };
+    }
   }
 
   public async createAccount(draft: AccountDraft): Promise<Account> {
@@ -1666,6 +1785,7 @@ export class ViewManager {
       runtime: runtimeObj,
       settings: all.settings,
       extensions: all.extensions ?? [],
+      notes: all.notes ?? [],
       activeAccountId: all.activeAccountId,
       split: all.split,
       resolvedTheme,

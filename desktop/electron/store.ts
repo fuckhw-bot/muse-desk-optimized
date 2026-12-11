@@ -3,10 +3,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { accountPlatform } from '../src/types';
+import { checkPersistedConfig } from '../src/lib/parsers';
 import type {
   Account,
   AccountDraft,
   AppSettings,
+  NoteDraft,
+  NoteItem,
   SharedExtension,
   SharedExtensionDraft,
   SplitState,
@@ -18,6 +21,7 @@ export interface PersistedConfig {
   accounts: Account[];
   settings: AppSettings;
   extensions: SharedExtension[];
+  notes: NoteItem[];
   activeAccountId: string | null;
   split: SplitState;
   windowBounds: WindowBounds;
@@ -40,6 +44,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   dynamicAccent: true,
   maxActiveAccounts: 6,
   onlyKeepCurrentAlive: false,
+  uiFontScale: 1,
+  notificationSound: false,
+  hideDiscoverTheater: false,
+  hideDiscoverSkills: false,
+  webdavUrl: '',
+  webdavUser: '',
+  webdavPassword: '',
 };
 
 export const DEFAULT_SPLIT: SplitState = {
@@ -97,7 +108,9 @@ export class ConfigStore {
     try {
       if (fs.existsSync(this.filePath)) {
         const raw = fs.readFileSync(this.filePath, 'utf-8');
-        const parsed = JSON.parse(raw) as Partial<PersistedConfig>;
+        const check = checkPersistedConfig(raw);
+        if (!check.ok) throw new Error(`config corrupt: ${check.reason}`);
+        const parsed = check.parsed as Partial<PersistedConfig>;
         const accounts = (Array.isArray(parsed.accounts) ? parsed.accounts : []).map(
           (a) => ({ ...a, platform: accountPlatform(a) })
         );
@@ -105,6 +118,7 @@ export class ConfigStore {
         const extensions: SharedExtension[] = Array.isArray(parsed.extensions)
           ? parsed.extensions
           : [];
+        const notes: NoteItem[] = Array.isArray(parsed.notes) ? parsed.notes : [];
         const split: SplitState = { ...DEFAULT_SPLIT, ...(parsed.split ?? {}) };
         const windowBounds: WindowBounds = {
           width: 1320,
@@ -120,6 +134,7 @@ export class ConfigStore {
           accounts,
           settings,
           extensions,
+          notes,
           activeAccountId,
           split,
           windowBounds,
@@ -140,6 +155,7 @@ export class ConfigStore {
       accounts: starter,
       settings: { ...DEFAULT_SETTINGS },
       extensions: [],
+      notes: [],
       activeAccountId: starter[0].id,
       split: { ...DEFAULT_SPLIT, primaryId: starter[0].id, secondaryId: starter[1].id },
       windowBounds: { width: 1320, height: 840 },
@@ -277,16 +293,57 @@ export class ConfigStore {
   }
 
   exportConfig(): string {
+    const { webdavPassword: _stripped, ...safeSettings } = this.data.settings;
     return JSON.stringify(
       {
         version: 1,
         accounts: this.data.accounts,
-        settings: this.data.settings,
+        settings: safeSettings,
         extensions: this.data.extensions ?? [],
+        notes: this.data.notes ?? [],
       },
       null,
       2
     );
+  }
+
+  getNotes(): NoteItem[] {
+    return this.data.notes ?? [];
+  }
+
+  addNote(draft: NoteDraft): NoteItem {
+    const now = Date.now();
+    const note: NoteItem = {
+      title: draft.title ?? '',
+      body: draft.body ?? '',
+      tags: Array.isArray(draft.tags) ? draft.tags : [],
+      pinned: Boolean(draft.pinned),
+      id: crypto.randomUUID(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.data.notes = [note, ...(this.data.notes ?? [])];
+    this.persist();
+    return note;
+  }
+
+  updateNote(id: string, patch: Partial<NoteItem>): NoteItem | undefined {
+    let updated: NoteItem | undefined;
+    this.data.notes = (this.data.notes ?? []).map((n) => {
+      if (n.id !== id) return n;
+      updated = { ...n, ...patch, id: n.id, createdAt: n.createdAt, updatedAt: Date.now() };
+      return updated;
+    });
+    if (updated) this.persist();
+    return updated;
+  }
+
+  deleteNote(id: string): boolean {
+    const prev = this.data.notes?.length ?? 0;
+    this.data.notes = (this.data.notes ?? []).filter((n) => n.id !== id);
+    if (this.data.notes.length === prev) return false;
+    this.persist();
+    return true;
   }
 
   getExtensions(): SharedExtension[] {
@@ -393,6 +450,7 @@ export class ConfigStore {
         accounts?: Partial<Account>[];
         settings?: Partial<AppSettings>;
         extensions?: SharedExtension[];
+        notes?: NoteItem[];
       };
       if (!Array.isArray(parsed.accounts)) {
         return { ok: false, error: '配置文件中缺少 accounts 数组' };
@@ -433,6 +491,19 @@ export class ConfigStore {
       }
       if (Array.isArray(parsed.extensions)) {
         this.data.extensions = parsed.extensions;
+      }
+      if (Array.isArray(parsed.notes)) {
+        this.data.notes = parsed.notes.filter(
+          (n) => n && typeof n.title === 'string' && typeof n.body === 'string'
+        ).map((n) => ({
+          id: typeof n.id === 'string' && n.id ? n.id : crypto.randomUUID(),
+          title: n.title,
+          body: n.body,
+          tags: Array.isArray(n.tags) ? n.tags.filter((t) => typeof t === 'string') : [],
+          pinned: Boolean(n.pinned),
+          createdAt: typeof n.createdAt === 'number' ? n.createdAt : Date.now(),
+          updatedAt: typeof n.updatedAt === 'number' ? n.updatedAt : Date.now(),
+        }));
       }
       this.data.activeAccountId = imported[0]?.id ?? null;
       this.data.split = {

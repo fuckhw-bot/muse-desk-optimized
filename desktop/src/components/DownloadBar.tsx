@@ -29,7 +29,7 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
   const accountNameMap = new Map(accounts.map((a) => [a.id, a.name]));
 
   return (
-    <div className="mt-2 px-3.5 py-2 rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-xs shrink-0">
+    <div className="px-3.5 py-2 bg-[var(--wf-list)] border-t border-[var(--wf-hairline)] shrink-0">
       <div className="flex items-center justify-between mb-1.5">
         <span className="text-[11.5px] font-medium text-[var(--wf-secondary)]">
           最近下载 ({downloads.length})

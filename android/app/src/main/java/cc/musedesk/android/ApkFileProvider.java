@@ -88,6 +88,8 @@ public class ApkFileProvider extends ContentProvider {
     }
 
     @Override public String getType(Uri uri) {
+        String name = uri.getLastPathSegment();
+        if (name != null && name.endsWith(".jpg")) return "image/jpeg";
         return "application/vnd.android.package-archive";
     }
     @Override public Uri insert(Uri uri, ContentValues values) { return null; }

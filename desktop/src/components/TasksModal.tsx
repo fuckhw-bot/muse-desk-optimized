@@ -40,7 +40,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
               <CalendarClock className="w-4 h-4 text-[var(--wf-accent)]" />
             </div>
             <div>
-              <h2 className="font-editorial text-[19px] text-[var(--wf-ink)]">
+              <h2 className="text-[19px] text-[var(--wf-ink)]">
                 预定任务<em className="italic text-[var(--wf-accent)]">日程看板</em>
               </h2>
               <p className="text-[11.5px] text-[var(--wf-secondary)]">
@@ -61,7 +61,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
           {accountsWithTasks.length === 0 ? (
             <div className="py-10 text-center space-y-2">
               <CalendarClock className="w-8 h-8 mx-auto text-[var(--wf-tertiary)] opacity-60" />
-              <p className="font-editorial text-[16px] text-[var(--wf-ink)]">
+              <p className="text-[16px] text-[var(--wf-ink)]">
                 暂未采集到预定任务
               </p>
               <p className="text-[12px] text-[var(--wf-secondary)] max-w-xs mx-auto leading-relaxed">
@@ -85,7 +85,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
                     ) : (
                       <DefaultMuseAvatar color={acct.color} size={24} className="rounded-lg" />
                     )}
-                    <span className="font-editorial text-[15px] text-[var(--wf-ink)]">
+                    <span className="text-[15px] text-[var(--wf-ink)]">
                       {acct.name}
                     </span>
                   </div>

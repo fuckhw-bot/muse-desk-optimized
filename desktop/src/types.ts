@@ -188,6 +188,8 @@ export interface AccountRuntimeState {
   activeTabId: string | null;
   memoryMB?: number;
   authExpired: boolean;
+  /** Live view is sitting on a login page (manual health check / navigation). */
+  needsLogin?: boolean;
   profileSyncing?: boolean;
   errorMessage?: string;
 }
@@ -209,6 +211,38 @@ export interface AppSettings {
   dynamicAccent: boolean;
   maxActiveAccounts?: number;
   onlyKeepCurrentAlive?: boolean;
+  /** Renderer root font scale: 0.9 / 1 / 1.15. */
+  uiFontScale?: number;
+  notificationSound?: boolean;
+  hideDiscoverTheater?: boolean;
+  hideDiscoverSkills?: boolean;
+  webdavUrl?: string;
+  webdavUser?: string;
+  /** Stored locally only; stripped from config export. Sync password is never stored. */
+  webdavPassword?: string;
+}
+
+export interface NoteItem {
+  id: string;
+  title: string;
+  body: string;
+  tags: string[];
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type NoteDraft = Omit<NoteItem, 'id' | 'createdAt' | 'updatedAt'>;
+
+export interface StorageUsage {
+  totalBytes: number;
+  cacheBytes: number;
+}
+
+export interface LoginCheckResult {
+  checked: number;
+  needsLogin: number;
+  sleeping: number;
 }
 
 export interface SplitState {
@@ -249,6 +283,7 @@ export interface AppSnapshot {
   runtime: Record<string, AccountRuntimeState>;
   settings: AppSettings;
   extensions: SharedExtension[];
+  notes: NoteItem[];
   activeAccountId: string | null;
   split: SplitState;
   resolvedTheme: 'light' | 'dark';
@@ -291,6 +326,7 @@ export interface UpdateState {
 export type AcceleratorCommand =
   | { type: 'switch-index'; index: number }
   | { type: 'cycle-account'; delta: 1 | -1 }
+  | { type: 'smart-switch' }
   | { type: 'command-palette' }
   | { type: 'find' }
   | { type: 'toggle-split' }
@@ -319,7 +355,19 @@ export interface MuseDeskAPI {
   hibernateInactive: () => Promise<void>;
   clearAccountSession: (id: string) => Promise<void>;
   syncAccountProfile: (accountId: string) => Promise<{ name?: string; avatarUrl?: string } | null>;
-  importAccountCookies: (accountId: string, cookieHeader: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
+  importAccountCookies: (accountId: string, cookieText: string) => Promise<{ ok: boolean; count?: number; skipped?: number; error?: string }>;
+  checkAllLoginStatus: () => Promise<LoginCheckResult>;
+
+  addNote: (draft: NoteDraft) => Promise<NoteItem>;
+  updateNote: (id: string, patch: Partial<NoteItem>) => Promise<void>;
+  deleteNote: (id: string) => Promise<void>;
+
+  getStorageUsage: () => Promise<StorageUsage>;
+  clearCache: () => Promise<{ ok: boolean; freedBytes?: number; error?: string }>;
+  fetchProxySubscription: (url: string) => Promise<{ ok: boolean; text?: string; error?: string }>;
+  webdavTest: () => Promise<{ ok: boolean; error?: string }>;
+  webdavSyncUp: (syncPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  webdavSyncDown: (syncPassword: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
 
   setSplitEnabled: (enabled: boolean, secondaryId?: string | null) => Promise<void>;
   setFocusedPane: (pane: 'primary' | 'secondary') => Promise<void>;

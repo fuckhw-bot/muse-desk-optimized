@@ -24,8 +24,8 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // electron/main.ts
 var import_electron9 = require("electron");
-var import_node_fs3 = __toESM(require("node:fs"));
-var import_node_path3 = __toESM(require("node:path"));
+var import_node_fs4 = __toESM(require("node:fs"));
+var import_node_path4 = __toESM(require("node:path"));
 
 // electron/menu.ts
 var import_electron = require("electron");
@@ -435,7 +435,7 @@ function escapePsLiteral(val) {
   return val.replace(/'/g, "''");
 }
 async function backupEnvironment(mainWindow2) {
-  const defaultName = `MH-Env-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.zip`;
+  const defaultName = `AI-Pro-Env-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.zip`;
   const saveRes = await import_electron2.dialog.showSaveDialog(mainWindow2, {
     title: "\u5BFC\u51FA\u5B8C\u6574\u73AF\u5883\u5907\u4EFD\uFF08\u542B\u8D26\u53F7\u914D\u7F6E\u4E0E\u767B\u5F55\u72B6\u6001\uFF09",
     defaultPath: import_node_path.default.join(import_electron2.app.getPath("documents"), defaultName),
@@ -445,7 +445,7 @@ async function backupEnvironment(mainWindow2) {
     return { ok: false };
   }
   const userData = import_electron2.app.getPath("userData");
-  const tempRoot = import_node_fs.default.mkdtempSync(import_node_path.default.join(import_node_os.default.tmpdir(), "mh-backup-"));
+  const tempRoot = import_node_fs.default.mkdtempSync(import_node_path.default.join(import_node_os.default.tmpdir(), "ai-pro-backup-"));
   try {
     const cfgSrc = import_node_path.default.join(userData, "musedesk-config.json");
     if (import_node_fs.default.existsSync(cfgSrc)) {
@@ -603,6 +603,159 @@ var import_electron4 = require("electron");
 var import_node_crypto3 = __toESM(require("node:crypto"));
 var import_node_fs2 = __toESM(require("node:fs"));
 var import_node_path2 = __toESM(require("node:path"));
+
+// src/lib/parsers.ts
+var EXTRA_COOKIE_DOMAINS = {
+  // Muse login flows also set Meta-domain cookies.
+  muse: [".meta.com"],
+  metaai: [".meta.com", ".facebook.com"],
+  gemini: [".google.com"],
+  copilot: [".microsoft.com", ".live.com"],
+  wenxin: [".baidu.com"],
+  yuanbao: [".tencent.com", ".qq.com"],
+  doubao: [".bytedance.com"]
+};
+function platformCookieDomains(platform, registryDomain, accountUrl) {
+  const domains = /* @__PURE__ */ new Set();
+  const add = (d) => {
+    const clean = d.trim().toLowerCase();
+    if (clean) domains.add(clean.startsWith(".") ? clean : `.${clean}`);
+  };
+  if (registryDomain) add(registryDomain);
+  for (const d of EXTRA_COOKIE_DOMAINS[platform] ?? []) add(d);
+  try {
+    add(new URL(accountUrl).hostname);
+  } catch {
+  }
+  return [...domains];
+}
+function domainAllowed(cookieDomain, allowed) {
+  if (allowed.length === 0) return true;
+  const host = cookieDomain.trim().toLowerCase().replace(/^\./, "");
+  if (!host) return true;
+  return allowed.some((a) => {
+    const base = a.replace(/^\./, "");
+    return host === base || host.endsWith(`.${base}`);
+  });
+}
+function normalizeCookie(raw, fallbackDomain) {
+  const name = typeof raw.name === "string" ? raw.name.trim() : "";
+  if (!name) return null;
+  const value = typeof raw.value === "string" ? raw.value : String(raw.value ?? "");
+  const domain = typeof raw.domain === "string" && raw.domain.trim() ? raw.domain.trim().toLowerCase() : fallbackDomain;
+  const exp = typeof raw.expirationDate === "number" && raw.expirationDate > 0 ? Math.floor(raw.expirationDate) : void 0;
+  return {
+    name,
+    value,
+    domain,
+    path: typeof raw.path === "string" && raw.path ? raw.path : "/",
+    secure: Boolean(raw.secure),
+    httpOnly: Boolean(raw.httpOnly),
+    expirationDate: exp
+  };
+}
+function parseCookies(text, allowedDomains) {
+  const trimmed = (text ?? "").trim();
+  if (!trimmed) return { cookies: [], skipped: 0, format: "empty" };
+  const fallbackDomain = allowedDomains[0] ?? "";
+  const finish = (list, format) => {
+    const cookies = [];
+    let skipped = 0;
+    for (const c of list) {
+      if (!c) continue;
+      if (!domainAllowed(c.domain, allowedDomains)) {
+        skipped += 1;
+        continue;
+      }
+      cookies.push(c);
+    }
+    return { cookies, skipped, format };
+  };
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed.cookies) ? parsed.cookies : null;
+      if (arr) {
+        return finish(
+          arr.map(
+            (item) => item && typeof item === "object" ? normalizeCookie(item, fallbackDomain) : null
+          ),
+          "json"
+        );
+      }
+    } catch {
+    }
+  }
+  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim());
+  const netscapeLines = lines.filter(
+    (l) => l.split("	").length >= 7 && !l.startsWith("# ") && l !== "# Netscape HTTP Cookie File"
+  );
+  if (netscapeLines.length > 0 && netscapeLines.length >= lines.filter((l) => !l.startsWith("#")).length) {
+    return finish(
+      netscapeLines.map((line) => {
+        let httpOnly = false;
+        let body = line;
+        if (body.startsWith("#HttpOnly_")) {
+          httpOnly = true;
+          body = body.slice("#HttpOnly_".length);
+        }
+        const parts = body.split("	");
+        if (parts.length < 7) return null;
+        const [domain, , path5, secure, expiry, name, ...rest] = parts;
+        const expNum = Number(expiry);
+        return normalizeCookie(
+          {
+            name,
+            value: rest.join("	"),
+            domain,
+            path: path5,
+            secure: /^true$/i.test(secure),
+            httpOnly,
+            expirationDate: expNum > 0 ? expNum : void 0
+          },
+          fallbackDomain
+        );
+      }),
+      "netscape"
+    );
+  }
+  const headerLines = lines.map((l) => l.replace(/^cookie:\s*/i, "")).filter((l) => l.includes("="));
+  const headerText = headerLines.join("; ");
+  const pairs = headerText.split(";").map((part) => part.trim()).filter(Boolean).map((part) => {
+    const eq = part.indexOf("=");
+    if (eq <= 0) return null;
+    return normalizeCookie(
+      { name: part.slice(0, eq).trim(), value: part.slice(eq + 1).trim() },
+      fallbackDomain
+    );
+  });
+  return finish(pairs, "header");
+}
+function isLoginPageUrl(url) {
+  return /\/(login|signin|sign-in|auth\/login|passport|accounts\/login)\b/i.test(url);
+}
+function checkPersistedConfig(raw) {
+  if (!raw.trim()) return { ok: false, reason: "empty" };
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: "invalid-json" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, reason: "not-an-object" };
+  }
+  const obj = parsed;
+  if (obj.accounts !== void 0 && !Array.isArray(obj.accounts)) {
+    return { ok: false, reason: "accounts-not-array" };
+  }
+  if (obj.settings !== void 0 && (typeof obj.settings !== "object" || obj.settings === null)) {
+    return { ok: false, reason: "settings-not-object" };
+  }
+  return { ok: true, parsed: obj };
+}
+
+// electron/store.ts
 var DEFAULT_SETTINGS = {
   theme: "light",
   sidebarCollapsed: false,
@@ -619,7 +772,14 @@ var DEFAULT_SETTINGS = {
   preloadAccounts: true,
   dynamicAccent: true,
   maxActiveAccounts: 6,
-  onlyKeepCurrentAlive: false
+  onlyKeepCurrentAlive: false,
+  uiFontScale: 1,
+  notificationSound: false,
+  hideDiscoverTheater: false,
+  hideDiscoverSkills: false,
+  webdavUrl: "",
+  webdavUser: "",
+  webdavPassword: ""
 };
 var DEFAULT_SPLIT = {
   enabled: false,
@@ -672,12 +832,15 @@ var ConfigStore = class {
     try {
       if (import_node_fs2.default.existsSync(this.filePath)) {
         const raw = import_node_fs2.default.readFileSync(this.filePath, "utf-8");
-        const parsed = JSON.parse(raw);
+        const check = checkPersistedConfig(raw);
+        if (!check.ok) throw new Error(`config corrupt: ${check.reason}`);
+        const parsed = check.parsed;
         const accounts = (Array.isArray(parsed.accounts) ? parsed.accounts : []).map(
           (a) => ({ ...a, platform: accountPlatform(a) })
         );
         const settings = { ...DEFAULT_SETTINGS, ...parsed.settings ?? {} };
         const extensions = Array.isArray(parsed.extensions) ? parsed.extensions : [];
+        const notes = Array.isArray(parsed.notes) ? parsed.notes : [];
         const split = { ...DEFAULT_SPLIT, ...parsed.split ?? {} };
         const windowBounds = {
           width: 1320,
@@ -690,6 +853,7 @@ var ConfigStore = class {
           accounts,
           settings,
           extensions,
+          notes,
           activeAccountId,
           split,
           windowBounds
@@ -709,6 +873,7 @@ var ConfigStore = class {
       accounts: starter,
       settings: { ...DEFAULT_SETTINGS },
       extensions: [],
+      notes: [],
       activeAccountId: starter[0].id,
       split: { ...DEFAULT_SPLIT, primaryId: starter[0].id, secondaryId: starter[1].id },
       windowBounds: { width: 1320, height: 840 }
@@ -825,16 +990,53 @@ var ConfigStore = class {
     this.persist();
   }
   exportConfig() {
+    const { webdavPassword: _stripped, ...safeSettings } = this.data.settings;
     return JSON.stringify(
       {
         version: 1,
         accounts: this.data.accounts,
-        settings: this.data.settings,
-        extensions: this.data.extensions ?? []
+        settings: safeSettings,
+        extensions: this.data.extensions ?? [],
+        notes: this.data.notes ?? []
       },
       null,
       2
     );
+  }
+  getNotes() {
+    return this.data.notes ?? [];
+  }
+  addNote(draft) {
+    const now = Date.now();
+    const note = {
+      title: draft.title ?? "",
+      body: draft.body ?? "",
+      tags: Array.isArray(draft.tags) ? draft.tags : [],
+      pinned: Boolean(draft.pinned),
+      id: import_node_crypto3.default.randomUUID(),
+      createdAt: now,
+      updatedAt: now
+    };
+    this.data.notes = [note, ...this.data.notes ?? []];
+    this.persist();
+    return note;
+  }
+  updateNote(id, patch) {
+    let updated;
+    this.data.notes = (this.data.notes ?? []).map((n) => {
+      if (n.id !== id) return n;
+      updated = { ...n, ...patch, id: n.id, createdAt: n.createdAt, updatedAt: Date.now() };
+      return updated;
+    });
+    if (updated) this.persist();
+    return updated;
+  }
+  deleteNote(id) {
+    const prev = this.data.notes?.length ?? 0;
+    this.data.notes = (this.data.notes ?? []).filter((n) => n.id !== id);
+    if (this.data.notes.length === prev) return false;
+    this.persist();
+    return true;
   }
   getExtensions() {
     return this.data.extensions ?? [];
@@ -953,6 +1155,19 @@ var ConfigStore = class {
       }
       if (Array.isArray(parsed.extensions)) {
         this.data.extensions = parsed.extensions;
+      }
+      if (Array.isArray(parsed.notes)) {
+        this.data.notes = parsed.notes.filter(
+          (n) => n && typeof n.title === "string" && typeof n.body === "string"
+        ).map((n) => ({
+          id: typeof n.id === "string" && n.id ? n.id : import_node_crypto3.default.randomUUID(),
+          title: n.title,
+          body: n.body,
+          tags: Array.isArray(n.tags) ? n.tags.filter((t) => typeof t === "string") : [],
+          pinned: Boolean(n.pinned),
+          createdAt: typeof n.createdAt === "number" ? n.createdAt : Date.now(),
+          updatedAt: typeof n.updatedAt === "number" ? n.updatedAt : Date.now()
+        }));
       }
       this.data.activeAccountId = imported[0]?.id ?? null;
       this.data.split = {
@@ -1201,6 +1416,8 @@ var UpdateService = class {
 // electron/viewManager.ts
 var import_electron8 = require("electron");
 var import_node_crypto4 = __toESM(require("node:crypto"));
+var import_node_fs3 = __toESM(require("node:fs"));
+var import_node_path3 = __toESM(require("node:path"));
 var import_node_os2 = __toESM(require("node:os"));
 
 // electron/colorExtract.ts
@@ -2281,9 +2498,6 @@ function normalizeUrl(raw) {
   }
   return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
 }
-function isLoginPageUrl(url) {
-  return /\/(login|signin|sign-in|auth\/login|passport)\b/i.test(url);
-}
 function isPlaceholderAccountName(name) {
   const t = name.trim();
   return /^(Muse\s+\d+|主力号|备用号|新\s*Muse\s*账号|整理邮件)$/i.test(t) || /^Muse[，,\-\s]/i.test(t) || /助你办妥/i.test(t);
@@ -2476,7 +2690,13 @@ var ViewManager = class {
         return;
       }
       const lower = input.key.toLowerCase();
-      if (input.key === "Tab") {
+      if (input.key === "ArrowDown" && !input.shift) {
+        sendAccel({ type: "cycle-account", delta: 1 });
+      } else if (input.key === "ArrowUp" && !input.shift) {
+        sendAccel({ type: "cycle-account", delta: -1 });
+      } else if (lower === "s" && input.shift) {
+        sendAccel({ type: "smart-switch" });
+      } else if (input.key === "Tab") {
         sendAccel({ type: "cycle-account", delta: input.shift ? -1 : 1 });
       } else if (lower === "k" && !input.shift) {
         sendAccel({ type: "command-palette" });
@@ -2608,12 +2828,14 @@ var ViewManager = class {
       if (!rt) return;
       if (currentUrl.startsWith("http")) {
         if (isLoginPageUrl(currentUrl)) {
+          rt.needsLogin = true;
           if (tab.hadAuthenticatedPage) {
             rt.authExpired = true;
           }
         } else {
           tab.hadAuthenticatedPage = true;
           rt.authExpired = false;
+          rt.needsLogin = false;
           if (isActiveTab()) {
             this.scheduleProfileSync(account.id);
           }
@@ -2820,18 +3042,33 @@ var ViewManager = class {
     }
     return profile;
   }
-  async theaterExtractLastReply(accountId) {
+  /** Live tab for automation, spawning (hidden) + waiting for load if needed. */
+  async ensureAutomationTab(accountId) {
     const acct = this.store.getAccount(accountId);
-    if (!acct || accountPlatform(acct) !== "muse") return null;
-    const tab = this.getActiveTab(accountId);
-    if (!tab || tab.view.webContents.isDestroyed()) return null;
+    if (!acct) return null;
+    let tab = this.getActiveTab(accountId);
+    if (!tab || tab.view.webContents.isDestroyed()) {
+      tab = await this.ensureAccountHasTab(acct);
+    }
+    const wc = tab.view.webContents;
+    if (wc.isDestroyed()) return null;
+    if (wc.isLoading()) {
+      await new Promise((resolve) => {
+        const done = () => resolve();
+        wc.once("did-stop-loading", done);
+        setTimeout(done, 15e3);
+      });
+    }
+    return wc.isDestroyed() ? null : tab;
+  }
+  async theaterExtractLastReply(accountId) {
+    const tab = await this.ensureAutomationTab(accountId);
+    if (!tab) return null;
     return extractLastAssistantReply(tab.view.webContents);
   }
   async theaterSendText(accountId, text, autoSend) {
-    const acct = this.store.getAccount(accountId);
-    if (!acct || accountPlatform(acct) !== "muse") return false;
-    const tab = this.getActiveTab(accountId);
-    if (!tab || tab.view.webContents.isDestroyed()) return false;
+    const tab = await this.ensureAutomationTab(accountId);
+    if (!tab) return false;
     return injectTheaterMessage(tab.view.webContents, text, autoSend);
   }
   async theaterNewSideChat(accountId) {
@@ -3302,7 +3539,7 @@ var ViewManager = class {
         updated = true;
         if (import_electron8.Notification.isSupported()) {
           const n = new import_electron8.Notification({
-            title: "MuseDesk \u989D\u5EA6\u6062\u590D\u63D0\u9192",
+            title: "AI Pro \u989D\u5EA6\u6062\u590D\u63D0\u9192",
             body: `\u300C${acct.name}\u300D\u51B7\u5374\u5012\u8BA1\u65F6\u5DF2\u7ED3\u675F\uFF0C\u70B9\u51FB\u5207\u6362\u56DE\u8BE5\u8D26\u53F7`
           });
           n.on("click", () => {
@@ -3356,53 +3593,141 @@ var ViewManager = class {
     this.emitSnapshot();
   }
   /**
-   * Import a pasted Cookie header into ONLY this account's isolated partition.
-   * The header itself is never persisted to config, logged, or exported.
-   * This is a fallback for Google/Apple OAuth being blocked in embedded views.
+   * Import pasted cookies (Cookie header / Netscape cookies.txt / JSON
+   * array) into ONLY this account's isolated partition, filtered to the
+   * platform's domains. Cookie values are never persisted to config,
+   * logged, or exported.
    */
-  async importAccountCookies(accountId, cookieHeader) {
+  async importAccountCookies(accountId, cookieText) {
     const account = this.store.getAccount(accountId);
     if (!account) return { ok: false, error: "\u8D26\u53F7\u4E0D\u5B58\u5728" };
     const platform = accountPlatform(account);
     const def = PLATFORM_REGISTRY.find((p) => p.id === platform);
-    let homeUrl = account.url;
-    let domain = def?.cookieDomain ?? "";
+    let homeUrl;
     try {
       const u = new URL(account.url);
       homeUrl = `${u.protocol}//${u.hostname}/`;
-      if (!domain) domain = u.hostname;
     } catch {
       return { ok: false, error: "\u8D26\u53F7\u7F51\u5740\u65E0\u6548\uFF0C\u65E0\u6CD5\u786E\u5B9A Cookie \u57DF\u540D" };
     }
-    const pairs = cookieHeader.replace(/^cookie:\s*/i, "").split(";").map((part) => part.trim()).filter(Boolean).map((part) => {
-      const eq = part.indexOf("=");
-      return eq > 0 ? { name: part.slice(0, eq).trim(), value: part.slice(eq + 1).trim() } : null;
-    }).filter((x) => Boolean(x?.name));
-    if (pairs.length === 0) return { ok: false, error: "\u672A\u89E3\u6790\u5230 Cookie\uFF0C\u8BF7\u7C98\u8D34\u5B8C\u6574\u7684 Cookie \u8BF7\u6C42\u5934" };
+    const allowed = platformCookieDomains(platform, def?.cookieDomain ?? "", account.url);
+    const { cookies, skipped } = parseCookies(cookieText, allowed);
+    if (cookies.length === 0) {
+      return {
+        ok: false,
+        skipped,
+        error: skipped > 0 ? `\u89E3\u6790\u5230\u7684 ${skipped} \u6761 Cookie \u57DF\u540D\u4E0D\u5C5E\u4E8E\u8BE5\u5E73\u53F0\uFF0C\u5DF2\u5168\u90E8\u8DF3\u8FC7` : "\u672A\u89E3\u6790\u5230 Cookie\uFF0C\u8BF7\u7C98\u8D34 Cookie \u8BF7\u6C42\u5934\u3001cookies.txt \u6216 JSON \u6570\u7EC4"
+      };
+    }
     const ses = import_electron8.session.fromPartition(this.getPartition(accountId));
     let count = 0;
-    for (const pair of pairs) {
+    for (const cookie of cookies) {
       try {
+        const host = cookie.domain.replace(/^\./, "");
         await ses.cookies.set({
-          url: homeUrl,
-          name: pair.name,
-          value: pair.value,
-          domain,
-          path: "/",
-          secure: homeUrl.startsWith("https:"),
-          httpOnly: false,
-          expirationDate: Math.floor(Date.now() / 1e3) + 180 * 24 * 3600
+          url: `https://${host}/`,
+          name: cookie.name,
+          value: cookie.value,
+          domain: cookie.domain,
+          path: cookie.path || "/",
+          secure: cookie.secure || homeUrl.startsWith("https:"),
+          httpOnly: cookie.httpOnly,
+          expirationDate: cookie.expirationDate ?? Math.floor(Date.now() / 1e3) + 180 * 24 * 3600
         });
         count += 1;
       } catch {
       }
     }
-    if (count === 0) return { ok: false, error: "Cookie \u5199\u5165\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u683C\u5F0F" };
+    if (count === 0) return { ok: false, skipped, error: "Cookie \u5199\u5165\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u683C\u5F0F" };
     const tab = this.getActiveTab(accountId);
     if (tab && !tab.view.webContents.isDestroyed()) {
       void tab.view.webContents.loadURL(normalizeUrl(account.url));
     }
-    return { ok: true, count };
+    return { ok: true, count, skipped };
+  }
+  /** Manual health check: live views sitting on a login page -> 待登录. */
+  checkAllLoginStatus() {
+    let checked = 0;
+    let needsLogin = 0;
+    let sleeping = 0;
+    for (const acct of this.store.getAccounts()) {
+      const tab = this.getActiveTab(acct.id);
+      const rt = this.runtime.get(acct.id);
+      if (!tab || tab.view.webContents.isDestroyed()) {
+        sleeping += 1;
+        continue;
+      }
+      checked += 1;
+      const url = tab.view.webContents.getURL() || tab.url;
+      const onLogin = isLoginPageUrl(url);
+      if (rt) {
+        rt.needsLogin = onLogin;
+        if (onLogin && tab.hadAuthenticatedPage) rt.authExpired = true;
+      }
+      if (onLogin) needsLogin += 1;
+    }
+    this.emitSnapshot();
+    return { checked, needsLogin, sleeping };
+  }
+  addNote(draft) {
+    const note = this.store.addNote(draft);
+    this.emitSnapshot();
+    return note;
+  }
+  updateNote(id, patch) {
+    this.store.updateNote(id, patch);
+    this.emitSnapshot();
+  }
+  deleteNote(id) {
+    this.store.deleteNote(id);
+    this.emitSnapshot();
+  }
+  dirSizeBytes(dir) {
+    let total = 0;
+    let entries;
+    try {
+      entries = import_node_fs3.default.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return 0;
+    }
+    for (const entry of entries) {
+      const full = import_node_path3.default.join(dir, entry.name);
+      try {
+        if (entry.isDirectory()) total += this.dirSizeBytes(full);
+        else if (entry.isFile()) total += import_node_fs3.default.statSync(full).size;
+      } catch {
+      }
+    }
+    return total;
+  }
+  async getStorageUsage() {
+    const totalBytes = this.dirSizeBytes(import_electron8.app.getPath("userData"));
+    let cacheBytes = 0;
+    try {
+      cacheBytes += await import_electron8.session.defaultSession.getCacheSize();
+    } catch {
+    }
+    for (const acct of this.store.getAccounts()) {
+      try {
+        cacheBytes += await import_electron8.session.fromPartition(this.getPartition(acct.id)).getCacheSize();
+      } catch {
+      }
+    }
+    return { totalBytes, cacheBytes };
+  }
+  /** Clear HTTP caches only; cookies / login state are kept. */
+  async clearAllCaches() {
+    try {
+      const before = (await this.getStorageUsage()).cacheBytes;
+      await import_electron8.session.defaultSession.clearCache();
+      for (const acct of this.store.getAccounts()) {
+        await import_electron8.session.fromPartition(this.getPartition(acct.id)).clearCache();
+      }
+      const after = (await this.getStorageUsage()).cacheBytes;
+      return { ok: true, freedBytes: Math.max(0, before - after) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "\u6E05\u7406\u7F13\u5B58\u5931\u8D25" };
+    }
   }
   async createAccount(draft) {
     const extracted = draft.avatarUrl ? extractAccentFromDataUrl(draft.avatarUrl) : null;
@@ -3606,6 +3931,7 @@ var ViewManager = class {
       runtime: runtimeObj,
       settings: all.settings,
       extensions: all.extensions ?? [],
+      notes: all.notes ?? [],
       activeAccountId: all.activeAccountId,
       split: all.split,
       resolvedTheme,
@@ -3698,7 +4024,7 @@ var ViewManager = class {
 // electron/main.ts
 import_electron9.app.setName("AI Pro");
 try {
-  import_electron9.app.setPath("userData", import_node_path3.default.join(import_electron9.app.getPath("appData"), "MuseDesk"));
+  import_electron9.app.setPath("userData", import_node_path4.default.join(import_electron9.app.getPath("appData"), "MuseDesk"));
 } catch {
 }
 var mainWindow = null;
@@ -3715,12 +4041,12 @@ var preMiniState = null;
 var currentGlobalShortcut = "";
 function resolveAssetPath(filename) {
   const candidates = [
-    import_node_path3.default.join(import_electron9.app.getAppPath(), "assets", filename),
-    import_node_path3.default.join(process.resourcesPath ?? "", "assets", filename),
-    import_node_path3.default.join(__dirname, "..", "assets", filename)
+    import_node_path4.default.join(import_electron9.app.getAppPath(), "assets", filename),
+    import_node_path4.default.join(process.resourcesPath ?? "", "assets", filename),
+    import_node_path4.default.join(__dirname, "..", "assets", filename)
   ];
   for (const candidate of candidates) {
-    if (import_node_fs3.default.existsSync(candidate)) return candidate;
+    if (import_node_fs4.default.existsSync(candidate)) return candidate;
   }
   return candidates[0];
 }
@@ -3804,7 +4130,7 @@ function createWindow() {
   const settings = store.getSettings();
   const isDark = settings.theme === "dark" || settings.theme === "system" && import_electron9.nativeTheme.shouldUseDarkColors;
   const iconPath = resolveAssetPath("icon.png");
-  const appIcon = import_node_fs3.default.existsSync(iconPath) ? import_electron9.nativeImage.createFromPath(iconPath) : void 0;
+  const appIcon = import_node_fs4.default.existsSync(iconPath) ? import_electron9.nativeImage.createFromPath(iconPath) : void 0;
   mainWindow = new import_electron9.BrowserWindow({
     width: savedBounds.width || 1320,
     height: savedBounds.height || 840,
@@ -3820,7 +4146,7 @@ function createWindow() {
     icon: appIcon,
     backgroundColor: isDark ? "#150E07" : "#F5EFE1",
     webPreferences: {
-      preload: import_node_path3.default.join(__dirname, "preload.js"),
+      preload: import_node_path4.default.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true
@@ -3871,6 +4197,18 @@ function createWindow() {
     saveBounds();
     viewManager.emitSnapshot();
   });
+  let rendererReloads = 0;
+  mainWindow.webContents.on("render-process-gone", (_e, details) => {
+    if (details.reason === "clean-exit" || !mainWindow || mainWindow.isDestroyed()) return;
+    if (rendererReloads >= 3) return;
+    rendererReloads += 1;
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+    }, 500);
+  });
+  mainWindow.webContents.on("did-finish-load", () => {
+    rendererReloads = 0;
+  });
   mainWindow.on("close", (event) => {
     if (!isQuitting && store.getSettings().minimizeToTray) {
       event.preventDefault();
@@ -3891,9 +4229,9 @@ function createWindow() {
     updateService.scheduleStartupCheck(settings.autoCheckUpdates);
   });
   const trayPath = resolveAssetPath("tray-icon.png");
-  const trayImg = import_node_fs3.default.existsSync(trayPath) ? import_electron9.nativeImage.createFromPath(trayPath) : appIcon ?? import_electron9.nativeImage.createEmpty();
+  const trayImg = import_node_fs4.default.existsSync(trayPath) ? import_electron9.nativeImage.createFromPath(trayPath) : appIcon ?? import_electron9.nativeImage.createEmpty();
   tray = new import_electron9.Tray(trayImg);
-  tray.setToolTip("AI Pro \u2014 Muse + Hark \u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
+  tray.setToolTip("AI Pro \u2014 20+ AI \u5E73\u53F0\u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
   tray.on("click", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isVisible()) {
@@ -3921,13 +4259,51 @@ function createWindow() {
   }
   registerGlobalToggleShortcut(settings.globalShortcut);
   const devServerUrl = process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5173";
-  const distIndex = import_node_path3.default.join(__dirname, "..", "dist", "index.html");
-  if (!import_electron9.app.isPackaged && !import_node_fs3.default.existsSync(distIndex)) {
+  const distIndex = import_node_path4.default.join(__dirname, "..", "dist", "index.html");
+  if (!import_electron9.app.isPackaged && !import_node_fs4.default.existsSync(distIndex)) {
     void mainWindow.loadURL(devServerUrl);
   } else if (!import_electron9.app.isPackaged && process.argv.includes("--dev")) {
     void mainWindow.loadURL(devServerUrl);
   } else {
     void mainWindow.loadFile(distIndex);
+  }
+}
+function webdavTargetUrl(rawUrl) {
+  const trimmed = rawUrl.trim();
+  if (/\.(json|enc)$/i.test(trimmed)) return trimmed;
+  return `${trimmed.replace(/\/+$/, "")}/ai-pro-config.encrypted.json`;
+}
+async function webdavRequest(method, body) {
+  const settings = store.getSettings();
+  const url = (settings.webdavUrl ?? "").trim();
+  if (!url) return { ok: false, status: 0, error: "\u8BF7\u5148\u586B\u5199 WebDAV \u5730\u5740" };
+  if (!/^https?:\/\//i.test(url)) return { ok: false, status: 0, error: "WebDAV \u5730\u5740\u9700\u4EE5 http(s):// \u5F00\u5934" };
+  const auth = Buffer.from(
+    `${settings.webdavUser ?? ""}:${settings.webdavPassword ?? ""}`,
+    "utf-8"
+  ).toString("base64");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2e4);
+  try {
+    const res = await fetch(webdavTargetUrl(url), {
+      method,
+      headers: {
+        Authorization: `Basic ${auth}`,
+        ...body ? { "Content-Type": "application/json" } : {}
+      },
+      body,
+      signal: controller.signal
+    });
+    const text = method === "GET" ? await res.text() : void 0;
+    return { ok: res.ok, status: res.status, text, error: res.ok ? void 0 : `HTTP ${res.status}` };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err instanceof Error ? err.message : "WebDAV \u8BF7\u6C42\u5931\u8D25"
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 function registerIpcHandlers() {
@@ -4109,6 +4485,69 @@ function registerIpcHandlers() {
     (_e, accountId, minutes, label) => viewManager.setAccountCooldown(accountId, minutes, label)
   );
   import_electron9.ipcMain.handle("proxy:test", (_e, proxyUrl) => testProxy(proxyUrl));
+  import_electron9.ipcMain.handle("account:check-login-status", () => viewManager.checkAllLoginStatus());
+  import_electron9.ipcMain.handle("notes:add", (_e, draft) => viewManager.addNote(draft));
+  import_electron9.ipcMain.handle(
+    "notes:update",
+    (_e, id, patch) => viewManager.updateNote(id, patch)
+  );
+  import_electron9.ipcMain.handle("notes:delete", (_e, id) => viewManager.deleteNote(id));
+  import_electron9.ipcMain.handle("storage:usage", () => viewManager.getStorageUsage());
+  import_electron9.ipcMain.handle("storage:clear-cache", () => viewManager.clearAllCaches());
+  import_electron9.ipcMain.handle("proxy:fetch-subscription", async (_e, url) => {
+    const trimmed = (url ?? "").trim();
+    if (!/^https?:\/\//i.test(trimmed)) {
+      return { ok: false, error: "\u8BA2\u9605\u5730\u5740\u9700\u4EE5 http(s):// \u5F00\u5934" };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2e4);
+    try {
+      const res = await fetch(trimmed, {
+        headers: { "User-Agent": "clash.meta" },
+        signal: controller.signal
+      });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const text = await res.text();
+      if (text.length > 2e6) return { ok: false, error: "\u8BA2\u9605\u5185\u5BB9\u8FC7\u5927\uFF08>2MB\uFF09" };
+      return { ok: true, text };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "\u8BA2\u9605\u62C9\u53D6\u5931\u8D25" };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  import_electron9.ipcMain.handle("webdav:test", async () => {
+    const res = await webdavRequest("PROPFIND");
+    if (res.ok || res.status === 404) return { ok: true };
+    return { ok: false, error: res.error || "\u8FDE\u63A5\u5931\u8D25" };
+  });
+  import_electron9.ipcMain.handle("webdav:sync-up", async (_e, syncPassword) => {
+    try {
+      const blob = encryptConfigJson(store.exportConfig(), syncPassword);
+      const res = await webdavRequest("PUT", blob);
+      return res.ok ? { ok: true } : { ok: false, error: res.error || "\u4E0A\u4F20\u5931\u8D25" };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "\u52A0\u5BC6\u5931\u8D25" };
+    }
+  });
+  import_electron9.ipcMain.handle("webdav:sync-down", async (_e, syncPassword) => {
+    const res = await webdavRequest("GET");
+    if (!res.ok || !res.text) {
+      return { ok: false, error: res.status === 404 ? "\u8FDC\u7AEF\u8FD8\u6CA1\u6709\u540C\u6B65\u6587\u4EF6\uFF0C\u8BF7\u5148\u4E0A\u4F20" : res.error || "\u4E0B\u8F7D\u5931\u8D25" };
+    }
+    try {
+      const plain = decryptConfigJson(res.text, syncPassword);
+      const imported = store.importConfig(plain);
+      if (imported.ok) {
+        const nextActive = store.getAll().activeAccountId;
+        if (nextActive) void viewManager.activateAccount(nextActive);
+        else viewManager.emitSnapshot();
+      }
+      return imported;
+    } catch {
+      return { ok: false, error: "\u89E3\u5BC6\u5931\u8D25\uFF1A\u540C\u6B65\u5BC6\u7801\u9519\u8BEF\u6216\u8FDC\u7AEF\u6587\u4EF6\u5DF2\u635F\u574F" };
+    }
+  });
   import_electron9.ipcMain.handle("privacy:set-pin", (_e, pin) => {
     const clean = pin.trim();
     if (!clean) return;

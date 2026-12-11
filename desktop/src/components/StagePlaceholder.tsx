@@ -68,7 +68,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
   return (
     <div
       ref={stageRef}
-      className="relative flex-1 min-w-0 min-h-0 rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden flex items-center justify-center"
+      className="relative flex-1 min-w-0 min-h-0 bg-[var(--wf-page)] overflow-hidden flex items-center justify-center"
     >
       {showFrostedBackdrop && backdropImage && (
         <img
@@ -84,10 +84,10 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
             <DefaultMuseAvatar color="sage" size={56} className="rounded-[14px] shadow-sm" />
           </div>
           <p className="text-[11px] font-medium uppercase tracking-[1.4px] text-[var(--wf-accent)] mb-1.5">
-            WARM FOLIO · MUSE WORKSPACE
+            AI PRO · 20+ AI 平台
           </p>
-          <h2 className="font-editorial text-[24px] leading-tight text-[var(--wf-ink)] mb-2">
-            欢迎来到 Muse<em className="italic text-[var(--wf-accent)]">Desk</em>
+          <h2 className="text-[24px] leading-tight text-[var(--wf-ink)] mb-2">
+            欢迎来到 AI Pro
           </h2>
           <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)] mb-5">
             每位朋友拥有完全独立的会话与本地存储空间，登录后会自动同步形象与名称。
@@ -108,7 +108,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
           <div className="w-11 h-11 mx-auto mb-3.5 rounded-full bg-[var(--wf-flag)]/12 flex items-center justify-center">
             <AlertCircle className="w-5 h-5 text-[var(--wf-flag)]" />
           </div>
-          <h3 className="font-editorial text-[20px] text-[var(--wf-ink)] mb-1">
+          <h3 className="text-[20px] text-[var(--wf-ink)] mb-1">
             「{activeAccount.name}」页面未能打开
           </h3>
           <p className="text-[12px] text-[var(--wf-tertiary)] mb-5 break-all">
@@ -148,7 +148,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
             )}
           </div>
           <div>
-            <p className="font-editorial text-[17px] text-[var(--wf-ink)]">
+            <p className="text-[17px] text-[var(--wf-ink)]">
               {activeRuntime?.status === 'sleeping'
                 ? `正在唤醒「${activeAccount.name}」…`
                 : `正在打开「${activeAccount.name}」…`}

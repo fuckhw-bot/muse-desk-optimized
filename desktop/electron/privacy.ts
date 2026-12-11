@@ -68,7 +68,7 @@ function escapePsLiteral(val: string): string {
 export async function backupEnvironment(
   mainWindow: BrowserWindow
 ): Promise<{ ok: boolean; path?: string; error?: string }> {
-  const defaultName = `MH-Env-${new Date().toISOString().slice(0, 10)}.zip`;
+  const defaultName = `AI-Pro-Env-${new Date().toISOString().slice(0, 10)}.zip`;
   const saveRes = await dialog.showSaveDialog(mainWindow, {
     title: '导出完整环境备份（含账号配置与登录状态）',
     defaultPath: path.join(app.getPath('documents'), defaultName),
@@ -80,7 +80,7 @@ export async function backupEnvironment(
   }
 
   const userData = app.getPath('userData');
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-backup-'));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-pro-backup-'));
 
   try {
     const cfgSrc = path.join(userData, 'musedesk-config.json');

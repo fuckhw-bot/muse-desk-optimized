@@ -60,7 +60,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
         ) : (
           <DefaultMuseAvatar color={acct.color} size={16} className="rounded-full" />
         )}
-        <span className="font-editorial text-[13px] truncate">{acct.name}</span>
+        <span className="text-[13px] truncate">{acct.name}</span>
         <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">
           {PLATFORM_LABEL[accountPlatform(acct)]}
         </span>

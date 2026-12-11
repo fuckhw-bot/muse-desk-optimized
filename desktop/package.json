@@ -1,7 +1,7 @@
 {
   "name": "muse-desk",
-  "version": "1.7.0",
-  "description": "AI Pro — Muse + Hark multi-account workspace",
+  "version": "1.7.1",
+  "description": "AI Pro — 20+ AI platform multi-account workspace",
   "main": "dist-electron/main.js",
   "repository": "https://github.com/fuckhw-bot/muse-desk-optimized.git",
   "author": "AI Pro",

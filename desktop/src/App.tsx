@@ -12,6 +12,11 @@ import { TabStrip } from './components/TabStrip';
 import { TasksModal } from './components/TasksModal';
 import { ExtensionsModal } from './components/ExtensionsModal';
 import { TheaterBar } from './components/TheaterBar';
+import { BroadcastModal } from './components/BroadcastModal';
+import { NotesModal } from './components/NotesModal';
+import { OverviewModal } from './components/OverviewModal';
+import { pickSmartSwitch } from './lib/parsers';
+import { accountPlatform } from './types';
 import { TitleBar } from './components/TitleBar';
 import { ACCENT_PALETTES } from './constants';
 import type {
@@ -40,10 +45,13 @@ export const App: React.FC = () => {
   const [tasksModalOpen, setTasksModalOpen] = useState(false);
   const [extensionsModalOpen, setExtensionsModalOpen] = useState(false);
   const [theaterOpen, setTheaterOpen] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.7.0',
+    currentVersion: '1.7.1',
     canAutoInstall: false,
   });
 
@@ -56,7 +64,10 @@ export const App: React.FC = () => {
     settingsModalOpen ||
     commandPaletteOpen ||
     tasksModalOpen ||
-    extensionsModalOpen;
+    extensionsModalOpen ||
+    overviewOpen ||
+    notesOpen ||
+    broadcastOpen;
 
   // Apply resolved theme and Mica attributes to root element
   useEffect(() => {
@@ -64,6 +75,47 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute('data-theme', snapshot.resolvedTheme);
     document.documentElement.setAttribute('data-mica', snapshot.micaActive ? 'true' : 'false');
   }, [snapshot?.resolvedTheme, snapshot?.micaActive]);
+
+  // UI font scale (3档) on renderer root
+  useEffect(() => {
+    const scale = snapshot?.settings.uiFontScale ?? 1;
+    document.documentElement.style.fontSize = `${16 * scale}px`;
+  }, [snapshot?.settings.uiFontScale]);
+
+  // Notification sound: beep when a background account gains unread.
+  const prevUnreadRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!snapshot) return;
+    const nowUnread = new Set(
+      Object.entries(snapshot.runtime ?? {})
+        .filter(([, rt]) => rt?.hasUnread)
+        .map(([id]) => id)
+    );
+    const gained = [...nowUnread].some((id) => !prevUnreadRef.current.has(id));
+    prevUnreadRef.current = nowUnread;
+    if (
+      gained &&
+      snapshot.settings.notificationSound &&
+      !snapshot.settings.muteNotifications
+    ) {
+      try {
+        const Ctx = window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (Ctx) {
+          const ctx = new Ctx();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.frequency.value = 880;
+          gain.gain.setValueAtTime(0.08, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+          osc.connect(gain).connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.4);
+          osc.onended = () => void ctx.close();
+        }
+      } catch { /* audio unavailable */ }
+    }
+  }, [snapshot]);
 
   // Toggle native WebContentsView visibility when any modal overlay or lock screen is open
   useEffect(() => {
@@ -101,6 +153,22 @@ export const App: React.FC = () => {
         const nextIdx =
           (base + cmd.delta + snap.accounts.length) % snap.accounts.length;
         void window.museDesk.activateAccount(snap.accounts[nextIdx].id);
+        break;
+      }
+      case 'smart-switch': {
+        const lastActive: Record<string, number> = {};
+        for (const a of snap.accounts) lastActive[a.id] = snap.runtime[a.id]?.lastActiveAt ?? 0;
+        const targetId = pickSmartSwitch(
+          snap.accounts.map((a) => ({
+            id: a.id,
+            platform: accountPlatform(a),
+            createdAt: a.createdAt,
+            cooldownUntil: a.cooldownUntil,
+          })),
+          lastActive,
+          snap.activeAccountId
+        );
+        if (targetId) void window.museDesk.activateAccount(targetId);
         break;
       }
       case 'command-palette':
@@ -223,7 +291,16 @@ export const App: React.FC = () => {
       }
 
       const lower = e.key.toLowerCase();
-      if (e.key === 'Tab') {
+      if (e.key === 'ArrowDown' && !e.shiftKey) {
+        e.preventDefault();
+        handleAccelerator({ type: 'cycle-account', delta: 1 });
+      } else if (e.key === 'ArrowUp' && !e.shiftKey) {
+        e.preventDefault();
+        handleAccelerator({ type: 'cycle-account', delta: -1 });
+      } else if (lower === 's' && e.shiftKey) {
+        e.preventDefault();
+        handleAccelerator({ type: 'smart-switch' });
+      } else if (e.key === 'Tab') {
         e.preventDefault();
         handleAccelerator({ type: 'cycle-account', delta: e.shiftKey ? -1 : 1 });
       } else if (lower === 'k' && !e.shiftKey) {
@@ -331,14 +408,6 @@ export const App: React.FC = () => {
     );
   }, [snapshot]);
 
-  const totalTaskCount = useMemo(() => {
-    if (!snapshot) return 0;
-    return snapshot.accounts.reduce(
-      (sum, a) => sum + (a.scheduledTasks?.length ?? 0),
-      0
-    );
-  }, [snapshot]);
-
   // Dynamic Portrait Accent per focused Muse
   useEffect(() => {
     const rootStyle = document.documentElement.style;
@@ -407,8 +476,6 @@ export const App: React.FC = () => {
         isAlwaysOnTop={snapshot.isAlwaysOnTop}
         isMiniMode={snapshot.isMiniMode}
         hasPin={Boolean(snapshot.settings.pinHash)}
-        totalTaskCount={totalTaskCount}
-        extensionsCount={snapshot.extensions?.length ?? 0}
         updateDownloadedVersion={
           updateState.status === 'downloaded' ? updateState.latestVersion : undefined
         }
@@ -426,12 +493,6 @@ export const App: React.FC = () => {
         onOpenCommandPalette={() =>
           void openModalWithBackdrop(() => setCommandPaletteOpen(true))
         }
-        onOpenTasks={() =>
-          void openModalWithBackdrop(() => setTasksModalOpen(true))
-        }
-        onOpenExtensions={() =>
-          void openModalWithBackdrop(() => setExtensionsModalOpen(true))
-        }
         onToggleSplit={(secondaryId) =>
           void window.museDesk.setSplitEnabled(!snapshot.split.enabled, secondaryId)
         }
@@ -442,11 +503,7 @@ export const App: React.FC = () => {
         onInstallUpdate={() => window.museDesk.installUpdate()}
       />
 
-      <div
-        className={`flex-1 min-h-0 flex pb-4 gap-3 ${
-          snapshot.isMiniMode ? 'px-3' : 'pr-4'
-        }`}
-      >
+      <div className="flex-1 min-h-0 flex">
         {!snapshot.isMiniMode && (
           <Sidebar
             accounts={snapshot.accounts}
@@ -480,6 +537,16 @@ export const App: React.FC = () => {
             onOpenCommandPalette={() =>
               void openModalWithBackdrop(() => setCommandPaletteOpen(true))
             }
+            onSmartSwitch={() => handleAccelerator({ type: 'smart-switch' })}
+            onOpenOverview={() =>
+              void openModalWithBackdrop(() => setOverviewOpen(true))
+            }
+            onOpenNotes={() => void openModalWithBackdrop(() => setNotesOpen(true))}
+            onOpenBroadcast={() =>
+              void openModalWithBackdrop(() => setBroadcastOpen(true))
+            }
+            hideDiscoverTheater={Boolean(snapshot.settings.hideDiscoverTheater)}
+            hideDiscoverSkills={Boolean(snapshot.settings.hideDiscoverSkills)}
           />
         )}
 
@@ -576,6 +643,7 @@ export const App: React.FC = () => {
         open={settingsModalOpen}
         initialSection={settingsSection}
         settings={snapshot.settings}
+        accounts={snapshot.accounts ?? []}
         appVersion={snapshot.appVersion}
         totalMemoryMB={totalMemoryMB}
         updateState={updateState}
@@ -641,6 +709,29 @@ export const App: React.FC = () => {
         extensions={snapshot.extensions ?? []}
         onClose={() => setExtensionsModalOpen(false)}
         onSelectAccount={(id) => void window.museDesk.activateAccount(id)}
+      />
+
+      <OverviewModal
+        open={overviewOpen}
+        accounts={snapshot.accounts ?? []}
+        runtime={snapshot.runtime ?? {}}
+        activeAccountId={snapshot.activeAccountId}
+        onClose={() => setOverviewOpen(false)}
+        onSelectAccount={(id) => void window.museDesk.activateAccount(id)}
+      />
+
+      <NotesModal
+        open={notesOpen}
+        notes={snapshot.notes ?? []}
+        activeAccountId={focusedAccount?.id ?? snapshot.activeAccountId}
+        activeAccountName={focusedAccount?.note?.trim() || focusedAccount?.name || ''}
+        onClose={() => setNotesOpen(false)}
+      />
+
+      <BroadcastModal
+        open={broadcastOpen}
+        accounts={snapshot.accounts ?? []}
+        onClose={() => setBroadcastOpen(false)}
       />
 
       <LockScreen
