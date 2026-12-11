@@ -1,6 +1,6 @@
 # MH 多开 for Android
 
-Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.2），源自桌面版 [Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）的产品思路与 Warm Folio 暖纸视觉。
+Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.3），源自桌面版 [Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）的产品思路与 Warm Folio 暖纸视觉。
 
 ## 功能
 
@@ -26,13 +26,13 @@ Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.2），源自�
 - App 不读取、不保存账号密码；用户粘贴的 Cookie 只写入该账号 profile，不写入账号文件、不导出。
 - `allowBackup=false`，避免登录态随系统备份外泄。
 
-## 安装调试包
+## 安装
 
-1. 把 `MuseDesk-Android-debug.apk` 传到手机。
+1. 把 `MH-Android.apk` 传到手机。
 2. 点击安装，按系统提示允许「安装未知应用」（不同品牌入口在设置→应用→特殊权限）。
-3. 打开后默认有 Muse 1 / Muse 2 两个账号位，点账号在页面内登录即可；长按账号可管理。
+3. 打开后点「＋」添加朋友（Muse / Hark / 自定义站点），在页面内登录即可；长按账号可管理。
 
-调试包使用 Android debug 签名，仅供自用测试；正式分发需换自己的发布签名。
+**签名与一次性迁移**：1.6.3 起本地构建与 GitHub Actions 统一使用同一把发布签名密钥。此前装过 debug 签名包（本地手动包或旧 CI 包）的用户，覆盖安装 1.6.3 会报签名冲突，需**先卸载旧版再安装 1.6.3 一次**（卸载会清掉本机账号与登录态）；之后在线更新同签名，可直接覆盖升级。发布 keystore 必须备份好——丢失后将永远无法发布可覆盖升级的包。
 
 ## 从源码构建
 
@@ -41,7 +41,9 @@ Muse / Hark / 自定义站点多账号工作台的安卓版（1.6.2），源自�
 ```bash
 cd android
 ./gradlew assembleDebug
-# 产物：app/build/outputs/apk/debug/app-debug.apk
+# 产物：app/build/outputs/apk/debug/app-debug.apk（debug 签名，仅本地调试，不可发布）
+# 发布：注入 MH_KEYSTORE_PATH / MH_KEYSTORE_PASSWORD / MH_KEY_ALIAS / MH_KEY_PASSWORD
+# 后 ./gradlew assembleRelease，产物 app/build/outputs/apk/release/app-release.apk
 ```
 
 受限网络环境下的手动构建（本仓库的调试包即由此产出，依赖 aapt2/javac/d8/apksigner）：
@@ -49,10 +51,11 @@ cd android
 ```bash
 cd android
 ./build-manual.sh   # 需要 toolchain/ 下的 JDK、SDK 与 webkit.aar，见脚本注释
-# 产物：dist/MH-Android-debug.apk
+# 存在 ../.signing/ 发布密钥时自动用统一发布签名；否则回退 debug 签名并警告
+# 产物：../dist/MH-Android.apk
 ```
 
-GitHub Actions 的 `android.yml` 会在云端用标准方式构建并上传 APK artifact，打 tag 时附到 Release。
+GitHub Actions 的 `android.yml` 会在云端构建并上传 APK artifact，打 tag 时附到 Release；tag 构建必须配置签名 secrets（`ANDROID_KEYSTORE_BASE64` 等），缺失时直接失败，拒绝发布异签名包。
 
 ## 后续完整版计划
 
@@ -61,7 +64,7 @@ GitHub Actions 的 `android.yml` 会在云端用标准方式构建并上传 APK 
 - 头像/名称自动同步、随头像动态配色
 - 账号拖拽排序、置顶、冷却倒计时通知
 - 技能/MCP 清单的结构化浏览与一键同步到账号（需桌面端配合）
-- 正式签名与应用商店上架材料
+- 应用商店上架材料
 
 ## 未验证事项
 

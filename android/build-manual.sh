@@ -1,6 +1,8 @@
 #!/bin/bash
-# Manual debug-APK build without Gradle (for restricted-network VMs).
-# Normal builds should use ./gradlew assembleDebug (see README).
+# Manual APK build without Gradle (for restricted-network VMs).
+# Signs with the unified release key in ../.signing/ when present (same key
+# CI uses, so in-app updates install over); otherwise falls back to a local
+# debug key with a warning. Normal builds should use Gradle (see README).
 set -euo pipefail
 cd "$(dirname "$0")"
 TC="$PWD/toolchain"
@@ -24,12 +26,26 @@ javac -encoding UTF-8 -source 17 -target 17 -cp "$PLATFORM:$OUT/webkit/classes.j
   $(find "$OUT/classes" -name '*.class') "$OUT/webkit/classes.jar"
 cd "$OUT/dex" && zip -q ../app-unsigned.apk classes.dex && cd "$OLDPWD"
 "$BT/zipalign" -f 4 "$OUT/app-unsigned.apk" "$OUT/app-aligned.apk"
-if [ ! -f "$TC/debug.keystore" ]; then
-  keytool -genkeypair -keystore "$TC/debug.keystore" -storepass android \
-    -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
-    -validity 10000 -dname "CN=Android Debug,O=MuseDesk,C=CN" >/dev/null 2>&1
+SIGNING_DIR="$PWD/../.signing"
+mkdir -p dist ../dist
+if [ -f "$SIGNING_DIR/mh-release.jks" ] && [ -f "$SIGNING_DIR/signing.properties" ]; then
+  # shellcheck disable=SC1091
+  set -a; . "$SIGNING_DIR/signing.properties"; set +a
+  "$BT/apksigner" sign --ks "$SIGNING_DIR/mh-release.jks" \
+    --ks-key-alias "$MH_KEY_ALIAS" \
+    --ks-pass env:MH_KEYSTORE_PASSWORD --key-pass env:MH_KEY_PASSWORD \
+    --out dist/MH-Android.apk "$OUT/app-aligned.apk"
+  echo "Signed with unified release key (.signing/mh-release.jks)"
+else
+  echo "WARNING: ../.signing/ release key not found; signing with a local DEBUG key." >&2
+  echo "WARNING: this APK will NOT install over release-signed builds (signature conflict). Do not publish it." >&2
+  if [ ! -f "$TC/debug.keystore" ]; then
+    keytool -genkeypair -keystore "$TC/debug.keystore" -storepass android \
+      -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+      -validity 10000 -dname "CN=Android Debug,O=MuseDesk,C=CN" >/dev/null 2>&1
+  fi
+  "$BT/apksigner" sign --ks "$TC/debug.keystore" --ks-pass pass:android \
+    --out dist/MH-Android.apk "$OUT/app-aligned.apk"
 fi
-mkdir -p dist
-"$BT/apksigner" sign --ks "$TC/debug.keystore" --ks-pass pass:android \
-  --out dist/MuseDesk-Android-debug.apk "$OUT/app-aligned.apk"
-echo "APK: $PWD/dist/MuseDesk-Android-debug.apk"
+cp dist/MH-Android.apk ../dist/MH-Android.apk
+echo "APK: $PWD/../dist/MH-Android.apk"

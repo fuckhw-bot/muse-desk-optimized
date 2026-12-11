@@ -116,7 +116,7 @@ public class MainActivity extends Activity {
     private static int DANGER = Color.parseColor("#E5484D");
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.6.2";
+    private static final String APP_VERSION = "1.6.3";
 
     static final class Account {
         String id;

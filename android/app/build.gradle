@@ -2,6 +2,16 @@ plugins {
     id 'com.android.application'
 }
 
+// Release signing is injected via environment variables (CI secrets or a
+// local shell). When they are absent we fall back to the debug key so local
+// development still works — but such APKs must never be published, because
+// Android refuses to install an update signed with a different certificate.
+def mhKeystorePath = System.getenv('MH_KEYSTORE_PATH')
+def mhKeystorePassword = System.getenv('MH_KEYSTORE_PASSWORD')
+def mhKeyAlias = System.getenv('MH_KEY_ALIAS')
+def mhKeyPassword = System.getenv('MH_KEY_PASSWORD')
+def mhHasReleaseSigning = mhKeystorePath && mhKeystorePassword && mhKeyAlias && mhKeyPassword
+
 android {
     namespace 'cc.musedesk.android'
     compileSdk 34
@@ -10,13 +20,27 @@ android {
         applicationId 'cc.musedesk.android'
         minSdk 26
         targetSdk 34
-        versionCode 10602
-        versionName '1.6.2'
+        versionCode 10603
+        versionName '1.6.3'
+    }
+
+    signingConfigs {
+        if (mhHasReleaseSigning) {
+            release {
+                storeFile file(mhKeystorePath)
+                storePassword mhKeystorePassword
+                keyAlias mhKeyAlias
+                keyPassword mhKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            if (mhHasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
         }
     }
     compileOptions {

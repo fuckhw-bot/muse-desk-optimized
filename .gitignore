@@ -9,3 +9,5 @@ android/toolchain/
 android/local.properties
 *.keystore
 .DS_Store
+.signing/
+*.jks

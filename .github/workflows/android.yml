@@ -24,13 +24,52 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Build debug APK
+      # A published APK must always be signed with the same release key,
+      # otherwise Android rejects in-app updates with a signature conflict.
+      # Tag builds therefore fail loudly when signing secrets are missing.
+      - name: Check signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "MH_SIGNING=release" >> "$GITHUB_ENV"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::Tag build requires signing secrets ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. Refusing to publish a differently-signed APK."
+            exit 1
+          else
+            echo "::warning::Signing secrets not configured; building a debug-signed APK for CI verification only. Do not publish it."
+            echo "MH_SIGNING=debug" >> "$GITHUB_ENV"
+          fi
+      - name: Decode release keystore
+        if: env.MH_SIGNING == 'release'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/mh-release.jks"
+          chmod 600 "$RUNNER_TEMP/mh-release.jks"
+      - name: Build APK
+        env:
+          MH_KEYSTORE_PATH: ${{ runner.temp }}/mh-release.jks
+          MH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MH_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          if [ "$MH_SIGNING" = "release" ]; then
+            ./gradlew assembleRelease --no-daemon --stacktrace
+          else
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          fi
       - name: Rename APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk MH-Android.apk
+          if [ "$MH_SIGNING" = "release" ]; then
+            cp app/build/outputs/apk/release/app-release.apk MH-Android.apk
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk MH-Android.apk
+          fi
           sha256sum MH-Android.apk > MH-Android.apk.sha256
       - uses: actions/upload-artifact@v4
         with:

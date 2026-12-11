@@ -1,6 +1,6 @@
 # MH 多开（桌面版 + 安卓版）
 
-Muse / Hark / 自定义站点多账号工作台的优化分支：桌面端在原版基础上做性能、稳定性、安全与 UI 优化，并提供安卓版。当前版本 **1.6.2**，通过 GitHub Releases 更新。
+Muse / Hark / 自定义站点多账号工作台的优化分支：桌面端在原版基础上做性能、稳定性、安全与 UI 优化，并提供安卓版。当前版本 **1.6.3**，通过 GitHub Releases 更新。
 
 > 原项目：[Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）。本仓库保留其 Warm Folio 暖纸视觉与多账号隔离设计，优化、Hark 支持与安卓实现为新增工作。产品思路参考 [叠号 multi-agent-account-manager](https://github.com/ldjx7/multi-agent-account-manager)（Apache-2.0，未复制代码，见 `NOTICE` 与 [`docs/COMPARISON.md`](docs/COMPARISON.md)）。非官方项目，与 Meta / Hark 无关。
 
@@ -15,7 +15,7 @@ Muse / Hark / 自定义站点多账号工作台的优化分支：桌面端在原
 | `docs/COMPARISON.md` | 与叠号的对比与采用/延期决策 |
 | `docs/ROADMAP.md` | 分期路线图 |
 | `docs/WECHAT-DEEP.md` | 微信模式深研与 1.6.2 落地映射表 |
-| `dist/` | 预构建安卓调试包 |
+| `dist/` | 预构建安卓包（统一发布签名） |
 
 ## 多平台账号（1.6.0）
 
@@ -31,7 +31,8 @@ Muse / Hark / 自定义站点多账号工作台的优化分支：桌面端在原
 
 - **桌面安装版（NSIS）**：应用内自动检查 GitHub Releases（启动检查可在设置关闭，也可手动检查），发现新版后下载并在重启/退出时静默安装。依赖 Release 中的 `latest.yml` 与 `*.blockmap`，工作流会自动附带。
 - **桌面便携版（Portable）**：无法原地自更新；应用内检查到新版后打开 GitHub Release 页，请手动下载新版便携 exe 替换。
-- **安卓版**：顶部「检查更新」查询 GitHub 最新 Release，比较版本后展示更新说明，下载 `MH-Android.apk` 并校验 SHA-256（Release 提供 `.sha256` 时），再打开系统安装器；Android 8+ 需按提示允许「安装未知应用」。
+- **安卓版**：「我的」页「检查更新」查询 GitHub 最新 Release，比较版本后展示更新说明，下载 `MH-Android.apk` 并校验 SHA-256（Release 提供 `.sha256` 时），再打开系统安装器；Android 8+ 需按提示允许「安装未知应用」。
+- **安卓签名与一次性迁移（1.6.3）**：此前本地手动构建与 GitHub Actions 使用了不同的 debug 签名，互相覆盖安装会报签名冲突，在线升级因此失败。1.6.3 起本地与 CI 统一使用同一把发布签名密钥。**装过旧 debug 签名包的用户需先卸载旧版、再安装 1.6.3 一次**（卸载会清掉本机账号与登录态，请先备份/记好账号）；此后所有在线更新都是同签名，可直接覆盖升级。发布密钥（keystore）必须妥善备份：**一旦丢失，将永远无法再发布可覆盖升级的安卓包**，只能让所有用户再次卸载重装。密钥文件不进仓库（`.signing/` 已 gitignore），CI 通过 GitHub Actions secrets 注入。
 
 ### 如何发布新版本
 
@@ -45,7 +46,7 @@ Muse / Hark / 自定义站点多账号工作台的优化分支：桌面端在原
 ## 安卓版
 
 - 多账号（Muse/Hark/自定义）、独立 WebView profile 隔离、最多 2 个活 WebView 的 LRU 休眠、技能/MCP 清单导入导出、Cookie 导入登录、应用内 GitHub 更新。
-- 安装：把 `dist/MH-Android-debug.apk` 传到手机，允许「安装未知应用」后安装。调试签名，仅供自用测试；正式分发请换发布签名（注意：换签名后无法覆盖升级调试包，需先卸载）。
+- 安装：把 `dist/MH-Android.apk` 传到手机，允许「安装未知应用」后安装。1.6.3 起为统一发布签名；旧 debug 签名包需先卸载再装（见上「一次性迁移」）。
 - 构建与隔离细节见 [`android/README.md`](android/README.md)。
 
 ## 桌面版优化要点
@@ -72,7 +73,10 @@ npm run dist   # 产出 release/ 下的安装版、便携版、latest.yml 与 bl
 
 ```bash
 cd android
-./gradlew assembleDebug
+./gradlew assembleDebug   # 本地调试（debug 签名，不可发布）
+# 发布构建需注入统一签名环境变量 MH_KEYSTORE_PATH / MH_KEYSTORE_PASSWORD /
+# MH_KEY_ALIAS / MH_KEY_PASSWORD 后执行 ./gradlew assembleRelease；
+# CI 打 tag 时若缺签名 secrets 会直接失败，拒绝发布异签名包。
 ```
 
 ## 安全说明
