@@ -483,6 +483,11 @@ export class ConfigStore {
         proxyUrl: typeof item.proxyUrl === 'string' ? item.proxyUrl : '',
         zoomFactor: typeof item.zoomFactor === 'number' ? item.zoomFactor : 1,
         muted: Boolean(item.muted),
+        tags: Array.isArray(item.tags)
+          ? item.tags.filter((t): t is string => typeof t === 'string').slice(0, 12)
+          : undefined,
+        group: typeof item.group === 'string' ? item.group : undefined,
+        memo: typeof item.memo === 'string' ? item.memo : undefined,
         createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now() + idx,
       }));
       this.data.accounts = imported;

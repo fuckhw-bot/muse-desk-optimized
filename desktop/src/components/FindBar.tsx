@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, History, Search, X } from 'lucide-react';
+import { loadFindHistory, rememberFind } from '../lib/prefs';
 
 interface FindBarProps {
   open: boolean;
@@ -9,6 +10,8 @@ interface FindBarProps {
 
 export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) => {
   const [query, setQuery] = useState('');
+  const [history, setHistory] = useState<string[]>(loadFindHistory);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -27,13 +30,32 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
 
   const triggerFind = (forward: boolean, findNext = true) => {
     if (!query.trim()) return;
+    setHistory(rememberFind(query));
     window.museDesk.findInPage(query, { forward, findNext });
+  };
+  const runHistory = (term: string) => {
+    setQuery(term);
+    setHistoryOpen(false);
+    setHistory(rememberFind(term));
+    window.museDesk.findInPage(term, { forward: true, findNext: false });
   };
 
   return (
     <div className="mb-2 h-9 px-3.5 rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-xs flex items-center justify-between gap-2 shrink-0">
       <div className="flex items-center gap-2 flex-1 min-w-0">
         <Search className="w-3.5 h-3.5 text-[var(--wf-tertiary)] shrink-0" />
+        {historyOpen && history.length > 0 ? (
+          // Inline chips: a dropdown would be covered by the native page view.
+          <span className="flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto">
+            <span className="text-[11px] text-[var(--wf-tertiary)] shrink-0">最近查找</span>
+            {history.map((term) => (
+              <button key={term} type="button" onClick={() => runHistory(term)}
+                className="shrink-0 h-6 px-2.5 rounded-full bg-[var(--wf-well)] text-[12px] text-[var(--wf-ink)] hover:bg-[var(--wf-well-hover)]">
+                {term}
+              </button>
+            ))}
+          </span>
+        ) : (
         <input
           ref={inputRef}
           type="text"
@@ -59,6 +81,7 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
           placeholder="在当前账号页面中查找内容…"
           className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
         />
+        )}
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
@@ -68,6 +91,17 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
               ? `${matchInfo.activeMatchOrdinal} / ${matchInfo.matches}`
               : '0 匹配'}
           </span>
+        )}
+        {history.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setHistoryOpen((v) => !v)}
+            title="查找历史"
+            aria-expanded={historyOpen}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]"
+          >
+            <History className="w-3.5 h-3.5" />
+          </button>
         )}
         <button
           type="button"

@@ -1221,6 +1221,104 @@ export class ViewManager {
     }
   }
 
+  // ---------------------------------------------------------- 1.8.0 toolbox
+  /** Extract visible page text + selection from an account's active tab. */
+  public async extractPage(
+    accountId?: string
+  ): Promise<{ title: string; url: string; text: string; selection: string } | null> {
+    const targetId = accountId ?? this.getFocusedAccountId();
+    if (!targetId) return null;
+    const tab = await this.ensureAutomationTab(targetId);
+    if (!tab) return null;
+    try {
+      const result = (await tab.view.webContents.executeJavaScript(
+        `(() => ({
+          title: document.title || '',
+          url: location.href,
+          text: (document.body ? document.body.innerText : '').slice(0, 200000),
+          selection: String(window.getSelection ? window.getSelection() : '').slice(0, 20000),
+        }))()`,
+        true
+      )) as { title: string; url: string; text: string; selection: string };
+      return result;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Full-resolution PNG of an account's active tab (for screenshot save). */
+  public async captureAccountPng(accountId?: string): Promise<Buffer | null> {
+    const targetId = accountId ?? this.getFocusedAccountId();
+    if (!targetId) return null;
+    const tab = this.getActiveTab(targetId);
+    if (!tab || tab.view.webContents.isDestroyed()) return null;
+    // Hidden views (toolbox overlay open) may not paint; briefly show the
+    // view so capturePage gets a fresh frame, then restore layout.
+    const wasHidden = this.overlayVisible;
+    try {
+      if (wasHidden) {
+        tab.view.setVisible(true);
+        await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      }
+      const img = await tab.view.webContents.capturePage();
+      if (img.isEmpty()) return null;
+      return img.toPNG();
+    } catch {
+      return null;
+    } finally {
+      if (wasHidden) this.syncLayout();
+    }
+  }
+
+  /** Per-account cache size + cookie count (storage analyzer). */
+  public async accountStorage(): Promise<
+    { accountId: string; cacheBytes: number; cookieCount: number }[]
+  > {
+    const out: { accountId: string; cacheBytes: number; cookieCount: number }[] = [];
+    for (const acct of this.store.getAccounts()) {
+      const ses = session.fromPartition(this.getPartition(acct.id));
+      let cacheBytes = 0;
+      let cookieCount = 0;
+      try { cacheBytes = await ses.getCacheSize(); } catch { /* ignore */ }
+      try { cookieCount = (await ses.cookies.get({})).length; } catch { /* ignore */ }
+      out.push({ accountId: acct.id, cacheBytes, cookieCount });
+    }
+    return out;
+  }
+
+  /** Clear one account's HTTP cache only; login cookies are kept. */
+  public async clearAccountCache(
+    accountId: string
+  ): Promise<{ ok: boolean; freedBytes?: number; error?: string }> {
+    try {
+      const ses = session.fromPartition(this.getPartition(accountId));
+      const before = await ses.getCacheSize().catch(() => 0);
+      await ses.clearCache();
+      const after = await ses.getCacheSize().catch(() => 0);
+      return { ok: true, freedBytes: Math.max(0, before - after) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '清理缓存失败' };
+    }
+  }
+
+  /** Reading mode: CSS filter on the page root ('' removes it). */
+  public async setReadingMode(accountId: string | undefined, filter: string): Promise<boolean> {
+    const targetId = accountId ?? this.getFocusedAccountId();
+    if (!targetId) return false;
+    const tab = this.getActiveTab(targetId);
+    if (!tab || tab.view.webContents.isDestroyed()) return false;
+    const safe = /^[a-z0-9().\s-]+$/i.test(filter) ? filter : '';
+    try {
+      await tab.view.webContents.executeJavaScript(
+        `(() => { document.documentElement.style.filter = ${JSON.stringify(safe)}; return true; })()`,
+        true
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   public async popOutAccount(accountId: string): Promise<void> {
     const account = this.store.getAccount(accountId);
     if (!account) return;

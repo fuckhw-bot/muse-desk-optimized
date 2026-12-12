@@ -16,6 +16,15 @@ import {
 } from 'lucide-react';
 import { EDITORIAL_SWATCHES } from '../theme/tokens';
 import type { Account, SplitState } from '../types';
+import type { ToolboxTab } from './ToolboxModal';
+import { AlarmClock, Camera, Download, Heart, LayoutGrid, MessageSquareQuote, Network, NotebookPen, Share2, Sparkles, Wrench, Zap } from 'lucide-react';
+
+const UsersIcon: React.FC = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="w-3.5 h-3.5 text-[var(--wf-accent)]" aria-hidden="true">
+    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" />
+    <path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" />
+  </svg>
+);
 
 interface CommandItem {
   id: string;
@@ -49,6 +58,13 @@ interface CommandPaletteProps {
   onCycleTheme: () => void;
   onOpenSettings: () => void;
   onCheckUpdates: () => void;
+  onOpenToolbox?: (tab: ToolboxTab) => void;
+  onOpenNotes?: () => void;
+  onOpenBroadcast?: () => void;
+  onOpenOverview?: () => void;
+  onExportConversation?: () => void;
+  onScreenshot?: () => void;
+  onSummarizePage?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -73,6 +89,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onCycleTheme,
   onOpenSettings,
   onCheckUpdates,
+  onOpenToolbox,
+  onOpenNotes,
+  onOpenBroadcast,
+  onOpenOverview,
+  onExportConversation,
+  onScreenshot,
+  onSummarizePage,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -192,6 +215,36 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <RefreshCw className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />,
         run: onCheckUpdates,
       },
+      ...(onOpenToolbox
+        ? [
+            { id: 'tb-prompts', label: '提示词库 / 快捷短语 / 剪贴板历史', sublabel: '工具箱', icon: <MessageSquareQuote className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('prompts') },
+            { id: 'tb-favorites', label: '收藏夹 / 置顶收藏', sublabel: '工具箱', icon: <Heart className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('favorites') },
+            { id: 'tb-export', label: '导出对话 / 截图 / 分享卡片 / 二维码', sublabel: '工具箱', icon: <Share2 className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('export') },
+            { id: 'tb-accounts', label: '账号标签分组 / 批量操作 / 健康看板 / 使用统计', sublabel: '工具箱', icon: <UsersIcon />, run: () => onOpenToolbox('accounts') },
+            { id: 'tb-reminders', label: '账号定时提醒', sublabel: '工具箱 · 账号工具', icon: <AlarmClock className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('accounts') },
+            { id: 'tb-efficiency', label: '阅读模式 / 缩放 / 翻译 / 语言 / 提示音 / 头像框', sublabel: '工具箱', icon: <Zap className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('efficiency') },
+            { id: 'tb-system', label: '网络诊断 / 存储分析 / 自动备份 / 更新日志', sublabel: '工具箱', icon: <Wrench className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('system') },
+            { id: 'tb-network', label: '网络诊断（平台可达性）', sublabel: '工具箱 · 系统工具', icon: <Network className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('system') },
+          ]
+        : []),
+      ...(onOpenNotes
+        ? [{ id: 'action-notes', label: '打开笔记本', icon: <NotebookPen className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onOpenNotes }]
+        : []),
+      ...(onOpenBroadcast
+        ? [{ id: 'action-broadcast', label: '群聊编排（多账号并行/接力）', icon: <UsersIcon />, run: onOpenBroadcast }]
+        : []),
+      ...(onOpenOverview
+        ? [{ id: 'action-overview', label: '账号总览', icon: <LayoutGrid className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onOpenOverview }]
+        : []),
+      ...(hasFocusedAccount && onExportConversation
+        ? [{ id: 'action-export-md', label: '导出当前对话为 Markdown', icon: <Download className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onExportConversation }]
+        : []),
+      ...(hasFocusedAccount && onScreenshot
+        ? [{ id: 'action-screenshot', label: '保存当前聊天截图 PNG', icon: <Camera className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onScreenshot }]
+        : []),
+      ...(hasFocusedAccount && onSummarizePage
+        ? [{ id: 'action-summarize', label: '总结当前页面（填入输入框）', icon: <Sparkles className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onSummarizePage }]
+        : []),
     ];
 
     const all = [...accountItems, ...actions, ...splitItems];
@@ -223,6 +276,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onCycleTheme,
     onOpenSettings,
     onCheckUpdates,
+    onOpenToolbox,
+    onOpenNotes,
+    onOpenBroadcast,
+    onOpenOverview,
+    onExportConversation,
+    onScreenshot,
+    onSummarizePage,
   ]);
 
   if (!open) return null;

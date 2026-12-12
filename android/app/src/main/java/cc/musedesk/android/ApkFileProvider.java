@@ -27,7 +27,8 @@ public class ApkFileProvider extends ContentProvider {
         String area = seg != null && !seg.isEmpty() ? seg.get(0) : "";
         boolean apk = "updates".equals(area) && name != null && name.endsWith(".apk");
         boolean jpg = "camera".equals(area) && name != null && name.endsWith(".jpg");
-        if ((!apk && !jpg) || name.contains("/") || name.contains("..")) {
+        boolean png = "screenshots".equals(area) && name != null && name.endsWith(".png");
+        if ((!apk && !jpg && !png) || name.contains("/") || name.contains("..")) {
             throw new FileNotFoundException("invalid file name");
         }
         File dir = new File(getContext().getCacheDir(), area);
@@ -90,6 +91,7 @@ public class ApkFileProvider extends ContentProvider {
     @Override public String getType(Uri uri) {
         String name = uri.getLastPathSegment();
         if (name != null && name.endsWith(".jpg")) return "image/jpeg";
+        if (name != null && name.endsWith(".png")) return "image/png";
         return "application/vnd.android.package-archive";
     }
     @Override public Uri insert(Uri uri, ContentValues values) { return null; }

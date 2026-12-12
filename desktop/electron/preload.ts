@@ -149,6 +149,30 @@ const api: MuseDeskAPI = {
   windowToggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
   windowClose: () => ipcRenderer.send('window:close'),
 
+  extractPage: (accountId?: string) => ipcRenderer.invoke('toolbox:extract-page', accountId),
+  captureAccountPng: (accountId?: string) => ipcRenderer.invoke('toolbox:capture-png', accountId),
+  saveTextFile: (defaultName: string, content: string) =>
+    ipcRenderer.invoke('toolbox:save-text', defaultName, content),
+  savePngDataUrl: (defaultName: string, dataUrl: string) =>
+    ipcRenderer.invoke('toolbox:save-png-dataurl', defaultName, dataUrl),
+  pingHosts: (hosts: string[]) => ipcRenderer.invoke('toolbox:ping-hosts', hosts),
+  accountStorage: () => ipcRenderer.invoke('toolbox:account-storage'),
+  clearAccountCache: (accountId: string) =>
+    ipcRenderer.invoke('toolbox:clear-account-cache', accountId),
+  setReadingMode: (accountId: string | undefined, filter: string) =>
+    ipcRenderer.invoke('toolbox:reading-mode', accountId, filter),
+  getAutoStart: () => ipcRenderer.invoke('toolbox:get-auto-start'),
+  setAutoStart: (enabled: boolean) => ipcRenderer.invoke('toolbox:set-auto-start', enabled),
+  openExternal: (url: string) => ipcRenderer.send('toolbox:open-external', url),
+  clipboardRead: () => ipcRenderer.invoke('toolbox:clipboard-read'),
+  clipboardWrite: (text: string) => ipcRenderer.send('toolbox:clipboard-write', text),
+  showNotification: (title: string, body: string) =>
+    ipcRenderer.send('toolbox:notify', title, body),
+  autoBackupNow: () => ipcRenderer.invoke('toolbox:auto-backup-now'),
+  listAutoBackups: () => ipcRenderer.invoke('toolbox:list-auto-backups'),
+  restoreAutoBackup: (path: string) => ipcRenderer.invoke('toolbox:restore-auto-backup', path),
+  onDeepLink: (cb: (accountId: string) => void) => subscribe<string>('app:deep-link', cb),
+
   onSnapshot: (cb: (snapshot: AppSnapshot) => void) =>
     subscribe<AppSnapshot>('app:snapshot', cb),
   onDownloadUpdated: (cb: (item: DownloadItem) => void) =>

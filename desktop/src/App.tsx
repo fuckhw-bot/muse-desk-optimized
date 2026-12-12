@@ -16,6 +16,16 @@ import { BroadcastModal } from './components/BroadcastModal';
 import { NotesModal } from './components/NotesModal';
 import { OverviewModal } from './components/OverviewModal';
 import { pickSmartSwitch } from './lib/parsers';
+import { OnboardingModal, ToolboxModal, type ToolboxTab } from './components/ToolboxModal';
+import {
+  SOUND_THEMES, advanceReminder, backupDue, conversationToMarkdown,
+  dueReminders, readingModeFilter, recordUsageOpen, recordUsageSeconds,
+  safeFileName, summarizePrompt, themeByTime,
+} from './lib/features';
+import {
+  loadReminders, loadShellPrefs, loadUsage, rememberRecentFile,
+  saveReminders, saveShellPrefs, saveUsage, PREFS_EVENT,
+} from './lib/prefs';
 import { accountPlatform } from './types';
 import { TitleBar } from './components/TitleBar';
 import { ACCENT_PALETTES } from './constants';
@@ -48,10 +58,13 @@ export const App: React.FC = () => {
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [toolboxOpen, setToolboxOpen] = useState(false);
+  const [toolboxTab, setToolboxTab] = useState<ToolboxTab>('prompts');
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.7.3',
+    currentVersion: '1.8.0',
     canAutoInstall: false,
   });
 
@@ -67,7 +80,9 @@ export const App: React.FC = () => {
     extensionsModalOpen ||
     overviewOpen ||
     notesOpen ||
-    broadcastOpen;
+    broadcastOpen ||
+    toolboxOpen ||
+    onboardingOpen;
 
   // Apply resolved theme and Mica attributes to root element
   useEffect(() => {
@@ -103,15 +118,18 @@ export const App: React.FC = () => {
           (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (Ctx) {
           const ctx = new Ctx();
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.frequency.value = 880;
-          gain.gain.setValueAtTime(0.08, ctx.currentTime);
-          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-          osc.connect(gain).connect(ctx.destination);
-          osc.start();
-          osc.stop(ctx.currentTime + 0.4);
-          osc.onended = () => void ctx.close();
+          for (const [freq, delay] of SOUND_THEMES[loadShellPrefs().soundTheme].notes) {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.frequency.value = freq;
+            const start = ctx.currentTime + delay;
+            gain.gain.setValueAtTime(0.08, start);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
+            osc.connect(gain).connect(ctx.destination);
+            osc.start(start);
+            osc.stop(start + 0.4);
+          }
+          setTimeout(() => void ctx.close(), 1200);
         }
       } catch { /* audio unavailable */ }
     }
@@ -277,6 +295,99 @@ export const App: React.FC = () => {
       unsubFind();
     };
   }, [handleAccelerator, openModalWithBackdrop]);
+
+  const openToolbox = useCallback((tab: ToolboxTab) => {
+    setToolboxTab(tab);
+    void openModalWithBackdrop(() => setToolboxOpen(true));
+  }, [openModalWithBackdrop]);
+
+  // First-run onboarding + auto-backup due check (once snapshot is ready)
+  const bootChecksRef = useRef(false);
+  useEffect(() => {
+    if (!snapshot || bootChecksRef.current || snapshot.isLocked) return;
+    bootChecksRef.current = true;
+    const prefs = loadShellPrefs();
+    if (!prefs.onboarded && !snapshot.isLocked) setOnboardingOpen(true);
+    if (backupDue(prefs.lastAutoBackupAt, prefs.autoBackupDays)) {
+      void window.museDesk.autoBackupNow().then((res) => {
+        if (res.ok) saveShellPrefs({ lastAutoBackupAt: Date.now() });
+      });
+    }
+  }, [snapshot]);
+
+  // Deep link aipro://account/<id>
+  useEffect(() => window.museDesk.onDeepLink((accountId) => {
+    const snap = snapshotRef.current;
+    if (snap?.accounts.some((a) => a.id === accountId)) {
+      void window.museDesk.activateAccount(accountId);
+    }
+  }), []);
+
+  // Local usage stats: opens + foreground seconds per account
+  const usageFocusRef = useRef<{ id: string | null; since: number }>({ id: null, since: Date.now() });
+  useEffect(() => {
+    const activeId = snapshot?.activeAccountId ?? null;
+    const prev = usageFocusRef.current;
+    if (prev.id === activeId) return;
+    let usage = loadUsage();
+    if (prev.id) usage = recordUsageSeconds(usage, prev.id, (Date.now() - prev.since) / 1000);
+    if (activeId) usage = recordUsageOpen(usage, activeId);
+    saveUsage(usage);
+    usageFocusRef.current = { id: activeId, since: Date.now() };
+  }, [snapshot?.activeAccountId]);
+  useEffect(() => {
+    const id = setInterval(() => {
+      const cur = usageFocusRef.current;
+      if (!cur.id || document.hidden) return;
+      saveUsage(recordUsageSeconds(loadUsage(), cur.id, (Date.now() - cur.since) / 1000));
+      usageFocusRef.current = { id: cur.id, since: Date.now() };
+    }, 30_000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Scheduled reminders → system notification
+  useEffect(() => {
+    const check = () => {
+      const list = loadReminders();
+      const due = dueReminders(list);
+      if (!due.length) return;
+      for (const r of due) {
+        window.museDesk.showNotification(`AI Pro 提醒 · ${r.accountName}`, r.text);
+      }
+      saveReminders(list.map((r) => (due.some((d) => d.id === r.id) ? advanceReminder(r) : r)));
+    };
+    check();
+    const id = setInterval(check, 30_000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Dark/light by time of day
+  useEffect(() => {
+    const apply = () => {
+      const prefs = loadShellPrefs();
+      const snap = snapshotRef.current;
+      if (!prefs.themeByTime || !snap) return;
+      const wanted = themeByTime(new Date().getHours(), prefs.darkStart, prefs.darkEnd);
+      if (snap.settings.theme !== wanted) {
+        void window.museDesk.updateSettings({ theme: wanted });
+      }
+    };
+    apply();
+    const id = setInterval(apply, 60_000);
+    window.addEventListener(PREFS_EVENT, apply);
+    return () => { clearInterval(id); window.removeEventListener(PREFS_EVENT, apply); };
+  }, [snapshot?.settings.theme]);
+
+  // Re-apply reading mode when the focused account changes
+  useEffect(() => {
+    const mode = loadShellPrefs().readingMode;
+    const activeId = snapshot?.activeAccountId;
+    if (mode === 'off' || !activeId) return;
+    const timer = setTimeout(() => {
+      void window.museDesk.setReadingMode(activeId, readingModeFilter(mode));
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [snapshot?.activeAccountId]);
 
   // Renderer-level keyboard shortcuts (for when focus is inside the shell UI)
   useEffect(() => {
@@ -545,6 +656,7 @@ export const App: React.FC = () => {
             onOpenBroadcast={() =>
               void openModalWithBackdrop(() => setBroadcastOpen(true))
             }
+            onOpenToolbox={openToolbox}
             hideDiscoverTheater={Boolean(snapshot.settings.hideDiscoverTheater)}
             hideDiscoverSkills={Boolean(snapshot.settings.hideDiscoverSkills)}
           />
@@ -693,6 +805,42 @@ export const App: React.FC = () => {
           void openModalWithBackdrop(() => setSettingsModalOpen(true));
           void window.museDesk.checkForUpdates();
         }}
+        onOpenToolbox={openToolbox}
+        onOpenNotes={() => void openModalWithBackdrop(() => setNotesOpen(true))}
+        onOpenBroadcast={() => void openModalWithBackdrop(() => setBroadcastOpen(true))}
+        onOpenOverview={() => void openModalWithBackdrop(() => setOverviewOpen(true))}
+        onExportConversation={async () => {
+          if (!focusedAccount) return;
+          const page = await window.museDesk.extractPage(focusedAccount.id);
+          if (!page) return;
+          const name = `${safeFileName(page.title || focusedAccount.name)}.md`;
+          const res = await window.museDesk.saveTextFile(
+            name,
+            conversationToMarkdown(page, focusedAccount.note?.trim() || focusedAccount.name)
+          );
+          if (res.ok && res.path) {
+            rememberRecentFile({ path: res.path, name, at: Date.now(), kind: '对话导出' });
+          }
+        }}
+        onScreenshot={async () => {
+          if (!focusedAccount) return;
+          const res = await window.museDesk.captureAccountPng(focusedAccount.id);
+          if (res.ok && res.path) {
+            rememberRecentFile({
+              path: res.path,
+              name: res.path.split(/[\\/]/).pop() ?? 'screenshot.png',
+              at: Date.now(),
+              kind: '截图',
+            });
+          }
+        }}
+        onSummarizePage={async () => {
+          if (!focusedAccount) return;
+          const page = await window.museDesk.extractPage(focusedAccount.id);
+          if (page?.text.trim()) {
+            await window.museDesk.theaterSendText(focusedAccount.id, summarizePrompt(page), false);
+          }
+        }}
       />
 
       <TasksModal
@@ -733,6 +881,24 @@ export const App: React.FC = () => {
         accounts={snapshot.accounts ?? []}
         onClose={() => setBroadcastOpen(false)}
       />
+
+      <ToolboxModal
+        open={toolboxOpen}
+        initialTab={toolboxTab}
+        accounts={snapshot.accounts}
+        runtime={snapshot.runtime ?? {}}
+        focusedAccountId={focusedAccount?.id ?? snapshot.activeAccountId}
+        settings={snapshot.settings}
+        appVersion={snapshot.appVersion}
+        totalMemoryMB={totalMemoryMB}
+        notes={snapshot.notes ?? []}
+        onClose={() => setToolboxOpen(false)}
+        onSelectAccount={(id) => void window.museDesk.activateAccount(id)}
+        onUpdateSettings={handleUpdateSettings}
+        onOpenOnboarding={() => { setToolboxOpen(false); setOnboardingOpen(true); }}
+      />
+
+      <OnboardingModal open={onboardingOpen} onClose={() => setOnboardingOpen(false)} />
 
       <LockScreen
         open={snapshot.isLocked}

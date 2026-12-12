@@ -44,6 +44,10 @@ import type {
   ThemeMode,
 } from '../types';
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
+import { AVATAR_FRAMES, t, type AvatarFrame, type UiLang } from '../lib/features';
+import { loadShellPrefs, PREFS_EVENT } from '../lib/prefs';
+import type { ToolboxTab } from './ToolboxModal';
+import { Heart, MessageSquareQuote, Share2, Wrench, Zap } from 'lucide-react';
 
 interface SidebarProps {
   accounts: Account[];
@@ -67,6 +71,7 @@ interface SidebarProps {
   onOpenOverview?: () => void;
   onOpenNotes?: () => void;
   onOpenBroadcast?: () => void;
+  onOpenToolbox?: (tab: ToolboxTab) => void;
   hideDiscoverTheater?: boolean;
   hideDiscoverSkills?: boolean;
 }
@@ -121,7 +126,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectAccount, onOpenInSplit, onReorderAccounts, onAddAccount,
   onSetTheme, onOpenSettings, onOpenTasks, onOpenExtensions,
   onOpenCommandPalette, onSmartSwitch, onOpenOverview, onOpenNotes,
-  onOpenBroadcast, hideDiscoverTheater, hideDiscoverSkills,
+  onOpenBroadcast, onOpenToolbox, hideDiscoverTheater, hideDiscoverSkills,
 }) => {
   const [query, setQuery] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | 'intl' | 'cn' | 'custom'>('all');
@@ -131,6 +136,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [lang, setLang] = useState<UiLang>(() => loadShellPrefs().lang);
+  const [avatarFrame, setAvatarFrame] = useState<AvatarFrame>(() => loadShellPrefs().avatarFrame);
+  useEffect(() => {
+    const onPrefs = () => {
+      const p = loadShellPrefs();
+      setLang(p.lang);
+      setAvatarFrame(p.avatarFrame);
+    };
+    window.addEventListener(PREFS_EVENT, onPrefs);
+    return () => window.removeEventListener(PREFS_EVENT, onPrefs);
+  }, []);
+  const frameStyle = AVATAR_FRAMES[avatarFrame].style as React.CSSProperties;
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const groupRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -153,7 +170,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return accounts.filter((a) => {
       if (platformFilter !== 'all' && platformDefinition(accountPlatform(a)).region !== platformFilter) return false;
       if (!q) return true;
-      return [a.name, a.note, extractHost(a.url), PLATFORM_LABEL[accountPlatform(a)]]
+      return [a.name, a.note, extractHost(a.url), PLATFORM_LABEL[accountPlatform(a)],
+        a.group ?? '', a.memo ?? '', ...(a.tags ?? [])]
         .join(' ').toLowerCase().includes(q);
     });
   }, [accounts, query, platformFilter]);
@@ -255,10 +273,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <div className="relative shrink-0">
             {acct.avatarUrl ? (
-              <img src={acct.avatarUrl} alt={displayName}
+              <img src={acct.avatarUrl} alt={displayName} style={frameStyle}
                 className={`${contactsStyle ? 'w-10 h-10' : 'w-12 h-12'} rounded-[6px] object-cover bg-[var(--wf-well)]`} />
             ) : (
-              <DefaultMuseAvatar color={acct.color} size={contactsStyle ? 40 : 48} className="rounded-[6px]" />
+              <span className="block rounded-[6px]" style={frameStyle}>
+                <DefaultMuseAvatar color={acct.color} size={contactsStyle ? 40 : 48} className="rounded-[6px]" />
+              </span>
             )}
             <span
               className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full ring-2 ring-[var(--wf-list)] ${rt?.status === 'loading' ? 'animate-pulse' : ''}`}
@@ -278,6 +298,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="text-[16px] leading-snug text-[var(--wf-ink)] truncate">
                 {displayName}
               </span>
+              {(acct.tags ?? []).slice(0, 2).map((tag) => (
+                <span key={tag} className="shrink-0 px-1.5 py-px rounded-full text-[10px] leading-none bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]">
+                  {tag}
+                </span>
+              ))}
             </div>
             {!contactsStyle && (
             <div className={`mt-0.5 flex items-center gap-1 text-[13px] leading-snug truncate ${anomaly ? 'text-[#9A5B13]' : 'text-[var(--wf-secondary)]'}`}>
@@ -398,10 +423,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             : <span className="w-11 h-11 rounded-[6px] bg-[var(--wf-wechat)] text-white flex items-center justify-center"><Layers className="w-5 h-5" aria-hidden="true" /></span>}
       </button>
       <nav className="mt-6 flex flex-col items-center gap-2" aria-label="主导航">
-        {railButton('消息', MessageCircle, !collapsed && view === 'messages', () => setView('messages'))}
-        {railButton('通讯录', Users, !collapsed && view === 'contacts', () => setView('contacts'))}
-        {railButton('发现', Compass, !collapsed && view === 'discover', () => setView('discover'))}
-        {railButton('我的', User, !collapsed && view === 'me', () => setView('me'), hasUpdateAvailable)}
+        {railButton(t(lang, 'messages'), MessageCircle, !collapsed && view === 'messages', () => setView('messages'))}
+        {railButton(t(lang, 'contacts'), Users, !collapsed && view === 'contacts', () => setView('contacts'))}
+        {railButton(t(lang, 'discover'), Compass, !collapsed && view === 'discover', () => setView('discover'))}
+        {railButton(t(lang, 'me'), User, !collapsed && view === 'me', () => setView('me'), hasUpdateAvailable)}
       </nav>
 
       {collapsed && (
@@ -435,7 +460,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="w-11 h-11 rounded-[8px] flex items-center justify-center text-[var(--wf-rail-muted)] hover:text-[var(--wf-rail-ink)]">
           <ThemeIcon className="w-[26px] h-[26px]" />
         </button>
-        {railButton('设置', Settings, false, onOpenSettings, hasUpdateAvailable)}
+        {railButton(t(lang, 'settings'), Settings, false, onOpenSettings, hasUpdateAvailable)}
       </div>
     </div>
   );
@@ -444,7 +469,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return <aside className="shrink-0 flex transition-[width] duration-200 ease-out">{rail}</aside>;
   }
 
-  const viewTitle = view === 'messages' ? '消息' : view === 'contacts' ? '通讯录' : view === 'discover' ? '发现' : '我的';
+  const viewTitle = view === 'messages' ? t(lang, 'messages') : view === 'contacts' ? t(lang, 'contacts') : view === 'discover' ? t(lang, 'discover') : t(lang, 'me');
 
   const plusMenuItems: { label: string; Icon: typeof Users; action: () => void }[] = [
     ...(onOpenBroadcast
@@ -513,7 +538,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <label className="mt-3 flex items-center gap-2 h-9 px-3 rounded-md bg-[var(--wf-well)]/80 text-[var(--wf-tertiary)] focus-within:ring-2 focus-within:ring-[var(--wf-primary)]/40">
                 <Search className="w-4 h-4 shrink-0" />
                 <input id="friend-search" value={query} onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索" aria-label="搜索朋友"
+                  placeholder={t(lang, 'search')} aria-label="搜索朋友"
                   className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] [&::placeholder]:text-center outline-none select-text" />
               </label>
             </>
@@ -537,6 +562,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 if (other) onOpenInSplit(other.id);
               })}
               {onSmartSwitch && cellRow('智能切换', Shuffle, '#2AB7A9', onSmartSwitch)}
+              {onOpenToolbox && (
+                <>
+                  <div className="h-2 bg-[var(--wf-canvas)]" aria-hidden="true" />
+                  {cellRow(t(lang, 'prompts'), MessageSquareQuote, '#1677FF', () => onOpenToolbox('prompts'))}
+                  {cellRow(t(lang, 'favorites'), Heart, '#E07856', () => onOpenToolbox('favorites'))}
+                  {cellRow(t(lang, 'exportShare'), Share2, '#2AB7A9', () => onOpenToolbox('export'))}
+                  {cellRow(t(lang, 'accountTools'), Users, '#4C8DFF', () => onOpenToolbox('accounts'))}
+                  {cellRow(t(lang, 'efficiency'), Zap, '#E0A526', () => onOpenToolbox('efficiency'))}
+                  {cellRow(t(lang, 'systemTools'), Wrench, '#8E7CC3', () => onOpenToolbox('system'))}
+                </>
+              )}
             </div>
           )}
 

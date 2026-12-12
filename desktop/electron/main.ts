@@ -1,8 +1,11 @@
 import {
   BrowserWindow,
   Menu,
+  Notification,
   Tray,
   app,
+  clipboard,
+  dialog,
   globalShortcut,
   ipcMain,
   nativeImage,
@@ -33,6 +36,7 @@ import {
   verifyPin,
 } from './privacy';
 import { testProxy } from './proxyTest';
+import { parseDeepLink } from '../src/lib/features';
 import { ConfigStore } from './store';
 import { UpdateService } from './updater';
 import { ViewManager } from './viewManager';
@@ -62,6 +66,19 @@ let preMiniState: {
   splitSecondaryId: string | null;
 } | null = null;
 let currentGlobalShortcut = '';
+let pendingDeepLinkAccountId: string | null = null;
+
+function handleDeepLinkUrl(url: string): void {
+  const parsed = parseDeepLink(url);
+  if (!parsed) return;
+  pendingDeepLinkAccountId = parsed.accountId;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    mainWindow.webContents.send('app:deep-link', parsed.accountId);
+  }
+}
 
 function resolveAssetPath(filename: string): string {
   const candidates = [
@@ -731,6 +748,154 @@ function registerIpcHandlers(): void {
     if (savePath) shell.showItemInFolder(savePath);
   });
 
+  // ---------------------------------------------------------- 1.8.0 toolbox
+  ipcMain.handle('toolbox:extract-page', (_e, accountId?: string) =>
+    viewManager.extractPage(accountId)
+  );
+  ipcMain.handle('toolbox:capture-png', async (_e, accountId?: string) => {
+    const png = await viewManager.captureAccountPng(accountId);
+    if (!png || !mainWindow) return { ok: false, error: '截图失败：页面未就绪' };
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const res = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: `ai-pro-screenshot-${stamp}.png`,
+      filters: [{ name: 'PNG 图片', extensions: ['png'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, error: '已取消' };
+    fs.writeFileSync(res.filePath, png);
+    return { ok: true, path: res.filePath };
+  });
+  ipcMain.handle('toolbox:save-text', async (_e, defaultName: string, content: string) => {
+    if (!mainWindow) return { ok: false, error: '窗口未就绪' };
+    const ext = defaultName.split('.').pop() || 'txt';
+    const res = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: defaultName,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, error: '已取消' };
+    fs.writeFileSync(res.filePath, content, 'utf-8');
+    return { ok: true, path: res.filePath };
+  });
+  ipcMain.handle('toolbox:save-png-dataurl', async (_e, defaultName: string, dataUrl: string) => {
+    if (!mainWindow) return { ok: false, error: '窗口未就绪' };
+    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!m) return { ok: false, error: '图片数据无效' };
+    const res = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: defaultName,
+      filters: [{ name: 'PNG 图片', extensions: ['png'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, error: '已取消' };
+    fs.writeFileSync(res.filePath, Buffer.from(m[1], 'base64'));
+    return { ok: true, path: res.filePath };
+  });
+  ipcMain.handle('toolbox:ping-hosts', async (_e, hosts: string[]) => {
+    const unique = [...new Set((hosts ?? []).filter((h) => /^[a-z0-9.-]+$/i.test(h)))].slice(0, 24);
+    return Promise.all(
+      unique.map(async (host) => {
+        const started = Date.now();
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const res = await fetch(`https://${host}/`, {
+            method: 'HEAD',
+            signal: controller.signal,
+            redirect: 'manual',
+          });
+          return { host, ok: true, latencyMs: Date.now() - started, status: res.status };
+        } catch (err) {
+          return {
+            host,
+            ok: false,
+            latencyMs: Date.now() - started,
+            error: err instanceof Error ? err.message : '请求失败',
+          };
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+  });
+  ipcMain.handle('toolbox:account-storage', () => viewManager.accountStorage());
+  ipcMain.handle('toolbox:clear-account-cache', (_e, accountId: string) =>
+    viewManager.clearAccountCache(accountId)
+  );
+  ipcMain.handle('toolbox:reading-mode', (_e, accountId: string | undefined, filter: string) =>
+    viewManager.setReadingMode(accountId, filter)
+  );
+  ipcMain.handle('toolbox:get-auto-start', () => {
+    try { return app.getLoginItemSettings().openAtLogin; } catch { return false; }
+  });
+  ipcMain.handle('toolbox:set-auto-start', (_e, enabled: boolean) => {
+    try {
+      app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: false });
+      return app.getLoginItemSettings().openAtLogin;
+    } catch {
+      return false;
+    }
+  });
+  ipcMain.on('toolbox:open-external', (_e, url: string) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+  });
+  ipcMain.handle('toolbox:clipboard-read', () => clipboard.readText());
+  ipcMain.on('toolbox:clipboard-write', (_e, text: string) => clipboard.writeText(text ?? ''));
+  ipcMain.on('toolbox:notify', (_e, title: string, body: string) => {
+    try {
+      if (Notification.isSupported()) new Notification({ title, body }).show();
+    } catch { /* notifications unavailable */ }
+  });
+  const autoBackupDir = () => path.join(app.getPath('userData'), 'auto-backups');
+  ipcMain.handle('toolbox:auto-backup-now', () => {
+    try {
+      const dir = autoBackupDir();
+      fs.mkdirSync(dir, { recursive: true });
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const file = path.join(dir, `ai-pro-config-${stamp}.json`);
+      fs.writeFileSync(file, store.exportConfig(), 'utf-8');
+      // keep newest 7
+      const files = fs.readdirSync(dir)
+        .filter((f) => f.endsWith('.json'))
+        .map((f) => ({ f, at: fs.statSync(path.join(dir, f)).mtimeMs }))
+        .sort((a, b) => b.at - a.at);
+      for (const old of files.slice(7)) fs.unlinkSync(path.join(dir, old.f));
+      return { ok: true, path: file };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '自动备份失败' };
+    }
+  });
+  ipcMain.handle('toolbox:list-auto-backups', () => {
+    try {
+      const dir = autoBackupDir();
+      if (!fs.existsSync(dir)) return [];
+      return fs.readdirSync(dir)
+        .filter((f) => f.endsWith('.json'))
+        .map((f) => {
+          const full = path.join(dir, f);
+          const st = fs.statSync(full);
+          return { name: f, path: full, at: st.mtimeMs, size: st.size };
+        })
+        .sort((a, b) => b.at - a.at);
+    } catch {
+      return [];
+    }
+  });
+  ipcMain.handle('toolbox:restore-auto-backup', (_e, filePath: string) => {
+    try {
+      const dir = autoBackupDir();
+      const resolved = path.resolve(filePath);
+      if (!resolved.startsWith(path.resolve(dir) + path.sep)) {
+        return { ok: false, error: '只能恢复自动备份目录内的文件' };
+      }
+      const res = store.importConfig(fs.readFileSync(resolved, 'utf-8'));
+      if (res.ok) {
+        const nextActive = store.getAll().activeAccountId;
+        if (nextActive) void viewManager.activateAccount(nextActive);
+        else viewManager.emitSnapshot();
+      }
+      return res;
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '恢复失败' };
+    }
+  });
+
   ipcMain.on('window:minimize', () => mainWindow?.minimize());
   ipcMain.on('window:toggle-maximize', () => {
     if (!mainWindow) return;
@@ -744,16 +909,40 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_e, argv) => {
+    const link = argv.find((a) => a.startsWith('aipro://'));
+    if (link) handleDeepLinkUrl(link);
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
   });
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    handleDeepLinkUrl(url);
+  });
 
   app.whenReady().then(() => {
+    try {
+      if (process.defaultApp && process.argv.length >= 2) {
+        app.setAsDefaultProtocolClient('aipro', process.execPath, [path.resolve(process.argv[1])]);
+      } else {
+        app.setAsDefaultProtocolClient('aipro');
+      }
+    } catch { /* protocol registration is best-effort */ }
+    const link = process.argv.find((a) => a.startsWith('aipro://'));
+    if (link) {
+      const parsed = parseDeepLink(link);
+      if (parsed) pendingDeepLinkAccountId = parsed.accountId;
+    }
     registerIpcHandlers();
     createWindow();
+    if (pendingDeepLinkAccountId && mainWindow) {
+      const id = pendingDeepLinkAccountId;
+      mainWindow.webContents.once('did-finish-load', () => {
+        mainWindow?.webContents.send('app:deep-link', id);
+      });
+    }
   });
 
   app.on('before-quit', () => {

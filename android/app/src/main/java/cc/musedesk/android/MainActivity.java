@@ -50,6 +50,15 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.PopupWindow;
 import android.widget.Toast;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.drawable.Icon;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 
 import androidx.webkit.Profile;
 import androidx.webkit.ProfileStore;
@@ -140,7 +149,7 @@ public class MainActivity extends Activity {
     private static int BADGE_RED = Color.parseColor("#FA5151"); // WeChat badge red (dot, no text)
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.7.3";
+    private static final String APP_VERSION = "1.8.0";
 
     static final class Account {
         String id;
@@ -151,6 +160,16 @@ public class MainActivity extends Activity {
         String url;      // custom-site home URL; empty for muse/hark
         boolean pinned;  // 置顶好友 (missing in old data => false)
         long lastUsed;   // epoch millis, 0 = never opened (old data => 0)
+        // 1.8.0 fields (all optional in old data)
+        String tags = "";       // comma-separated 标签/分组
+        String note = "";       // 每账号备注
+        boolean favorite;       // 收藏
+        int frameColor;         // 头像框颜色 ARGB, 0 = none
+        boolean desktopUa;      // 桌面模式 UA
+        boolean incognito;      // 无痕账号
+        int zoomPercent = 100;  // 页面缩放 (persisted)
+        long reminderAt;        // 提醒时间 epoch millis, 0 = none
+        int openCount;          // 使用统计
         Account(String id, String name) { this(id, name, "muse", ""); }
         Account(String id, String name, String platform, String url) {
             this.id = id;
@@ -227,6 +246,17 @@ public class MainActivity extends Activity {
     private boolean inWebView;
     private boolean inventoryOpen;
     private final Set<String> collapsedGroups = new HashSet<>();
+    // 1.8.0 state
+    private String tagFilter = "";
+    private final Set<String> readingModeIds = new HashSet<>();
+    private long lastTopBarTapAt;
+    private String shortcutSignature = "";
+    private SensorManager sensorManager;
+    private long lastShakeAt;
+    private static final int REQ_CONFIG_EXPORT = 71;
+    private static final int REQ_CONFIG_IMPORT = 72;
+    private static final String DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -246,8 +276,13 @@ public class MainActivity extends Activity {
             activeId = accounts.get(0).id;
         }
         updateManager = new UpdateManager(this);
+        applyKeepScreenOn();
         buildUi();
         showTab(0);
+        handleDeepLink(getIntent());
+        updateDynamicShortcuts();
+        maybeShowOnboarding();
+        maybeRemindBackup();
         // Periodic refresh while logged in (login-gated per account).
         uiHandler.postDelayed(profilePollTask, 60_000);
     }
@@ -258,7 +293,9 @@ public class MainActivity extends Activity {
         int night = getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK;
         boolean dark = "dark".equals(theme)
-                || ("system".equals(theme) && night == Configuration.UI_MODE_NIGHT_YES);
+                || ("system".equals(theme) && night == Configuration.UI_MODE_NIGHT_YES)
+                || ("timed".equals(theme) && Features18.isDarkByHour(
+                        Calendar.getInstance().get(Calendar.HOUR_OF_DAY)));
         if (!dark) {
             CANVAS = Color.parseColor("#EDEDED"); PAGE = Color.parseColor("#FFFFFF");
             INK = Color.parseColor("#1A1A1A"); SECONDARY = Color.parseColor("#595959");
@@ -404,6 +441,15 @@ public class MainActivity extends Activity {
         bar.setBackgroundColor(CANVAS);
         bar.setMinimumHeight(dp(56));
         TextView t = label(title, 17, INK, false);
+        t.setContentDescription(title + "（双击回顶部）");
+        t.setOnClickListener(v -> { // 双击顶栏回顶部
+            long now = System.currentTimeMillis();
+            if (now - lastTopBarTapAt < 350) {
+                if (messageScroll != null) messageScroll.smoothScrollTo(0, 0);
+                if (contactsScroll != null) contactsScroll.smoothScrollTo(0, 0);
+            }
+            lastTopBarTapAt = now;
+        });
         t.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -527,7 +573,7 @@ public class MainActivity extends Activity {
         wrap.setPadding(dp(12), 0, dp(12), 0);
         wrap.addView(iconView(R.drawable.ic_search, 18, TERTIARY));
         searchInput = new EditText(this);
-        searchInput.setHint("搜索朋友");
+        searchInput.setHint(tr("搜索朋友 / 标签 / 备注", "Search friends, tags, notes"));
         searchInput.setHintTextColor(TERTIARY);
         searchInput.setTextSize(15);
         searchInput.setTextColor(INK);
@@ -624,7 +670,7 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setPadding(0, dp(4), 0, dp(4));
-        String[] names = {"消息", "通讯录", "发现", "我"};
+        String[] names = {tr("消息", "Chats"), tr("通讯录", "Contacts"), tr("发现", "Discover"), tr("我", "Me")};
         int[] icons = {R.drawable.ic_tab_message, R.drawable.ic_tab_contacts,
                 R.drawable.ic_tab_discover, R.drawable.ic_tab_me};
         for (int i = 0; i < 4; i++) {
@@ -642,7 +688,7 @@ public class MainActivity extends Activity {
             tabIcons[i] = icon;
             tabLabels[i] = text;
             item.setOnClickListener(v -> {
-                v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+                feedback(v);
                 if (tab == currentTab) {
                     if (messageScroll != null) messageScroll.smoothScrollTo(0, 0);
                     if (contactsScroll != null) contactsScroll.smoothScrollTo(0, 0);
@@ -726,10 +772,11 @@ public class MainActivity extends Activity {
     private boolean matchesFilter(Account a) {
         if (!"all".equals(platformFilter)
                 && !platformFilter.equals(PLATFORM_REGIONS[platformIndex(a.platform)])) return false;
+        if (!tagFilter.isEmpty() && !Features18.hasTag(a.tags, tagFilter)) return false;
         return searchQuery.isEmpty()
-                || displayName(a).toLowerCase(Locale.ROOT).contains(searchQuery)
-                || a.platformLabel().toLowerCase(Locale.ROOT).contains(searchQuery)
-                || hostOf(a).toLowerCase(Locale.ROOT).contains(searchQuery);
+                || Features18.searchScore(searchQuery, displayName(a), a.name,
+                        a.platformLabel(), hostOf(a), a.tags, a.note,
+                        a.favorite ? "收藏 favorite" : "") > 0;
     }
 
     private void refreshMessageList() {
@@ -737,12 +784,11 @@ public class MainActivity extends Activity {
         messageList.removeAllViews();
         List<Account> shown = new ArrayList<>();
         for (Account a : accounts) if (matchesFilter(a)) shown.add(a);
-        // 置顶 first, then most recently used (conversation-list order).
-        Collections.sort(shown, (x, y) -> {
-            if (x.pinned != y.pinned) return x.pinned ? -1 : 1;
-            if (x.lastUsed != y.lastUsed) return Long.compare(y.lastUsed, x.lastUsed);
-            return x.name.compareTo(y.name);
-        });
+        // 置顶 first; then the user's 账号排序 mode (recent/name/platform/opens).
+        int sortMode = prefs == null ? 0 : prefs.getInt("sortMode", 0);
+        Collections.sort(shown, (x, y) -> Features18.compareAccounts(sortMode,
+                x.pinned, x.lastUsed, displayName(x), x.platformLabel(), x.openCount,
+                y.pinned, y.lastUsed, displayName(y), y.platformLabel(), y.openCount));
         if (shown.isEmpty()) {
             messageList.addView(emptyState(
                     searchQuery.isEmpty() ? "还没有好友" : "没有找到「" + searchQuery + "」",
@@ -839,6 +885,12 @@ public class MainActivity extends Activity {
 
     private View avatarView(Account a, int sizeDp) {
         FrameLayout holder = new FrameLayout(this);
+        holder.setContentDescription(displayName(a) + "的头像");
+        if (a.frameColor != 0) { // 头像框颜色自定义
+            holder.setBackground(rounded(0, a.frameColor, 8));
+            int pad = Math.max(2, dp(2));
+            holder.setPadding(pad, pad, pad, pad);
+        }
         Bitmap bmp = avatarBitmap(a);
         if (bmp != null) {
             ImageView img = new ImageView(this);
@@ -945,6 +997,10 @@ public class MainActivity extends Activity {
         if ("hark".equals(a.platform) && !contactsStyle) {
             subtitle += " · 建议邮箱登录";
         }
+        if (a.favorite) subtitle = "★ " + subtitle;
+        if (!a.tags.isEmpty()) subtitle += " · " + a.tags.replace(",", " ");
+        if (a.incognito) subtitle += " · 无痕";
+        if (a.reminderAt > System.currentTimeMillis()) subtitle += " · ⏰";
         if (!contactsStyle) { // WeChat contacts row: name only, no preview
             TextView sub = label(subtitle, 14, SECONDARY, false);
             sub.setSingleLine(true);
@@ -964,6 +1020,8 @@ public class MainActivity extends Activity {
             row.addView(right);
         }
 
+        row.setContentDescription(displayName(a) + "，" + a.platformLabel()
+                + (a.pinned ? "，已置顶" : "") + (a.favorite ? "，已收藏" : ""));
         row.setOnClickListener(v -> showAccount(a.id));
         row.setOnLongClickListener(v -> { accountMenu(a); return true; });
         return row;
@@ -974,7 +1032,7 @@ public class MainActivity extends Activity {
     private View buildContactsPage() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.addView(topBar("通讯录", true, true));
+        page.addView(topBar(tr("通讯录", "Contacts"), true, true));
         if (!multiProfile) page.addView(isolationWarning());
         FrameLayout body = new FrameLayout(this);
         ScrollView scroll = new ScrollView(this);
@@ -1047,6 +1105,14 @@ public class MainActivity extends Activity {
         contactsList.addView(insetDivider(70));
         contactsList.addView(entryRow(R.drawable.ic_tag, Color.parseColor("#4C8DFF"), "标签 · 平台筛选",
                 () -> cyclePlatformFilter()));
+        contactsList.addView(insetDivider(70));
+        contactsList.addView(entryRow(R.drawable.ic_filter, Color.parseColor("#7B5EA7"),
+                tr("标签分组筛选", "Filter by tag")
+                        + (tagFilter.isEmpty() ? "" : "：" + tagFilter),
+                () -> chooseTagFilter()));
+        contactsList.addView(insetDivider(70));
+        contactsList.addView(entryRow(R.drawable.ic_group, Color.parseColor("#0F766E"),
+                tr("批量管理", "Batch manage"), () -> batchManage()));
         for (int g = 0; g < PLATFORM_IDS.length; g++) {
             String platform = PLATFORM_IDS[g];
             List<Account> members = new ArrayList<>();
@@ -1107,7 +1173,7 @@ public class MainActivity extends Activity {
     private View buildDiscoverPage() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.addView(topBar("发现", false, true));
+        page.addView(topBar(tr("发现", "Discover"), false, true));
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false); // WeChat: no persistent scrollbar
         LinearLayout col = new LinearLayout(this);
@@ -1131,7 +1197,23 @@ public class MainActivity extends Activity {
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_refresh, TEAL, "智能切号", null, v -> smartSwitch()),
                 meCell(R.drawable.ic_info, CORAL, "账号总览", null, v -> accountOverview()),
-                meCell(R.drawable.ic_shield, TAB_ACTIVE, "登录状态检查", null, v -> healthCheck()),
+                meCell(R.drawable.ic_shield, TAB_ACTIVE, tr("账号健康中心", "Account health"), null, v -> healthCheck()),
+        }));
+        // 1.8.0 tools （发现 = tools home; settings stay in 我）
+        col.addView(cellGroup(new View[]{
+                meCell(R.drawable.ic_file, TAB_ACTIVE, tr("Prompt 模板库", "Prompt templates"), null, v -> openTemplates()),
+                meCell(R.drawable.ic_smile, TEAL, tr("快捷短语", "Quick phrases"), null, v -> openPhrases()),
+                meCell(R.drawable.ic_tag, CORAL, tr("收藏夹", "Favorites"), null, v -> openFavorites()),
+                meCell(R.drawable.ic_search, TAB_ACTIVE, tr("全局搜索", "Global search"), null, v -> globalSearch()),
+        }));
+        col.addView(cellGroup(new View[]{
+                meCell(R.drawable.ic_folder, TEAL, tr("剪贴板历史", "Clipboard history"), null, v -> openClipboardHistory()),
+                meCell(R.drawable.ic_info, TAB_ACTIVE, tr("使用统计", "Usage stats"), null, v -> usageStats()),
+                meCell(R.drawable.ic_filter, CORAL, tr("网络诊断", "Network check"), null, v -> networkDiagnostics()),
+                meCell(R.drawable.ic_refresh, TEAL, tr("通知中心", "Notifications"),
+                        unreadCount() > 0 ? label(unreadCount() + " 条未读", 14, DANGER, false) : null,
+                        v -> openNotificationCenter()),
+                meCell(R.drawable.ic_file, CORAL, tr("最近文件", "Recent files"), null, v -> openRecentFiles()),
         }));
         return page;
     }
@@ -1245,17 +1327,17 @@ public class MainActivity extends Activity {
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_smile, ACCENT, "深色模式", themeVal, v ->
                         choiceDialog("深色模式",
-                                new String[]{"跟随系统", "浅色", "深色"},
+                                new String[]{"跟随系统", "浅色", "深色", "定时（19:00 后深色）"},
                                 themeIndex(), idx -> {
-                                    String[] vals = {"system", "light", "dark"};
+                                    String[] vals = {"system", "light", "dark", "timed"};
                                     prefs.edit().putString("theme", vals[idx]).apply();
                                     recreate();
                                 })),
                 meCell(R.drawable.ic_info, TEAL, "字体大小", fontVal, v ->
                         choiceDialog("字体大小",
-                                new String[]{"小", "标准", "大"},
+                                new String[]{"特小", "小", "标准", "大", "特大"},
                                 fontIndex(), idx -> {
-                                    float[] vals = {0.9f, 1f, 1.15f};
+                                    float[] vals = {0.85f, 0.92f, 1f, 1.12f, 1.28f};
                                     prefs.edit().putFloat("fontScale", vals[idx]).apply();
                                     recreate();
                                 })),
@@ -1272,6 +1354,49 @@ public class MainActivity extends Activity {
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_folder, ACCENT, "缓存与数据占用", storageVal, v ->
                         storageMenu(storageVal)),
+        }));
+        col.addView(cellGroup(new View[]{
+                meCell(R.drawable.ic_filter, ACCENT, tr("账号排序", "Account sort"),
+                        label(sortModeLabel(), 14, SECONDARY, false), v ->
+                        choiceDialog("账号排序",
+                                new String[]{"最近使用", "名称", "平台", "打开次数"},
+                                prefs.getInt("sortMode", 0), idx -> {
+                                    prefs.edit().putInt("sortMode", idx).apply();
+                                    refreshAll();
+                                    showTab(3);
+                                })),
+                meCell(R.drawable.ic_smile, TEAL, tr("保持屏幕常亮", "Keep screen on"),
+                        label(prefs.getBoolean("keepScreenOn", false) ? "开" : "关", 14, SECONDARY, false),
+                        v -> togglePref("keepScreenOn", "保持屏幕常亮")),
+                meCell(R.drawable.ic_mic, CORAL, tr("声音与触感", "Sound & haptics"),
+                        label(feedbackLabel(), 14, SECONDARY, false), v ->
+                        choiceDialog("声音与触感",
+                                new String[]{"触感+声音", "仅触感", "仅声音", "都关闭"},
+                                prefs.getInt("feedbackMode", 0), idx -> {
+                                    prefs.edit().putInt("feedbackMode", idx).apply();
+                                    showTab(3);
+                                })),
+                meCell(R.drawable.ic_refresh, ACCENT, tr("摇一摇切号", "Shake to switch"),
+                        label(prefs.getBoolean("shakeSwitch", false) ? "开" : "关", 14, SECONDARY, false),
+                        v -> togglePref("shakeSwitch", "摇一摇切号")),
+                meCell(R.drawable.ic_info, TEAL, tr("语言 / Language", "Language / 语言"),
+                        label(tr("中文", "English"), 14, SECONDARY, false), v ->
+                        choiceDialog("语言 / Language",
+                                new String[]{"中文", "English"},
+                                "en".equals(prefs.getString("lang", "zh")) ? 1 : 0, idx -> {
+                                    prefs.edit().putString("lang", idx == 1 ? "en" : "zh").apply();
+                                    recreate();
+                                })),
+        }));
+        col.addView(cellGroup(new View[]{
+                meCell(R.drawable.ic_folder, ACCENT, tr("配置导出 / 导入", "Export / import config"),
+                        null, v -> configMenu()),
+                meCell(R.drawable.ic_shield, CORAL, tr("备份提醒", "Backup reminder"),
+                        label(backupAgeLabel(), 14, SECONDARY, false), v -> backupMenu()),
+                meCell(R.drawable.ic_info, TEAL, tr("诊断信息", "Diagnostics"), null,
+                        v -> showDiagnostics()),
+                meCell(R.drawable.ic_person_add, ACCENT, tr("新手引导", "Getting started"), null,
+                        v -> showOnboarding(true)),
         }));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_update, CORAL, "检查更新",
@@ -1305,20 +1430,32 @@ public class MainActivity extends Activity {
 
     private String themeLabel() {
         String t = prefs.getString("theme", "system");
-        return "dark".equals(t) ? "深色" : "light".equals(t) ? "浅色" : "跟随系统";
+        return "dark".equals(t) ? tr("深色", "Dark") : "light".equals(t) ? tr("浅色", "Light")
+                : "timed".equals(t) ? tr("定时（19点后深色）", "Timed") : tr("跟随系统", "System");
     }
 
     private int themeIndex() {
         String t = prefs.getString("theme", "system");
-        return "dark".equals(t) ? 2 : "light".equals(t) ? 1 : 0;
+        return "dark".equals(t) ? 2 : "light".equals(t) ? 1 : "timed".equals(t) ? 3 : 0;
+    }
+
+    /** i18n shell: zh/en for main surfaces (tabs, titles, key cells). */
+    private String tr(String zh, String en) {
+        return prefs != null && "en".equals(prefs.getString("lang", "zh")) ? en : zh;
     }
 
     private String fontLabel() {
-        return fontScale < 0.95f ? "小" : fontScale > 1.05f ? "大" : "标准";
+        String[] labels = {"特小", "小", "标准", "大", "特大"};
+        return labels[fontIndex()];
     }
 
     private int fontIndex() {
-        return fontScale < 0.95f ? 0 : fontScale > 1.05f ? 2 : 1;
+        float[] vals = {0.85f, 0.92f, 1f, 1.12f, 1.28f};
+        int best = 2;
+        for (int i = 0; i < vals.length; i++) {
+            if (Math.abs(vals[i] - fontScale) < Math.abs(vals[best] - fontScale)) best = i;
+        }
+        return best;
     }
 
     private interface ChoiceCallback { void onChoice(int idx); }
@@ -1355,30 +1492,56 @@ public class MainActivity extends Activity {
         return formatBytes(total);
     }
 
+    /** 存储分析: category breakdown computed off the main thread. */
     private void storageMenu(TextView valueView) {
-        long cache = dirSize(getCacheDir());
-        long avatars = dirSize(new File(getFilesDir(), "avatars"));
-        new AlertDialog.Builder(this)
-                .setTitle("存储")
-                .setMessage("缓存：" + formatBytes(cache) + "\n头像缓存："
-                        + formatBytes(avatars) + "\n账号数据："
-                        + formatBytes(dirSize(getFilesDir()) - avatars)
-                        + "\n\n清除缓存不会退出登录；清除头像缓存后下次打开对话会重新同步。")
-                .setPositiveButton("清除缓存", (d, w) -> {
-                    for (WebView view : liveViews.values()) view.clearCache(true);
-                    deleteRecursive(getCacheDir());
-                    valueView.setText(storageSummary());
-                    toast("缓存已清除");
-                })
-                .setNeutralButton("清除头像缓存", (d, w) -> {
-                    for (Account a : accounts) clearAvatarCache(a);
-                    saveAccounts();
-                    valueView.setText(storageSummary());
-                    refreshAll();
-                    toast("头像缓存已清除，打开对话后自动重新同步");
-                })
-                .setNegativeButton("关闭", null)
-                .show();
+        toast("正在分析存储…");
+        new Thread(() -> {
+            long cache = dirSize(getCacheDir());
+            long avatars = dirSize(new File(getFilesDir(), "avatars"));
+            long files = dirSize(getFilesDir());
+            long webview = dirSize(new File(getDataDir(), "app_webview"));
+            long total = cache + files + webview;
+            StringBuilder sb = new StringBuilder();
+            sb.append("总占用：").append(formatBytes(total)).append("\n\n");
+            sb.append("网页数据（登录态/站点存储）：").append(formatBytes(webview))
+              .append("（").append(Features18.percentOf(webview, total)).append("%）\n");
+            sb.append("缓存：").append(formatBytes(cache))
+              .append("（").append(Features18.percentOf(cache, total)).append("%）\n");
+            sb.append("头像缓存：").append(formatBytes(avatars)).append("\n");
+            sb.append("账号/笔记/清单数据：").append(formatBytes(Math.max(0, files - avatars)))
+              .append("\n\n各账号头像：\n");
+            File avatarDir = new File(getFilesDir(), "avatars");
+            for (Account a : accounts) {
+                long sz = a.avatarFile == null ? 0
+                        : dirSize(new File(avatarDir, a.avatarFile));
+                sb.append("· ").append(displayName(a)).append("：")
+                  .append(sz > 0 ? formatBytes(sz) : "未同步").append("\n");
+            }
+            sb.append("\n清除缓存不会退出登录；清除头像缓存后下次打开对话会重新同步。");
+            uiHandler.post(() -> new AlertDialog.Builder(this)
+                    .setTitle("存储分析")
+                    .setMessage(sb.toString())
+                    .setPositiveButton("清除缓存", (d, w) -> {
+                        for (WebView view : liveViews.values()) view.clearCache(true);
+                        new Thread(() -> {
+                            deleteRecursive(getCacheDir());
+                            String v = storageSummary();
+                            uiHandler.post(() -> {
+                                valueView.setText(v);
+                                toast("缓存已清除");
+                            });
+                        }).start();
+                    })
+                    .setNeutralButton("清除头像缓存", (d, w) -> {
+                        for (Account a : accounts) clearAvatarCache(a);
+                        saveAccounts();
+                        valueView.setText(storageSummary());
+                        refreshAll();
+                        toast("头像缓存已清除，打开对话后自动重新同步");
+                    })
+                    .setNegativeButton("关闭", null)
+                    .show());
+        }).start();
     }
 
     private void deleteRecursive(File f) {
@@ -1393,7 +1556,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         new AlertDialog.Builder(this)
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -1510,7 +1673,11 @@ public class MainActivity extends Activity {
                     try (OutputStream out = getContentResolver().openOutputStream(uri)) {
                         out.write(env.getBytes(StandardCharsets.UTF_8));
                     }
-                    uiHandler.post(() -> toast("加密备份已导出"));
+                    uiHandler.post(() -> {
+                        prefs.edit().putLong("lastBackupAt", System.currentTimeMillis()).apply();
+                        logEvent("备份", "加密备份已导出");
+                        toast("加密备份已导出");
+                    });
                 } else {
                     String env = readAll(getContentResolver().openInputStream(uri));
                     String plain = decryptBackup(env, password);
@@ -1527,6 +1694,7 @@ public class MainActivity extends Activity {
                                     o.optString("platform", "muse"),
                                     o.optString("url", ""));
                             a.pinned = o.optBoolean("pinned", false);
+                            readAccountExtras(a, o);
                             accounts.add(a);
                             added++;
                         }
@@ -1591,6 +1759,7 @@ public class MainActivity extends Activity {
         TextView chevron = label("›", 18, TERTIARY, false);
         chevron.setPadding(dp(8), 0, 0, 0);
         cell.addView(chevron);
+        cell.setContentDescription(title);
         cell.setOnClickListener(action);
         return cell;
     }
@@ -1653,6 +1822,16 @@ public class MainActivity extends Activity {
         titles.setGravity(Gravity.CENTER_VERTICAL);
         titles.setPadding(dp(10), 0, 0, 0);
         webTitle = label("", 17, INK, true);
+        webTitle.setContentDescription("账号名（双击回页面顶部）");
+        webTitle.setOnClickListener(v -> {
+            long now = System.currentTimeMillis();
+            if (now - lastTopBarTapAt < 350) {
+                WebView w = liveViews.get(activeId);
+                if (w != null) w.evaluateJavascript(
+                        "window.scrollTo({top:0,behavior:'smooth'})", null);
+            }
+            lastTopBarTapAt = now;
+        });
         webTitle.setSingleLine(true);
         webTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titles.addView(webTitle);
@@ -1731,7 +1910,15 @@ public class MainActivity extends Activity {
                     webRoot.setAlpha(1f);
                 }).start();
         WebView w = liveViews.get(activeId);
-        if (w != null) w.onPause();
+        if (w != null) {
+            w.onPause();
+            Account cur = findAccount(activeId);
+            if (cur != null && cur.incognito) { // 无痕：退出清缓存/历史（不清登录）
+                w.clearCache(true);
+                w.clearHistory();
+                w.clearFormData();
+            }
+        }
         refreshAll();
     }
 
@@ -1752,25 +1939,39 @@ public class MainActivity extends Activity {
         col.setBackgroundColor(TAB_BG);
         col.setPadding(dp(16), dp(20), dp(16), dp(24));
         String[] labels = {"相册", "拍摄", "文件", "刷新",
-                "同步形象", "账号详情", "账号管理", "返回列表"};
+                "模板", "短语", "页内查找", "阅读模式",
+                "截图", "导出对话", "总结本页", "翻译选中",
+                "缩小", "放大", "收藏本页", "返回列表"};
         int[] icons = {R.drawable.ic_image, R.drawable.ic_camera,
                 R.drawable.ic_folder, R.drawable.ic_refresh,
-                R.drawable.ic_person, R.drawable.ic_info,
-                R.drawable.ic_person_add, R.drawable.ic_group};
+                R.drawable.ic_file, R.drawable.ic_smile,
+                R.drawable.ic_search, R.drawable.ic_info,
+                R.drawable.ic_camera, R.drawable.ic_folder,
+                R.drawable.ic_puzzle, R.drawable.ic_tag,
+                R.drawable.ic_filter, R.drawable.ic_filter,
+                R.drawable.ic_tag, R.drawable.ic_group};
         Runnable[] actions = {
                 () -> triggerPageUpload("image/*"),
                 () -> triggerPageUpload("camera"),
                 () -> triggerPageUpload("*/*"),
                 () -> { WebView w = liveViews.get(activeId); if (w != null) w.reload(); },
-                () -> { if (a != null) manualSyncProfile(a); },
-                () -> { if (a != null) showAccountDetail(a); },
-                () -> { if (a != null) accountMenu(a); },
+                () -> openTemplates(),
+                () -> openPhrases(),
+                () -> findInPage(),
+                () -> toggleReadingMode(),
+                () -> screenshotChat(),
+                () -> exportConversation(),
+                () -> summarizePage(),
+                () -> translateSelection(),
+                () -> adjustZoom(-1),
+                () -> adjustZoom(1),
+                () -> favoriteCurrentPage(),
                 () -> { showTab(0); exitWebView(); },
         };
-        for (int row = 0; row < 2; row++) {
+        for (int row = 0; row < 4; row++) {
             LinearLayout grid = new LinearLayout(this);
             grid.setOrientation(LinearLayout.HORIZONTAL);
-            if (row == 1) grid.setPadding(0, dp(20), 0, 0);
+            if (row > 0) grid.setPadding(0, dp(20), 0, 0);
             for (int c = 0; c < 4; c++) {
                 final int idx = row * 4 + c;
                 LinearLayout item = new LinearLayout(this);
@@ -1954,6 +2155,7 @@ public class MainActivity extends Activity {
                         Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } catch (Exception ignored) { }
         }
+        for (Uri u : uris) recordRecentFile(u.toString(), "上传文件");
         cb.onReceiveValue(uris.isEmpty() ? null : uris.toArray(new Uri[0]));
         pendingCameraUri = null;
         pendingCameraFile = null;
@@ -2392,6 +2594,7 @@ public class MainActivity extends Activity {
                     profileSyncAttempts.remove(a.id);
                     lastProfileSyncAt.put(a.id, System.currentTimeMillis());
                     setProfileState(a, LoginState.Event.SYNC_SUCCEEDED);
+                    logEvent("形象同步", "「" + displayName(a) + "」形象已同步");
                     if (prefs != null && prefs.getBoolean("notifySync", true)) {
                         toast("「" + displayName(a) + "」形象已同步");
                     }
@@ -2475,7 +2678,19 @@ public class MainActivity extends Activity {
                 sheet.addView(d);
             }
         }
-        col.addView(sheet);
+        ScrollView sheetScroll = new ScrollView(this);
+        sheetScroll.setVerticalScrollBarEnabled(false);
+        sheetScroll.setFillViewport(true);
+        sheet.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        sheetScroll.addView(sheet);
+        col.addView(sheetScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                labels.length > 8
+                        ? Math.min(dp(560),
+                                getResources().getDisplayMetrics().heightPixels * 3 / 4)
+                        : ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView cancel = label("取消", 17, INK, true);
         cancel.setGravity(Gravity.CENTER);
@@ -2596,6 +2811,11 @@ public class MainActivity extends Activity {
             WebViewCompat.setProfile(w, "muse-acct-" + account.id);
         }
         WebSettings s = w.getSettings();
+        if (account.desktopUa) s.setUserAgentString(DESKTOP_UA); // 桌面模式 UA
+        s.setTextZoom(account.zoomPercent); // 页面缩放（每账号持久化）
+        s.setBuiltInZoomControls(true);
+        s.setDisplayZoomControls(false);
+        w.setContentDescription(displayName(account) + "的对话页面");
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
@@ -2764,7 +2984,9 @@ public class MainActivity extends Activity {
         if (a == null) return;
         activeId = id;
         a.lastUsed = System.currentTimeMillis();
+        if (!a.incognito) a.openCount++; // 使用统计（无痕账号不记录）
         saveAccounts();
+        updateDynamicShortcuts();
         boolean wasInWebView = inWebView;
         inWebView = true;
         mainRoot.setVisibility(View.GONE);
@@ -2960,7 +3182,17 @@ public class MainActivity extends Activity {
                 + "头像：" + (a.avatarFile == null ? "未同步（显示首字母占位）" : "已同步") + "\n"
                 + "隔离：" + (multiProfile ? "独立配置生效" : "⚠ 本机共享登录状态") + "\n"
                 + "登录/同步状态：" + LoginState.label(profileState(a)) + "\n"
-                + "最近同步：" + (sync == null ? "尚未同步，打开对话登录后自动同步" : sync);
+                + "最近同步：" + (sync == null ? "尚未同步，打开对话登录后自动同步" : sync)
+                + "\n标签：" + (a.tags.isEmpty() ? "无" : a.tags)
+                + "\n备注：" + (a.note.isEmpty() ? "无" : a.note)
+                + "\n收藏：" + (a.favorite ? "是" : "否")
+                + " · 打开次数：" + a.openCount
+                + "\n桌面 UA：" + (a.desktopUa ? "开" : "关")
+                + " · 无痕：" + (a.incognito ? "开" : "关")
+                + " · 缩放：" + a.zoomPercent + "%"
+                + "\n提醒：" + (a.reminderAt > System.currentTimeMillis()
+                        ? new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
+                                .format(new Date(a.reminderAt)) : "无");
         new AlertDialog.Builder(this)
                 .setTitle(displayName(a) + " · 账号详情")
                 .setMessage(msg)
@@ -2973,9 +3205,15 @@ public class MainActivity extends Activity {
         showBottomSheet(displayName(a) + " · " + a.platformLabel(),
                 new String[]{"打开对话", "备注（重命名）",
                         a.pinned ? "取消置顶" : "置顶",
+                        a.favorite ? "取消收藏" : "收藏账号",
+                        "编辑标签", "账号备注", "头像框颜色",
+                        "定时提醒", "分享账号",
+                        a.desktopUa ? "关闭桌面模式 UA" : "桌面模式 UA",
+                        a.incognito ? "关闭无痕模式" : "无痕模式",
+                        "清除网页缓存",
                         "同步形象", "账号详情",
                         "导入 Cookie 登录", "清除登录状态", "删除好友"},
-                7,
+                16,
                 new Runnable[]{
                         () -> showAccount(a.id),
                         () -> promptName("备注", a.name, name -> {
@@ -2990,6 +3228,19 @@ public class MainActivity extends Activity {
                             toast(a.pinned ? "已置顶「" + a.name + "」"
                                     : "已取消置顶「" + a.name + "」");
                         },
+                        () -> {
+                            a.favorite = !a.favorite;
+                            saveAccounts(); refreshAll();
+                            toast(a.favorite ? "已收藏「" + displayName(a) + "」" : "已取消收藏");
+                        },
+                        () -> editTags(a),
+                        () -> editNote(a),
+                        () -> chooseFrameColor(a),
+                        () -> setReminder(a),
+                        () -> shareAccount(a),
+                        () -> toggleDesktopUa(a),
+                        () -> toggleIncognito(a),
+                        () -> clearWebCache(a),
                         () -> manualSyncProfile(a),
                         () -> showAccountDetail(a),
                         () -> promptCookieImport(a),
@@ -3075,19 +3326,42 @@ public class MainActivity extends Activity {
                 .setPositiveButton("关闭", null).show();
     }
 
-    /** Login-state check for live views; unopened accounts are not guessed. */
+    /** 账号健康中心: login state + avatar + usage + flags per account. */
     private void healthCheck() {
         StringBuilder sb = new StringBuilder();
+        int loggedIn = 0, notLoggedIn = 0, unknown = 0;
         for (Account a : accounts) {
             WebView w = liveViews.get(a.id);
             String state = w == null ? "未打开（不猜测登录态）"
                     : LoginState.label(profileState(a));
-            if (w != null) scheduleProfileSync(a); // re-probe live views
-            sb.append(displayName(a)).append("：").append(state).append("\n");
+            if (w != null) {
+                scheduleProfileSync(a); // re-probe live views
+                LoginState.State st = profileState(a);
+                if (st == LoginState.State.SYNCED
+                        || st == LoginState.State.LOGGED_IN_SYNCING) loggedIn++;
+                else if (st == LoginState.State.NOT_LOGGED_IN) notLoggedIn++;
+                else unknown++;
+            } else unknown++;
+            sb.append(a.favorite ? "★ " : "").append(displayName(a))
+              .append(" · ").append(a.platformLabel()).append("\n  ")
+              .append(state)
+              .append(a.avatarFile != null ? " · 头像已同步" : " · 头像未同步")
+              .append(" · 打开 ").append(a.openCount).append(" 次")
+              .append("\n  最近使用：")
+              .append(a.lastUsed > 0 ? timeLabel(a.lastUsed) : "从未");
+            if (!a.tags.isEmpty()) sb.append(" · 标签 ").append(a.tags);
+            if (a.incognito) sb.append(" · 无痕");
+            if (a.desktopUa) sb.append(" · 桌面UA");
+            if (a.reminderAt > System.currentTimeMillis()) sb.append(" · ⏰有提醒");
+            sb.append("\n\n");
         }
-        new AlertDialog.Builder(this).setTitle("登录状态检查")
-                .setMessage(sb.toString().trim())
-                .setPositiveButton("关闭", null).show();
+        String head = "共 " + accounts.size() + " 个账号 · 已确认登录 " + loggedIn
+                + " · 未登录 " + notLoggedIn + " · 未确认 " + unknown + "\n\n";
+        new AlertDialog.Builder(this).setTitle("账号健康中心")
+                .setMessage(head + sb.toString().trim())
+                .setPositiveButton("导出账号列表", (d, w) -> exportAccountList(accounts))
+                .setNeutralButton("网络诊断", (d, w) -> networkDiagnostics())
+                .setNegativeButton("关闭", null).show();
     }
 
     private File notesFile() { return new File(getFilesDir(), "notes.md"); }
@@ -3301,6 +3575,1444 @@ public class MainActivity extends Activity {
         toast("已保存：" + summary);
     }
 
+    // ============================================== 1.8.0 feature set
+    // One home per function: tools in 发现, settings in 我, per-account
+    // actions in the account long-press menu, page actions in chat ＋.
+
+    private void readAccountExtras(Account a, JSONObject o) {
+        a.tags = o.optString("tags", "");
+        a.note = o.optString("note", "");
+        a.favorite = o.optBoolean("favorite", false);
+        a.frameColor = o.optInt("frameColor", 0);
+        a.desktopUa = o.optBoolean("desktopUa", false);
+        a.incognito = o.optBoolean("incognito", false);
+        a.zoomPercent = Math.max(50, Math.min(250, o.optInt("zoomPercent", 100)));
+        a.reminderAt = o.optLong("reminderAt", 0);
+        a.openCount = o.optInt("openCount", 0);
+    }
+
+    // ------------------------------------------------------ small helpers
+    private JSONArray jsonArrayPref(String key) {
+        try {
+            return new JSONArray(prefs.getString(key, "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveJsonArrayPref(String key, JSONArray arr) {
+        prefs.edit().putString(key, arr.toString()).apply();
+    }
+
+    private void copyText(String labelText, String text) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText(labelText, text));
+        recordClip(text);
+        toast("已复制到剪贴板");
+    }
+
+    private void shareText(String title, String text) {
+        try {
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("text/plain");
+            i.putExtra(Intent.EXTRA_SUBJECT, title);
+            i.putExtra(Intent.EXTRA_TEXT, text);
+            startActivity(Intent.createChooser(i, title));
+        } catch (Exception e) {
+            toast("没有可用的分享应用");
+        }
+    }
+
+    private interface TextCallback { void onText(String text); }
+
+    private void promptText(String title, String hint, String initial,
+                            boolean multiline, TextCallback cb) {
+        EditText input = new EditText(this);
+        input.setHint(hint);
+        input.setText(initial == null ? "" : initial);
+        input.setTextSize(16);
+        if (multiline) {
+            input.setMinLines(4);
+            input.setGravity(Gravity.TOP);
+        } else {
+            input.setSingleLine(true);
+        }
+        LinearLayout holder = new LinearLayout(this);
+        holder.setPadding(dp(20), dp(8), dp(20), 0);
+        holder.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(holder)
+                .setPositiveButton("确定", (d, w) -> cb.onText(input.getText().toString()))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private interface IndexCallback { void onIndex(int idx); }
+
+    private void listDialog(String title, List<String> items, IndexCallback cb) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(items.toArray(new String[0]), (d, which) -> cb.onIndex(which))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private String jsString(String value) {
+        if (value == null || "null".equals(value)) return "";
+        try {
+            return new JSONObject("{\"v\":" + value + "}").optString("v", "");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Insert text into the active account composer (never auto-sends). */
+    private boolean insertIntoActiveComposer(String text) {
+        WebView w = liveViews.get(activeId);
+        if (w == null || !inWebView) return false;
+        String js = "(function(){var t=" + JSONObject.quote(text) + ";"
+                + "var el=document.querySelector('textarea,[contenteditable=true]');"
+                + "if(!el)return 'none';el.focus();"
+                + "if(el.tagName==='TEXTAREA'){var s=Object.getOwnPropertyDescriptor("
+                + "window.HTMLTextAreaElement.prototype,'value').set;"
+                + "s.call(el,(el.value?el.value+'\\n':'')+t);"
+                + "el.dispatchEvent(new Event('input',{bubbles:true}));}"
+                + "else{document.execCommand('insertText',false,t);}"
+                + "return 'ok';})()";
+        w.evaluateJavascript(js, value -> {
+            if (!"ok".equals(jsString(value))) {
+                copyText("aipro", text);
+                toast("未找到输入框，已复制，粘贴即可");
+            } else {
+                toast("已填入输入框，检查后发送");
+            }
+        });
+        return true;
+    }
+
+    /** Deliver template/phrase/clip text: insert in chat, else copy. */
+    private void deliverText(String text) {
+        if (!insertIntoActiveComposer(text)) copyText("aipro", text);
+    }
+
+    private void feedback(View v) {
+        int mode = prefs == null ? 0 : prefs.getInt("feedbackMode", 0);
+        if (mode == 0 || mode == 1) {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+        }
+        if (mode == 0 || mode == 2) {
+            v.playSoundEffect(android.view.SoundEffectConstants.CLICK);
+        }
+    }
+
+    private String feedbackLabel() {
+        String[] labels = {"触感+声音", "仅触感", "仅声音", "都关闭"};
+        return labels[Math.max(0, Math.min(3, prefs.getInt("feedbackMode", 0)))];
+    }
+
+    private String sortModeLabel() {
+        String[] labels = {"最近使用", "名称", "平台", "打开次数"};
+        return labels[Math.max(0, Math.min(3, prefs.getInt("sortMode", 0)))];
+    }
+
+    private void togglePref(String key, String labelText) {
+        boolean now = !prefs.getBoolean(key, false);
+        prefs.edit().putBoolean(key, now).apply();
+        if ("keepScreenOn".equals(key)) applyKeepScreenOn();
+        if ("shakeSwitch".equals(key)) {
+            if (now) registerShake(); else unregisterShake();
+        }
+        toast(labelText + (now ? "已开启" : "已关闭"));
+        showTab(3);
+    }
+
+    private void applyKeepScreenOn() {
+        if (prefs != null && prefs.getBoolean("keepScreenOn", false)) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    // ------------------------------------------------- notification center
+    private void logEvent(String title, String body) {
+        if (prefs == null) return;
+        JSONArray arr = jsonArrayPref("notifCenter18");
+        JSONArray out = new JSONArray();
+        try {
+            out.put(new JSONObject()
+                    .put("time", System.currentTimeMillis())
+                    .put("title", title).put("body", body).put("read", false));
+            for (int i = 0; i < arr.length() && out.length() < 50; i++) out.put(arr.get(i));
+        } catch (Exception ignored) { }
+        saveJsonArrayPref("notifCenter18", out);
+    }
+
+    private int unreadCount() {
+        JSONArray arr = jsonArrayPref("notifCenter18");
+        int n = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null && !o.optBoolean("read", false)) n++;
+        }
+        return n;
+    }
+
+    private void openNotificationCenter() {
+        JSONArray arr = jsonArrayPref("notifCenter18");
+        if (arr.length() == 0) {
+            toast("通知中心暂无消息（同步/备份/提醒等事件会记录在这里）");
+            return;
+        }
+        List<String> items = new ArrayList<>();
+        SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT);
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            items.add((o.optBoolean("read", false) ? "" : "● ")
+                    + fmt.format(new Date(o.optLong("time"))) + " "
+                    + o.optString("title") + "：" + Features18.truncate(o.optString("body"), 40));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("通知中心")
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    JSONObject o = arr.optJSONObject(which);
+                    if (o != null) {
+                        new AlertDialog.Builder(this)
+                                .setTitle(o.optString("title"))
+                                .setMessage(o.optString("body"))
+                                .setPositiveButton("知道了", null).show();
+                    }
+                })
+                .setPositiveButton("全部已读", (d, w) -> {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        if (o != null) {
+                            try { o.put("read", true); } catch (Exception ignored) { }
+                        }
+                    }
+                    saveJsonArrayPref("notifCenter18", arr);
+                    showTab(2);
+                })
+                .setNeutralButton("清空", (d, w) -> {
+                    saveJsonArrayPref("notifCenter18", new JSONArray());
+                    showTab(2);
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    // ------------------------------------------------------- recent files
+    private void recordRecentFile(String uri, String labelText) {
+        if (prefs == null || uri == null) return;
+        JSONArray arr = jsonArrayPref("recentFiles18");
+        JSONArray out = new JSONArray();
+        try {
+            out.put(new JSONObject().put("uri", uri).put("label", labelText)
+                    .put("time", System.currentTimeMillis()));
+            for (int i = 0; i < arr.length() && out.length() < 30; i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null && !uri.equals(o.optString("uri"))) out.put(o);
+            }
+        } catch (Exception ignored) { }
+        saveJsonArrayPref("recentFiles18", out);
+    }
+
+    private void openRecentFiles() {
+        JSONArray arr = jsonArrayPref("recentFiles18");
+        if (arr.length() == 0) {
+            toast("暂无最近文件（上传/截图/导出后会记录在这里）");
+            return;
+        }
+        List<String> items = new ArrayList<>();
+        SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT);
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String uri = o.optString("uri");
+            items.add(o.optString("label") + " · "
+                    + fmt.format(new Date(o.optLong("time"))) + "\n"
+                    + Features18.truncate(Uri.parse(uri).getLastPathSegment(), 48));
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("最近文件")
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    JSONObject o = arr.optJSONObject(which);
+                    if (o == null) return;
+                    try {
+                        Intent i = new Intent(Intent.ACTION_VIEW);
+                        i.setData(Uri.parse(o.optString("uri")));
+                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(i);
+                    } catch (Exception e) {
+                        toast("无法打开该文件（可能已被移动或权限失效）");
+                    }
+                })
+                .setNeutralButton("清空记录", (d, w) ->
+                        saveJsonArrayPref("recentFiles18", new JSONArray()))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    // --------------------------------------------------- clipboard history
+    private void recordClip(String text) {
+        if (prefs == null || !prefs.getBoolean("clipAuto", true)) return;
+        JSONArray arr = jsonArrayPref("clipHistory18");
+        List<String> history = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) history.add(arr.optString(i));
+        List<String> next = Features18.pushClip(history, text, 30);
+        if (next.equals(history)) return;
+        JSONArray out = new JSONArray();
+        for (String h : next) out.put(h);
+        saveJsonArrayPref("clipHistory18", out);
+    }
+
+    private void captureClipboard() {
+        if (prefs == null || !prefs.getBoolean("clipAuto", true)) return;
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
+                    && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence t = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (t != null) recordClip(t.toString());
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void openClipboardHistory() {
+        JSONArray arr = jsonArrayPref("clipHistory18");
+        boolean auto = prefs.getBoolean("clipAuto", true);
+        List<String> items = new ArrayList<>();
+        items.add(auto ? "⏸ 暂停自动收录" : "▶ 开启自动收录");
+        items.add("＋ 收录当前剪贴板");
+        for (int i = 0; i < arr.length(); i++) {
+            items.add(Features18.truncate(arr.optString(i), 60));
+        }
+        if (arr.length() == 0) items.add("（暂无记录，复制文本后会出现在这里）");
+        new AlertDialog.Builder(this)
+                .setTitle("剪贴板历史（仅本机，自动跳过 Cookie/令牌）")
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    if (which == 0) {
+                        prefs.edit().putBoolean("clipAuto", !auto).apply();
+                        toast(!auto ? "已开启自动收录" : "已暂停自动收录");
+                        openClipboardHistory();
+                    } else if (which == 1) {
+                        boolean was = prefs.getBoolean("clipAuto", true);
+                        prefs.edit().putBoolean("clipAuto", true).apply();
+                        captureClipboard();
+                        prefs.edit().putBoolean("clipAuto", was).apply();
+                        openClipboardHistory();
+                    } else if (which - 2 < arr.length()) {
+                        String text = arr.optString(which - 2);
+                        showBottomSheet(Features18.truncate(text, 40),
+                                new String[]{"填入当前对话", "复制", "收藏", "删除"}, 3,
+                                new Runnable[]{
+                                        () -> deliverText(text),
+                                        () -> copyText("clip", text),
+                                        () -> addFavoriteSnippet("剪贴板", text),
+                                        () -> {
+                                            JSONArray out = new JSONArray();
+                                            for (int i = 0; i < arr.length(); i++) {
+                                                if (i != which - 2) out.put(arr.optString(i));
+                                            }
+                                            saveJsonArrayPref("clipHistory18", out);
+                                            openClipboardHistory();
+                                        },
+                                });
+                    }
+                })
+                .setNeutralButton("清空", (d, w) ->
+                        saveJsonArrayPref("clipHistory18", new JSONArray()))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    // ------------------------------------------------ prompt templates
+    private JSONArray templates() {
+        JSONArray arr = jsonArrayPref("templates18");
+        if (arr.length() == 0 && !prefs.getBoolean("templatesSeeded", false)) {
+            String[][] seed = {
+                    {"总结要点", "请用中文总结以下内容的核心要点（不超过 5 条）：\n{{内容}}"},
+                    {"翻译润色", "请把下面这段话翻译成{{目标语言}}，并保持自然流畅：\n{{原文}}"},
+                    {"代码审查", "请审查这段{{语言}}代码，指出 bug、性能与可读性问题并给出改法：\n{{代码}}"},
+                    {"周报生成", "根据以下工作记录生成一份简洁周报（完成/进行中/下周计划）：\n{{记录}}"},
+            };
+            try {
+                for (String[] t : seed) {
+                    arr.put(new JSONObject().put("title", t[0]).put("body", t[1]));
+                }
+            } catch (Exception ignored) { }
+            saveJsonArrayPref("templates18", arr);
+            prefs.edit().putBoolean("templatesSeeded", true).apply();
+        }
+        return arr;
+    }
+
+    private void openTemplates() {
+        JSONArray arr = templates();
+        List<String> items = new ArrayList<>();
+        items.add("＋ 新建模板");
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            items.add(o == null ? "模板" : o.optString("title")
+                    + " — " + Features18.truncate(o.optString("body"), 36));
+        }
+        listDialog("Prompt 模板库（{{变量}} 使用时填写）", items, which -> {
+            if (which == 0) {
+                editTemplate(null, -1);
+                return;
+            }
+            int idx = which - 1;
+            JSONObject o = arr.optJSONObject(idx);
+            if (o == null) return;
+            showBottomSheet(o.optString("title"),
+                    new String[]{"使用（填入对话）", "复制全文", "编辑", "删除"}, 3,
+                    new Runnable[]{
+                            () -> useTemplate(o),
+                            () -> copyText("template", o.optString("body")),
+                            () -> editTemplate(o, idx),
+                            () -> {
+                                JSONArray out = new JSONArray();
+                                for (int i = 0; i < arr.length(); i++) {
+                                    if (i != idx) out.put(arr.optJSONObject(i));
+                                }
+                                saveJsonArrayPref("templates18", out);
+                                openTemplates();
+                            },
+                    });
+        });
+    }
+
+    private void editTemplate(JSONObject existing, int idx) {
+        promptText(existing == null ? "新建模板" : "编辑模板", "模板名称",
+                existing == null ? "" : existing.optString("title"), false, title -> {
+                    if (title.trim().isEmpty()) { toast("名称不能为空"); return; }
+                    promptText(title.trim(), "模板内容，用 {{变量}} 占位",
+                            existing == null ? "" : existing.optString("body"), true, body -> {
+                                if (body.trim().isEmpty()) { toast("内容不能为空"); return; }
+                                JSONArray arr = templates();
+                                try {
+                                    JSONObject o = new JSONObject()
+                                            .put("title", title.trim()).put("body", body);
+                                    if (idx >= 0) arr.put(idx, o); else arr.put(o);
+                                } catch (Exception ignored) { }
+                                saveJsonArrayPref("templates18", arr);
+                                toast("模板已保存");
+                                openTemplates();
+                            });
+                });
+    }
+
+    private void useTemplate(JSONObject o) {
+        String body = o.optString("body");
+        List<String> vars = Features18.templateVars(body);
+        if (vars.isEmpty()) {
+            deliverText(body);
+            return;
+        }
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(20), dp(8), dp(20), 0);
+        List<EditText> inputs = new ArrayList<>();
+        for (String var : vars) {
+            TextView labelView = label(var, 14, SECONDARY, false);
+            col.addView(labelView);
+            EditText input = new EditText(this);
+            input.setHint("填写「" + var + "」");
+            input.setMinLines(2);
+            col.addView(input, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            inputs.add(input);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(col);
+        new AlertDialog.Builder(this)
+                .setTitle(o.optString("title"))
+                .setView(scroll)
+                .setPositiveButton("填入对话", (d, w) -> {
+                    Map<String, String> values = new HashMap<>();
+                    for (int i = 0; i < vars.size(); i++) {
+                        values.put(vars.get(i), inputs.get(i).getText().toString());
+                    }
+                    deliverText(Features18.fillTemplate(body, values));
+                })
+                .setNeutralButton("复制", (d, w) -> {
+                    Map<String, String> values = new HashMap<>();
+                    for (int i = 0; i < vars.size(); i++) {
+                        values.put(vars.get(i), inputs.get(i).getText().toString());
+                    }
+                    copyText("template", Features18.fillTemplate(body, values));
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ---------------------------------------------------- quick phrases
+    private JSONArray phrases() {
+        JSONArray arr = jsonArrayPref("phrases18");
+        if (arr.length() == 0 && !prefs.getBoolean("phrasesSeeded", false)) {
+            for (String p : new String[]{"请继续", "请用中文回答", "请举例说明",
+                    "请简短一点", "请一步步分析", "谢谢！"}) arr.put(p);
+            saveJsonArrayPref("phrases18", arr);
+            prefs.edit().putBoolean("phrasesSeeded", true).apply();
+        }
+        return arr;
+    }
+
+    private void openPhrases() {
+        JSONArray arr = phrases();
+        List<String> items = new ArrayList<>();
+        items.add("＋ 新建短语");
+        for (int i = 0; i < arr.length(); i++) items.add(arr.optString(i));
+        listDialog("快捷短语（点选填入当前对话）", items, which -> {
+            if (which == 0) {
+                promptText("新建短语", "短语内容", "", false, text -> {
+                    if (text.trim().isEmpty()) return;
+                    JSONArray next = phrases();
+                    next.put(text.trim());
+                    saveJsonArrayPref("phrases18", next);
+                    openPhrases();
+                });
+                return;
+            }
+            int idx = which - 1;
+            String text = arr.optString(idx);
+            showBottomSheet(text,
+                    new String[]{"填入当前对话", "复制", "编辑", "删除"}, 3,
+                    new Runnable[]{
+                            () -> deliverText(text),
+                            () -> copyText("phrase", text),
+                            () -> promptText("编辑短语", "短语内容", text, false, next -> {
+                                if (next.trim().isEmpty()) return;
+                                JSONArray all = phrases();
+                                try { all.put(idx, next.trim()); } catch (Exception ignored) { }
+                                saveJsonArrayPref("phrases18", all);
+                                openPhrases();
+                            }),
+                            () -> {
+                                JSONArray out = new JSONArray();
+                                for (int i = 0; i < arr.length(); i++) {
+                                    if (i != idx) out.put(arr.optString(i));
+                                }
+                                saveJsonArrayPref("phrases18", out);
+                                openPhrases();
+                            },
+                    });
+        });
+    }
+
+    // -------------------------------------------------------- favorites
+    private void addFavoriteSnippet(String title, String text) {
+        JSONArray arr = jsonArrayPref("favSnippets18");
+        JSONArray out = new JSONArray();
+        try {
+            out.put(new JSONObject().put("title", title).put("text", text)
+                    .put("time", System.currentTimeMillis()));
+            for (int i = 0; i < arr.length() && out.length() < 100; i++) out.put(arr.get(i));
+        } catch (Exception ignored) { }
+        saveJsonArrayPref("favSnippets18", out);
+        toast("已收藏到收藏夹");
+    }
+
+    private void openFavorites() {
+        List<Account> favAccounts = new ArrayList<>();
+        for (Account a : accounts) if (a.favorite) favAccounts.add(a);
+        JSONArray snippets = jsonArrayPref("favSnippets18");
+        List<String> items = new ArrayList<>();
+        for (Account a : favAccounts) {
+            items.add("★ " + displayName(a) + " · " + a.platformLabel());
+        }
+        for (int i = 0; i < snippets.length(); i++) {
+            JSONObject o = snippets.optJSONObject(i);
+            if (o != null) {
+                items.add("❝ " + o.optString("title") + "："
+                        + Features18.truncate(o.optString("text"), 40));
+            }
+        }
+        if (items.isEmpty()) {
+            toast("收藏夹为空：长按账号选「收藏账号」，或在聊天＋里「收藏本页」");
+            return;
+        }
+        listDialog("收藏夹", items, which -> {
+            if (which < favAccounts.size()) {
+                showAccount(favAccounts.get(which).id);
+                return;
+            }
+            int idx = which - favAccounts.size();
+            JSONObject o = snippets.optJSONObject(idx);
+            if (o == null) return;
+            String text = o.optString("text");
+            showBottomSheet(o.optString("title"),
+                    new String[]{"填入当前对话", "复制", "分享", "删除"}, 3,
+                    new Runnable[]{
+                            () -> deliverText(text),
+                            () -> copyText("favorite", text),
+                            () -> shareText(o.optString("title"), text),
+                            () -> {
+                                JSONArray out = new JSONArray();
+                                for (int i = 0; i < snippets.length(); i++) {
+                                    if (i != idx) out.put(snippets.optJSONObject(i));
+                                }
+                                saveJsonArrayPref("favSnippets18", out);
+                                openFavorites();
+                            },
+                    });
+        });
+    }
+
+    private void favoriteCurrentPage() {
+        WebView w = liveViews.get(activeId);
+        Account a = findAccount(activeId);
+        if (w == null || a == null) { toast("请先打开一个账号对话"); return; }
+        String js = "(function(){var sel=String(window.getSelection()||'');"
+                + "if(sel.trim())return sel;"
+                + "return document.title+'\\n'+location.href+'\\n'"
+                + "+(document.body?document.body.innerText.slice(0,500):'');})()";
+        w.evaluateJavascript(js, value -> {
+            String text = jsString(value);
+            if (text.trim().isEmpty()) { toast("本页暂无可收藏文本"); return; }
+            addFavoriteSnippet(displayName(a), text);
+        });
+    }
+
+    // ----------------------------------------------------- global search
+    private void globalSearch() {
+        promptText("全局搜索", "账号 / 标签 / 备注 / 模板 / 短语 / 笔记 / 收藏", "", false, q -> {
+            if (q.trim().isEmpty()) return;
+            List<String> items = new ArrayList<>();
+            List<Runnable> actions = new ArrayList<>();
+            List<Account> matched = new ArrayList<>();
+            for (Account a : accounts) {
+                if (Features18.searchScore(q, displayName(a), a.name, a.platformLabel(),
+                        hostOf(a), a.tags, a.note) > 0) matched.add(a);
+            }
+            Collections.sort(matched, (x, y) -> Integer.compare(
+                    Features18.searchScore(q, displayName(y), y.tags, y.note),
+                    Features18.searchScore(q, displayName(x), x.tags, x.note)));
+            for (Account a : matched) {
+                items.add("👤 " + displayName(a) + " · " + a.platformLabel()
+                        + (a.tags.isEmpty() ? "" : " · " + a.tags));
+                actions.add(() -> showAccount(a.id));
+            }
+            JSONArray tpl = templates();
+            for (int i = 0; i < tpl.length(); i++) {
+                JSONObject o = tpl.optJSONObject(i);
+                if (o != null && Features18.searchScore(q, o.optString("title"),
+                        o.optString("body")) > 0) {
+                    items.add("📄 模板：" + o.optString("title"));
+                    actions.add(() -> useTemplate(o));
+                }
+            }
+            JSONArray ph = phrases();
+            for (int i = 0; i < ph.length(); i++) {
+                String text = ph.optString(i);
+                if (Features18.searchScore(q, text) > 0) {
+                    items.add("💬 短语：" + Features18.truncate(text, 40));
+                    actions.add(() -> deliverText(text));
+                }
+            }
+            JSONArray sn = jsonArrayPref("favSnippets18");
+            for (int i = 0; i < sn.length(); i++) {
+                JSONObject o = sn.optJSONObject(i);
+                if (o != null && Features18.searchScore(q, o.optString("title"),
+                        o.optString("text")) > 0) {
+                    items.add("❝ 收藏：" + o.optString("title"));
+                    String text = o.optString("text");
+                    actions.add(() -> deliverText(text));
+                }
+            }
+            new Thread(() -> {
+                boolean inNotes = false;
+                try {
+                    if (notesFile().exists()) {
+                        inNotes = readAll(new FileInputStream(notesFile()))
+                                .toLowerCase(Locale.ROOT)
+                                .contains(q.trim().toLowerCase(Locale.ROOT));
+                    }
+                } catch (Exception ignored) { }
+                boolean found = inNotes;
+                uiHandler.post(() -> {
+                    if (found) {
+                        items.add("📓 全局笔记本中有匹配");
+                        actions.add(this::openNotes);
+                    }
+                    if (items.isEmpty()) {
+                        toast("没有找到「" + q.trim() + "」");
+                        return;
+                    }
+                    listDialog("搜索「" + q.trim() + "」（" + items.size() + "）",
+                            items, idx -> actions.get(idx).run());
+                });
+            }).start();
+        });
+    }
+
+    // ------------------------------------------- tags / batch / per-account
+    private void chooseTagFilter() {
+        Set<String> all = new java.util.TreeSet<>();
+        for (Account a : accounts) all.addAll(Features18.parseTags(a.tags));
+        if (all.isEmpty()) {
+            toast("还没有标签：长按账号 → 编辑标签");
+            return;
+        }
+        List<String> items = new ArrayList<>();
+        items.add("全部标签");
+        items.addAll(all);
+        listDialog("标签分组筛选", items, which -> {
+            tagFilter = which == 0 ? "" : items.get(which);
+            refreshAll();
+            toast(tagFilter.isEmpty() ? "已显示全部账号" : "只看标签「" + tagFilter + "」");
+            showTab(0);
+        });
+    }
+
+    private void batchManage() {
+        if (accounts.isEmpty()) { toast("暂无账号"); return; }
+        String[] names = new String[accounts.size()];
+        boolean[] checked = new boolean[accounts.size()];
+        for (int i = 0; i < accounts.size(); i++) {
+            Account a = accounts.get(i);
+            names[i] = displayName(a) + " · " + a.platformLabel();
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("批量管理（多选账号）")
+                .setMultiChoiceItems(names, checked, (d, which, isChecked) ->
+                        checked[which] = isChecked)
+                .setPositiveButton("下一步", (d, w) -> {
+                    List<Account> selected = new ArrayList<>();
+                    for (int i = 0; i < accounts.size(); i++) {
+                        if (checked[i]) selected.add(accounts.get(i));
+                    }
+                    if (selected.isEmpty()) { toast("请先勾选账号"); return; }
+                    showBottomSheet("已选 " + selected.size() + " 个账号",
+                            new String[]{"批量置顶", "取消置顶", "批量加标签",
+                                    "导出所选列表", "删除所选"}, 4,
+                            new Runnable[]{
+                                    () -> {
+                                        for (Account a : selected) a.pinned = true;
+                                        saveAccounts(); refreshAll();
+                                        toast("已置顶 " + selected.size() + " 个账号");
+                                    },
+                                    () -> {
+                                        for (Account a : selected) a.pinned = false;
+                                        saveAccounts(); refreshAll();
+                                        toast("已取消置顶");
+                                    },
+                                    () -> promptText("批量加标签", "标签（逗号分隔）", "", false,
+                                            text -> {
+                                                List<String> add = Features18.parseTags(text);
+                                                if (add.isEmpty()) return;
+                                                for (Account a : selected) {
+                                                    Set<String> merged = new java.util.LinkedHashSet<>(
+                                                            Features18.parseTags(a.tags));
+                                                    merged.addAll(add);
+                                                    a.tags = Features18.joinTags(
+                                                            new ArrayList<>(merged));
+                                                }
+                                                saveAccounts(); refreshAll();
+                                                toast("标签已添加");
+                                            }),
+                                    () -> exportAccountList(selected),
+                                    () -> new AlertDialog.Builder(this)
+                                            .setTitle("删除所选 " + selected.size() + " 个账号？")
+                                            .setMessage("将删除这些账号及其登录状态，不可恢复。")
+                                            .setPositiveButton("删除", (d2, w2) -> {
+                                                for (Account a : new ArrayList<>(selected)) {
+                                                    deleteAccount(a);
+                                                }
+                                                refreshAll();
+                                            })
+                                            .setNegativeButton("取消", null).show(),
+                            });
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void editTags(Account a) {
+        promptText("编辑标签 · " + displayName(a), "逗号分隔，如：工作,重要", a.tags, false,
+                text -> {
+                    a.tags = Features18.joinTags(Features18.parseTags(text));
+                    saveAccounts(); refreshAll();
+                    toast(a.tags.isEmpty() ? "标签已清空" : "标签：" + a.tags);
+                });
+    }
+
+    private void editNote(Account a) {
+        promptText("账号备注 · " + displayName(a), "这个账号的用途/注意事项（可搜索）",
+                a.note, true, text -> {
+                    a.note = text.trim();
+                    saveAccounts(); refreshAll();
+                    toast("备注已保存");
+                });
+    }
+
+    private void chooseFrameColor(Account a) {
+        String[] names = {"无边框", "蓝色", "青色", "橙色", "紫色", "红色", "绿色"};
+        int[] colors = {0, Color.parseColor("#1677FF"), Color.parseColor("#0F766E"),
+                Color.parseColor("#F5A623"), Color.parseColor("#7B5EA7"),
+                Color.parseColor("#E5484D"), Color.parseColor("#00B578")};
+        int checkedIdx = 0;
+        for (int i = 0; i < colors.length; i++) if (colors[i] == a.frameColor) checkedIdx = i;
+        choiceDialog("头像框颜色", names, checkedIdx, idx -> {
+            a.frameColor = colors[idx];
+            saveAccounts(); refreshAll();
+            toast("头像框：" + names[idx]);
+        });
+    }
+
+    private void toggleDesktopUa(Account a) {
+        a.desktopUa = !a.desktopUa;
+        saveAccounts();
+        WebView w = liveViews.get(a.id);
+        if (w != null) {
+            w.getSettings().setUserAgentString(a.desktopUa ? DESKTOP_UA : null);
+            w.reload();
+        }
+        toast(a.desktopUa ? "已开启桌面模式 UA（页面已刷新）" : "已恢复移动 UA");
+    }
+
+    private void toggleIncognito(Account a) {
+        a.incognito = !a.incognito;
+        saveAccounts(); refreshAll();
+        toast(a.incognito
+                ? "无痕已开：退出对话清缓存/历史，且不计使用统计（不清登录）"
+                : "无痕已关");
+    }
+
+    private void clearWebCache(Account a) {
+        WebView w = liveViews.get(a.id);
+        if (w != null) {
+            w.clearCache(true);
+            w.clearHistory();
+            toast("已清除「" + displayName(a) + "」网页缓存（登录保留）");
+        } else {
+            toast("该账号未打开，暂无运行时缓存可清");
+        }
+    }
+
+    private void shareAccount(Account a) {
+        String text = "AI Pro 账号：" + displayName(a) + "（" + a.platformLabel() + "）\n"
+                + "站点：" + a.homeUrl() + "\n"
+                + (a.tags.isEmpty() ? "" : "标签：" + a.tags + "\n")
+                + "在本机 AI Pro 中打开：aipro://account/" + a.id;
+        showBottomSheet("分享账号",
+                new String[]{"分享卡片", "复制深链"}, -1,
+                new Runnable[]{
+                        () -> shareText("AI Pro 账号", text),
+                        () -> copyText("deeplink", "aipro://account/" + a.id),
+                });
+    }
+
+    private void exportAccountList(List<Account> list) {
+        StringBuilder sb = new StringBuilder("名称,平台,站点,标签,最近使用,打开次数\n");
+        for (Account a : list) {
+            sb.append(Features18.accountCsvRow(displayName(a), a.platformLabel(),
+                    hostOf(a), a.tags, a.lastUsed, a.openCount)).append("\n");
+        }
+        String csv = sb.toString();
+        new AlertDialog.Builder(this)
+                .setTitle("账号列表（" + list.size() + "，CSV）")
+                .setMessage(csv)
+                .setPositiveButton("分享", (d, w) -> shareText("AI Pro 账号列表", csv))
+                .setNeutralButton("复制", (d, w) -> copyText("accounts", csv))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    // --------------------------------------------------------- reminders
+    private void setReminder(Account a) {
+        showBottomSheet("定时提醒 · " + displayName(a),
+                new String[]{"1 小时后", "今晚 20:00", "明早 9:00",
+                        "自定义分钟", "取消提醒"}, -1,
+                new Runnable[]{
+                        () -> scheduleReminder(a, System.currentTimeMillis() + 3_600_000L),
+                        () -> scheduleReminder(a, Features18.nextAtTime(
+                                System.currentTimeMillis(), 20, 0)),
+                        () -> scheduleReminder(a, Features18.nextAtTime(
+                                System.currentTimeMillis(), 9, 0)),
+                        () -> promptText("自定义提醒", "多少分钟后提醒", "30", false, text -> {
+                            try {
+                                long minutes = Long.parseLong(text.trim());
+                                if (minutes <= 0 || minutes > 60 * 24 * 30) {
+                                    toast("请输入 1 分钟到 30 天之间的分钟数");
+                                    return;
+                                }
+                                scheduleReminder(a,
+                                        System.currentTimeMillis() + minutes * 60_000L);
+                            } catch (Exception e) {
+                                toast("请输入数字分钟");
+                            }
+                        }),
+                        () -> scheduleReminder(a, 0),
+                });
+    }
+
+    private void scheduleReminder(Account a, long atMs) {
+        Intent intent = new Intent(this, ReminderReceiver.class);
+        intent.putExtra("accountId", a.id);
+        intent.putExtra("accountName", displayName(a));
+        PendingIntent pi = PendingIntent.getBroadcast(this, a.id.hashCode(), intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        a.reminderAt = atMs;
+        saveAccounts();
+        refreshAll();
+        if (atMs <= 0) {
+            if (am != null) am.cancel(pi);
+            toast("已取消提醒");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 88);
+        }
+        if (am != null) {
+            // Inexact on purpose: no exact-alarm permission needed.
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, pi);
+        }
+        String when = new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(new Date(atMs));
+        logEvent("账号提醒", "「" + displayName(a) + "」将于 " + when + " 提醒");
+        toast("已设提醒：" + when);
+    }
+
+    // ------------------------------------------- deep link + shortcuts
+    private void handleDeepLink(Intent intent) {
+        if (intent == null || intent.getData() == null) return;
+        String uri = intent.getData().toString();
+        String accountId = Features18.deepLinkAccountId(uri);
+        if (accountId != null) {
+            Account a = findAccount(accountId);
+            if (a != null) {
+                showAccount(a.id);
+            } else {
+                toast("深链账号不存在（可能已删除）");
+            }
+            return;
+        }
+        int tab = Features18.deepLinkTab(uri);
+        if (tab >= 0) showTab(tab);
+    }
+
+    private void updateDynamicShortcuts() {
+        if (Build.VERSION.SDK_INT < 25) return;
+        try {
+            List<Account> sorted = new ArrayList<>(accounts);
+            Collections.sort(sorted, (x, y) -> Features18.compareAccounts(0,
+                    x.pinned, x.lastUsed, displayName(x), x.platformLabel(), x.openCount,
+                    y.pinned, y.lastUsed, displayName(y), y.platformLabel(), y.openCount));
+            List<Account> top = sorted.subList(0, Math.min(4, sorted.size()));
+            StringBuilder sig = new StringBuilder();
+            for (Account a : top) sig.append(a.id).append(displayName(a)).append(';');
+            if (sig.toString().equals(shortcutSignature)) return;
+            shortcutSignature = sig.toString();
+            ShortcutManager sm = getSystemService(ShortcutManager.class);
+            if (sm == null) return;
+            List<ShortcutInfo> shortcuts = new ArrayList<>();
+            for (Account a : top) {
+                Intent i = new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("aipro://account/" + a.id));
+                i.setPackage(getPackageName());
+                shortcuts.add(new ShortcutInfo.Builder(this, "acct-" + a.id)
+                        .setShortLabel(Features18.truncate(displayName(a), 12))
+                        .setLongLabel(displayName(a) + " · " + a.platformLabel())
+                        .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
+                        .setIntent(i)
+                        .build());
+            }
+            sm.setDynamicShortcuts(shortcuts);
+        } catch (Exception ignored) { }
+    }
+
+    // --------------------------------------------------------- shake
+    private SensorEventListener shakeListener;
+
+    private void registerShake() {
+        if (prefs == null || !prefs.getBoolean("shakeSwitch", false)) return;
+        if (sensorManager == null) {
+            sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        }
+        if (sensorManager == null) return;
+        if (shakeListener == null) {
+            shakeListener = new SensorEventListener() {
+                @Override
+                public void onSensorChanged(SensorEvent event) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastShakeAt < 2500) return;
+                    if (Features18.isShake(event.values[0], event.values[1], event.values[2])) {
+                        lastShakeAt = now;
+                        toast("摇一摇切号");
+                        smartSwitch();
+                    }
+                }
+
+                @Override
+                public void onAccuracyChanged(Sensor sensor, int accuracy) { }
+            };
+        }
+        Sensor accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        if (accel != null) {
+            sensorManager.registerListener(shakeListener, accel,
+                    SensorManager.SENSOR_DELAY_UI);
+        }
+    }
+
+    private void unregisterShake() {
+        if (sensorManager != null && shakeListener != null) {
+            sensorManager.unregisterListener(shakeListener);
+        }
+    }
+
+    // ---------------------------------------------------- chat page tools
+    private void adjustZoom(int dir) {
+        Account a = findAccount(activeId);
+        if (a == null) return;
+        a.zoomPercent = Features18.zoomStep(a.zoomPercent, dir);
+        saveAccounts();
+        WebView w = liveViews.get(a.id);
+        if (w != null) w.getSettings().setTextZoom(a.zoomPercent);
+        toast("页面缩放 " + a.zoomPercent + "%（已保存）");
+    }
+
+    private void toggleReadingMode() {
+        WebView w = liveViews.get(activeId);
+        if (w == null) { toast("请先打开一个账号对话"); return; }
+        boolean on = !readingModeIds.contains(activeId);
+        if (on) readingModeIds.add(activeId); else readingModeIds.remove(activeId);
+        String js = on
+                ? "(function(){var s=document.createElement('style');s.id='aipro-reading';"
+                        + "s.textContent='body{font-size:18px!important;line-height:1.8!important}'"
+                        + "+'p,li{font-size:18px!important;line-height:1.8!important}'"
+                        + "+'main,article{max-width:760px!important;margin:auto!important}';"
+                        + "document.head.appendChild(s);return 'on';})()"
+                : "(function(){var s=document.getElementById('aipro-reading');"
+                        + "if(s)s.remove();return 'off';})()";
+        w.evaluateJavascript(js, null);
+        toast(on ? "阅读模式已开（大字号/宽行距）" : "阅读模式已关");
+    }
+
+    private void findInPage() {
+        WebView w = liveViews.get(activeId);
+        if (w == null) { toast("请先打开一个账号对话"); return; }
+        EditText input = new EditText(this);
+        input.setHint("在当前页面查找…");
+        input.setSingleLine(true);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(20), dp(8), dp(20), 0);
+        col.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        TextView status = label("", 13, SECONDARY, false);
+        col.addView(status);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        String[] labels = {"查找", "下一个", "上一个", "清除高亮"};
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            Button b = chipButton(labels[i]);
+            b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(48), 1f));
+            b.setOnClickListener(v -> {
+                if (idx == 0) {
+                    String q = input.getText().toString().trim();
+                    if (q.isEmpty()) return;
+                    w.setFindListener((activeMatchOrdinal, numberOfMatches, isDoneCounting) -> {
+                        if (isDoneCounting) {
+                            status.setText(numberOfMatches == 0
+                                    ? "未找到「" + q + "」"
+                                    : "共 " + numberOfMatches + " 处，当前第 "
+                                            + (activeMatchOrdinal + 1) + " 处");
+                        }
+                    });
+                    w.findAllAsync(q);
+                } else if (idx == 1) {
+                    w.findNext(true);
+                } else if (idx == 2) {
+                    w.findNext(false);
+                } else {
+                    w.clearMatches();
+                    status.setText("已清除高亮");
+                }
+            });
+            row.addView(b);
+        }
+        col.addView(row);
+        new AlertDialog.Builder(this)
+                .setTitle("页内查找")
+                .setView(col)
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void exportConversation() {
+        WebView w = liveViews.get(activeId);
+        Account a = findAccount(activeId);
+        if (w == null || a == null) { toast("请先打开一个账号对话"); return; }
+        String js = "(function(){return document.title+'\\n'+location.href+'\\n\\n'"
+                + "+(document.body?document.body.innerText.slice(0,30000):'');})()";
+        w.evaluateJavascript(js, value -> {
+            String text = jsString(value);
+            if (text.trim().isEmpty()) { toast("本页暂无可导出文本"); return; }
+            String header = "AI Pro 对话导出 · " + displayName(a) + "（"
+                    + a.platformLabel() + "）\n"
+                    + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
+                            .format(new Date()) + "\n\n";
+            String full = header + text;
+            new AlertDialog.Builder(this)
+                    .setTitle("导出对话文本")
+                    .setMessage(Features18.truncate(full, 600))
+                    .setPositiveButton("分享", (d, which) -> shareText("对话导出", full))
+                    .setNeutralButton("复制全文", (d, which) -> copyText("export", full))
+                    .setNegativeButton("关闭", null)
+                    .show();
+        });
+    }
+
+    private void screenshotChat() {
+        WebView w = liveViews.get(activeId);
+        Account a = findAccount(activeId);
+        if (w == null || a == null || w.getWidth() == 0 || w.getHeight() == 0) {
+            toast("请先打开一个账号对话");
+            return;
+        }
+        Bitmap bmp = Bitmap.createBitmap(w.getWidth(), w.getHeight(),
+                Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas = new android.graphics.Canvas(bmp);
+        w.draw(canvas);
+        String name = "aipro-" + System.currentTimeMillis() + ".png";
+        new Thread(() -> {
+            String savedTo = null;
+            File cacheFile = null;
+            try {
+                File dir = new File(getCacheDir(), "screenshots");
+                if (!dir.exists()) dir.mkdirs();
+                cacheFile = new File(dir, name);
+                try (FileOutputStream out = new FileOutputStream(cacheFile)) {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+                }
+                if (Build.VERSION.SDK_INT >= 29) {
+                    android.content.ContentValues values = new android.content.ContentValues();
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                    values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                    values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AIPro");
+                    Uri uri = getContentResolver().insert(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                    if (uri != null) {
+                        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                            if (out != null) {
+                                bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+                                savedTo = "相册 Pictures/AIPro/" + name;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) { }
+            String finalSavedTo = savedTo;
+            File finalCache = cacheFile;
+            uiHandler.post(() -> {
+                if (finalCache == null || !finalCache.isFile()) {
+                    toast("截图保存失败");
+                    return;
+                }
+                recordRecentFile("content://cc.musedesk.android.fileprovider/screenshots/"
+                        + name, "聊天截图");
+                logEvent("截图", "「" + displayName(a) + "」截图已保存"
+                        + (finalSavedTo == null ? "" : "到" + finalSavedTo));
+                new AlertDialog.Builder(this)
+                        .setTitle("截图已保存")
+                        .setMessage(finalSavedTo == null
+                                ? "已保存在应用缓存，可分享保存到相册/文件。"
+                                : "已保存到" + finalSavedTo)
+                        .setPositiveButton("分享图片", (d, which) -> {
+                            try {
+                                Intent i = new Intent(Intent.ACTION_SEND);
+                                i.setType("image/png");
+                                i.putExtra(Intent.EXTRA_STREAM, Uri.parse(
+                                        "content://cc.musedesk.android.fileprovider/screenshots/"
+                                                + name));
+                                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                startActivity(Intent.createChooser(i, "分享截图"));
+                            } catch (Exception e) {
+                                toast("没有可用的分享应用");
+                            }
+                        })
+                        .setNegativeButton("知道了", null)
+                        .show();
+            });
+        }).start();
+    }
+
+    private void summarizePage() {
+        WebView w = liveViews.get(activeId);
+        if (w == null) { toast("请先打开一个账号对话"); return; }
+        String js = "(function(){return document.title+' '+location.href;})()";
+        w.evaluateJavascript(js, value -> {
+            String ref = jsString(value);
+            deliverText("请总结我们当前对话/页面（" + ref
+                    + "）的核心内容：结论、关键依据、待办事项，用中文分条列出。");
+        });
+    }
+
+    private void translateSelection() {
+        WebView w = liveViews.get(activeId);
+        if (w == null) { toast("请先打开一个账号对话"); return; }
+        w.evaluateJavascript("String(window.getSelection()||'')", value -> {
+            String text = jsString(value).trim();
+            if (text.isEmpty()) {
+                toast("请先在页面长按选中要翻译的文字");
+                return;
+            }
+            try {
+                Intent i = new Intent(Intent.ACTION_PROCESS_TEXT);
+                i.setType("text/plain");
+                i.putExtra(Intent.EXTRA_PROCESS_TEXT, text);
+                i.putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true);
+                startActivity(Intent.createChooser(i, "翻译选中文本"));
+            } catch (Exception e) {
+                shareText("翻译选中文本", text);
+            }
+        });
+    }
+
+    // ------------------------------------------------ stats / diagnostics
+    private void usageStats() {
+        int totalOpens = 0;
+        Map<String, Integer> byPlatform = new HashMap<>();
+        Account most = null;
+        for (Account a : accounts) {
+            totalOpens += a.openCount;
+            byPlatform.put(a.platformLabel(),
+                    byPlatform.getOrDefault(a.platformLabel(), 0) + a.openCount);
+            if (most == null || a.openCount > most.openCount) most = a;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("账号总数：").append(accounts.size())
+          .append(" · 累计打开：").append(totalOpens).append(" 次\n");
+        if (most != null && most.openCount > 0) {
+            sb.append("最常用：").append(displayName(most)).append("（")
+              .append(most.openCount).append(" 次）\n");
+        }
+        sb.append("\n按平台：\n");
+        for (Map.Entry<String, Integer> e : byPlatform.entrySet()) {
+            sb.append("· ").append(e.getKey()).append("：").append(e.getValue())
+              .append(" 次（").append(Features18.percentOf(e.getValue(), totalOpens))
+              .append("%）\n");
+        }
+        sb.append("\n各账号：\n");
+        List<Account> sorted = new ArrayList<>(accounts);
+        Collections.sort(sorted, (x, y) -> Integer.compare(y.openCount, x.openCount));
+        for (Account a : sorted) {
+            int bars = totalOpens == 0 ? 0 : a.openCount * 10 / Math.max(1, totalOpens);
+            sb.append(displayName(a)).append(" ").append(a.openCount).append(" 次 ")
+              .append(barsText(bars)).append("\n");
+        }
+        sb.append("\n（无痕账号不计入统计；数据仅保存在本机）");
+        new AlertDialog.Builder(this).setTitle("使用统计")
+                .setMessage(sb.toString())
+                .setPositiveButton("关闭", null).show();
+    }
+
+    private String barsText(int n) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) sb.append("█");
+        return sb.toString();
+    }
+
+    private void networkDiagnostics() {
+        toast("正在诊断网络…");
+        Set<String> hosts = new java.util.LinkedHashSet<>();
+        for (Account a : accounts) hosts.add(hostOf(a));
+        hosts.add("github.com");
+        new Thread(() -> {
+            StringBuilder sb = new StringBuilder();
+            for (String host : hosts) {
+                long start = System.currentTimeMillis();
+                String result;
+                try {
+                    java.net.InetAddress addr = java.net.InetAddress.getByName(host);
+                    long dnsMs = System.currentTimeMillis() - start;
+                    java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+                            new java.net.URL("https://" + host + "/").openConnection();
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(6000);
+                    conn.setRequestMethod("HEAD");
+                    conn.setInstanceFollowRedirects(false);
+                    int code = conn.getResponseCode();
+                    long totalMs = System.currentTimeMillis() - start;
+                    conn.disconnect();
+                    result = "DNS " + dnsMs + "ms · HTTPS " + code + " · 共 " + totalMs + "ms";
+                    if (addr == null) result = "DNS 失败";
+                } catch (Exception e) {
+                    result = "失败：" + Features18.truncate(String.valueOf(e.getMessage()), 60);
+                }
+                sb.append("· ").append(host).append("\n  ").append(result).append("\n");
+            }
+            String text = sb.toString();
+            uiHandler.post(() -> new AlertDialog.Builder(this)
+                    .setTitle("网络诊断")
+                    .setMessage(text)
+                    .setPositiveButton("复制结果", (d, w) -> copyText("netdiag", text))
+                    .setNegativeButton("关闭", null).show());
+        }).start();
+    }
+
+    private void showDiagnostics() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("AI Pro ").append(APP_VERSION).append("\n");
+        sb.append("设备：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
+          .append(" · Android ").append(Build.VERSION.RELEASE)
+          .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+        try {
+            sb.append("WebView：").append(WebView.getCurrentWebViewPackage() == null
+                    ? "未知" : WebView.getCurrentWebViewPackage().versionName).append("\n");
+        } catch (Exception ignored) { }
+        sb.append("多配置隔离：").append(multiProfile ? "支持" : "不支持").append("\n");
+        sb.append("账号：").append(accounts.size()).append(" 个 · 已打开 ")
+          .append(liveViews.size()).append(" 个 · 保活上限 ").append(maxLiveWebViews).append("\n");
+        sb.append("主题：").append(themeLabel()).append(" · 字体 ").append(fontLabel())
+          .append(" · 语言 ").append(prefs.getString("lang", "zh")).append("\n");
+        sb.append("模板 ").append(templates().length()).append(" · 短语 ")
+          .append(phrases().length()).append(" · 收藏片段 ")
+          .append(jsonArrayPref("favSnippets18").length()).append("\n");
+        sb.append("上次备份：").append(backupAgeLabel()).append("\n");
+        String text = sb.toString();
+        new AlertDialog.Builder(this)
+                .setTitle("诊断信息（反馈时附上）")
+                .setMessage(text)
+                .setPositiveButton("复制", (d, w) -> copyText("diagnostics", text))
+                .setNeutralButton("分享", (d, w) -> shareText("AI Pro 诊断信息", text))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    // ------------------------------------------- config export / import
+    private static final String[] CONFIG_KEYS = {
+            "theme", "lang", "fontScale", "keepaliveCap", "sortMode",
+            "feedbackMode", "keepScreenOn", "shakeSwitch", "clipAuto",
+            "notifySync", "discoverTheater", "discoverSkills",
+            "templates18", "phrases18", "templatesSeeded", "phrasesSeeded"};
+
+    private void configMenu() {
+        showBottomSheet("配置导出 / 导入（设置+模板+短语，不含账号与 Cookie）",
+                new String[]{"导出配置 JSON", "导入配置 JSON"}, -1,
+                new Runnable[]{
+                        () -> {
+                            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                            i.setType("application/json");
+                            i.putExtra(Intent.EXTRA_TITLE, "aipro-config.json");
+                            startActivityForResult(i, REQ_CONFIG_EXPORT);
+                        },
+                        () -> {
+                            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                            i.setType("application/json");
+                            i.addCategory(Intent.CATEGORY_OPENABLE);
+                            startActivityForResult(i, REQ_CONFIG_IMPORT);
+                        },
+                });
+    }
+
+    private void handleConfigResult(int requestCode, Uri uri) {
+        new Thread(() -> {
+            try {
+                if (requestCode == REQ_CONFIG_EXPORT) {
+                    JSONObject settings = new JSONObject();
+                    Map<String, ?> all = prefs.getAll();
+                    for (String key : CONFIG_KEYS) {
+                        Object v = all.get(key);
+                        if (v != null) settings.put(key, v);
+                    }
+                    JSONObject root = new JSONObject()
+                            .put("format", "aipro-config")
+                            .put("version", 1)
+                            .put("appVersion", APP_VERSION)
+                            .put("settings", settings);
+                    try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        out.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
+                    }
+                    uiHandler.post(() -> {
+                        recordRecentFile(uri.toString(), "配置导出");
+                        logEvent("配置", "配置 JSON 已导出");
+                        toast("配置已导出");
+                    });
+                } else {
+                    JSONObject root = new JSONObject(
+                            readAll(getContentResolver().openInputStream(uri)));
+                    if (!"aipro-config".equals(root.optString("format"))) {
+                        throw new IllegalArgumentException("不是 AI Pro 配置文件");
+                    }
+                    JSONObject settings = root.optJSONObject("settings");
+                    if (settings == null) throw new IllegalArgumentException("配置为空");
+                    android.content.SharedPreferences.Editor editor = prefs.edit();
+                    int applied = 0;
+                    for (String key : CONFIG_KEYS) {
+                        if (!settings.has(key)) continue;
+                        Object v = settings.get(key);
+                        if (v instanceof Boolean) editor.putBoolean(key, (Boolean) v);
+                        else if (v instanceof Integer) editor.putInt(key, (Integer) v);
+                        else if (v instanceof Number) {
+                            editor.putFloat(key, ((Number) v).floatValue());
+                        } else if (v instanceof String) editor.putString(key, (String) v);
+                        else continue;
+                        applied++;
+                    }
+                    editor.apply();
+                    int finalApplied = applied;
+                    uiHandler.post(() -> {
+                        logEvent("配置", "已导入 " + finalApplied + " 项配置");
+                        toast("已导入 " + finalApplied + " 项配置，正在刷新…");
+                        recreate();
+                    });
+                }
+            } catch (Exception e) {
+                uiHandler.post(() -> toast("配置操作失败：" + e.getMessage()));
+            }
+        }).start();
+    }
+
+    // ---------------------------------------------- backup reminder etc.
+    private String backupAgeLabel() {
+        long last = prefs.getLong("lastBackupAt", 0);
+        if (last <= 0) return "从未备份";
+        long days = Features18.daysBetween(last, System.currentTimeMillis());
+        return days == 0 ? "今天已备份" : days + " 天前备份";
+    }
+
+    private void maybeRemindBackup() {
+        long last = prefs.getLong("lastBackupAt", 0);
+        if (last <= 0) return;
+        long days = Features18.daysBetween(last, System.currentTimeMillis());
+        if (days < 7) return;
+        String today = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
+        if (today.equals(prefs.getString("backupRemindDay", ""))) return;
+        prefs.edit().putString("backupRemindDay", today).apply();
+        logEvent("备份提醒", "已 " + days + " 天未备份，建议导出加密备份");
+        toast("已 " + days + " 天未备份，可在「我」里导出加密备份");
+    }
+
+    private void maybeShowOnboarding() {
+        if (!prefs.getBoolean("onboarded18", false)) {
+            prefs.edit().putBoolean("onboarded18", true).apply();
+            uiHandler.postDelayed(() -> showOnboarding(false), 600);
+        }
+    }
+
+    private void showOnboarding(boolean replay) {
+        new AlertDialog.Builder(this)
+                .setTitle("欢迎使用 AI Pro " + APP_VERSION)
+                .setMessage("① 消息：每位 AI 账号像好友一样排列，点开即聊；长按可置顶/标签/备注/提醒。\n\n"
+                        + "② 通讯录：按平台分组，支持标签筛选与批量管理。\n\n"
+                        + "③ 发现：模板库、快捷短语、收藏、全局搜索、剪贴板历史等工具。\n\n"
+                        + "④ 我：设置中心（主题/字体/排序/配置导入导出/备份）。\n\n"
+                        + "⑤ 聊天页「＋」：上传、模板、截图、导出对话、阅读模式、页内查找。\n\n"
+                        + "每个账号独立隔离登录状态；头像在登录后自动同步。")
+                .setPositiveButton(replay ? "知道了" : "开始使用", null)
+                .show();
+    }
+
     // ------------------------------------------------------------ storage
 
     private Account findAccount(String id) {
@@ -3331,6 +5043,7 @@ public class MainActivity extends Activity {
                     a.lastUsed = o.optLong("lastUsed", 0);
                     a.syncedName = o.optString("syncedName", null);
                     a.avatarFile = o.optString("avatarFile", null);
+                    readAccountExtras(a, o);
                     accounts.add(a);
                 }
             }
@@ -3347,7 +5060,13 @@ public class MainActivity extends Activity {
                         .put("platform", a.platform).put("url", a.url)
                         .put("pinned", a.pinned).put("lastUsed", a.lastUsed)
                         .put("syncedName", a.syncedName == null ? "" : a.syncedName)
-                        .put("avatarFile", a.avatarFile == null ? "" : a.avatarFile));
+                        .put("avatarFile", a.avatarFile == null ? "" : a.avatarFile)
+                        .put("tags", a.tags).put("note", a.note)
+                        .put("favorite", a.favorite).put("frameColor", a.frameColor)
+                        .put("desktopUa", a.desktopUa).put("incognito", a.incognito)
+                        .put("zoomPercent", a.zoomPercent)
+                        .put("reminderAt", a.reminderAt)
+                        .put("openCount", a.openCount));
             }
             root.put("accounts", arr);
             File tmp = new File(getFilesDir(), "accounts.json.tmp");
@@ -3392,6 +5111,12 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_FILE_CHOOSER) {
             deliverFileChooserResult(resultCode, data);
+            return;
+        }
+        if (requestCode == REQ_CONFIG_EXPORT || requestCode == REQ_CONFIG_IMPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                handleConfigResult(requestCode, data.getData());
+            }
             return;
         }
         if (requestCode == REQ_BACKUP_EXPORT || requestCode == REQ_BACKUP_IMPORT) {
@@ -3441,8 +5166,16 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleDeepLink(intent);
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        unregisterShake();
         CookieManager.getInstance().flush();
         WebView w = liveViews.get(activeId);
         if (w != null) w.onPause();
@@ -3452,6 +5185,9 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (updateManager != null) updateManager.onResume();
+        captureClipboard();
+        registerShake();
+        applyKeepScreenOn();
         WebView w = liveViews.get(activeId);
         if (w != null && inWebView) w.onResume();
     }
