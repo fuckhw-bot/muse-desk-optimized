@@ -1105,12 +1105,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">
               配置备份与整机迁移
             </h3>
+            <label htmlFor="backup-password" className="wf-label">备份密码 / 叠号同步口令</label>
             <input
+              id="backup-password"
               type="password" aria-label="加密备份密码" autoComplete="off"
               value={backupPassword}
               onChange={(e) => setBackupPassword(e.target.value)}
-              placeholder="备份密码 / 叠号同步口令（导入加密文件或 .maam 时填这里）"
-              className="w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] placeholder:text-[var(--wf-tertiary)] text-[var(--wf-ink)] outline-none select-text"
+              placeholder="导入加密文件或 .maam 时填这里（至少 8 位）"
+              className="wf-field"
             />
             <button
               type="button"

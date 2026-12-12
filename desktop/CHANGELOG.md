@@ -1,5 +1,11 @@
 # MuseDesk Changelog
 
+## 1.9.3（安卓底栏/抖动 + 额度对齐叠号 + 桌面输入焦点）
+
+- 安卓：导航栏 inset 多通道取最大值（systemBars/tappableElement/systemOverlays/ignoringVisibility）+ OEM 手势条不报 inset 时 24dp 兜底，聊天底栏与 tab 栏不再被黑条/手势丸遮挡；IME 动画 deferring（终态 insets 延后到动画结束、动画帧不覆写 nav 值），点输入框不再先跳后弹；wakeWebView 瘦身（删合成 resize/focus/visibilitychange、body transform、二次唤醒、requestFocus）；聊天中 refreshAll 不再重建隐藏列表；padding 未变短路跳过 relayout。
+- 额度（桌面+安卓）：认真对照叠号源码（protocol_muse.rs/protocol_hark.rs）——已知 fetchSubscriptionAction id 优先、发现为兜底且用叠号的 220 字符前窗提取；Muse 先 POST /api/auth/check 验登录；全请求带 Origin/Referer/sec-* 头；Cookie 跨 muse.ai/www/meta.com/meta.ai（Hark 跨 app.hark.com/hark.com）合并；解析补 UNLIMITED/DEPLETED/LOW/usageRowValueLabel/topupBalance+topupTotal，无百分比也不再显示未知。
+- 桌面：弹窗打开时把键盘焦点从隐藏的账号 WebContentsView 交还界面渲染进程（设置备份密码等输入框无法打字根因）；wakeVisible 在弹窗期间不再抢焦点；群聊剧场纳入 overlay 判定；Ctrl/Cmd 快捷键在输入框编辑时不拦截；所有输入框 user-select:text + no-drag；备份密码框加标签并统一 wf-field。
+
 ## 1.9.2（叠号导入修复 + 安卓启动崩溃防护）
 
 - 修复叠号导入报「配置文件中缺少 accounts 数组」：根因是 .maam 文件被「导入配置 JSON」（通用覆盖导入）处理而非叠号增量合并。现在通用导入（桌面「导入配置 JSON」/加密导入、安卓「导入加密备份」）自动识别叠号 .maam 信封与明文载荷并路由到增量合并（密码框即叠号同步口令），确认文案按合并而非覆盖；选错按钮不再报错。

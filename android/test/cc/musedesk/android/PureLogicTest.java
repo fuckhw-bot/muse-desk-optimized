@@ -544,6 +544,38 @@ public class PureLogicTest {
                         .startsWith("今日剩余 90%"), true);
         check("native hark plan only no label",
                 NativeQuota.parseHarkBillingSummary("{\"plan\":\"pro\"}"), "");
+        // 1.9.3 叠号 alignment: known action id, headers, no-percent
+        check("native default action id",
+                NativeQuota.DEFAULT_MUSE_SUB_ACTION_ID.length(), 42);
+        check("native muse headers origin",
+                NativeQuota.museHeaders().get("Origin"),
+                "https://muse.ai");
+        check("native hark headers origin",
+                NativeQuota.harkHeaders().get("Origin"),
+                "https://app.hark.com");
+        String diehaoChunk = "createServerReference(\""
+                + actionId + "\",callServer);export{fetchSubscriptionAction}";
+        check("native action id diehao shape",
+                NativeQuota.extractFetchSubscriptionActionId(
+                        java.util.Collections.singletonList(diehaoChunk)),
+                actionId);
+        check("native muse unlimited",
+                NativeQuota.parseMuseSubscriptionRsc(
+                        "1:{\"subscription\":{\"usage\":"
+                                + "{\"state\":\"UNLIMITED\"}}}"),
+                "无限额度");
+        check("native muse depleted",
+                NativeQuota.parseMuseSubscriptionRsc(
+                        "1:{\"subscription\":{\"usage\":"
+                                + "{\"quotaStatus\":\"DEPLETED\"}}}"),
+                "已用尽");
+        String topupLabel = NativeQuota.parseMuseSubscriptionRsc(
+                "1:{\"subscription\":{\"usage\":{\"state\":\"ACTIVE\","
+                        + "\"percentUsed\":42.4,\"quotaStatus\":\"NORMAL\"},"
+                        + "\"topupBalance\":30,\"topupTotal\":100}}");
+        check("native muse topup numeric",
+                topupLabel.startsWith("剩余 58%")
+                        && topupLabel.contains("附加 剩余 30/100"), true);
         check("native quota source label",
                 QuotaProbe.diagnosticsLine("剩余 40%", "",
                         QuotaProbe.OK, "native", "", ""),

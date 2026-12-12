@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.9.2";
+    private static final String APP_VERSION = "1.9.3";
 
     static final class Account {
         String id;
@@ -245,8 +245,19 @@ public class MainActivity extends Activity {
     // values are kept so IME animation frames can recompute the split.
     private View tabBarWrap;
     private View webBottomBar;
+    private View rootView;
     private int navInsetBottom;
     private int imeInsetBottom;
+    // IME deferring (1.9.3): during a keyboard animation the final
+    // insets arrive BEFORE onProgress frames replay from the start
+    // state; applying both made the bottom bar jump to full keyboard
+    // height, snap back, then follow (tap jitter). While animating,
+    // the listener only stores the final insets; onProgress applies
+    // the animated IME value without touching nav (animation frames
+    // report systemBars.bottom=0 while the IME covers the nav bar,
+    // which permanently zeroed nav clearance after closing).
+    private boolean imeAnimating;
+    private WindowInsets deferredInsets;
     private final View[] tabPages = new View[4];
     private FrameLayout tabContent;       // 消息 / 通讯录 / 发现 / 我
     private final ImageView[] tabIcons = new ImageView[4];
@@ -1128,23 +1139,70 @@ public class MainActivity extends Activity {
      * Insets are consumed so children (WebView included) cannot apply
      * them a second time.
      */
+    /**
+     * Navigation-bar bottom clearance across every channel OEMs use
+     * to report it. Gesture bars are not always in systemBars: some
+     * skins report them via tappableElement / systemOverlays, and
+     * while the IME covers the bar only the ignoring-visibility
+     * value stays true. Taking the max is safe: on stock Android all
+     * channels agree. mandatorySystemGestures is excluded (it would
+     * over-pad). A 0 result on a gesture-nav device means the OEM
+     * reports nothing; the bottom bars then sit flush and the
+     * gesture pill overlays them, so floor at the stock gesture-bar
+     * height when no channel reports anything.
+     */
+    private int navBottomInset(WindowInsets insets) {
+        int nav = insets.getInsets(WindowInsets.Type.systemBars()).bottom;
+        nav = Math.max(nav,
+                insets.getInsets(WindowInsets.Type.tappableElement()).bottom);
+        nav = Math.max(nav,
+                insets.getInsets(WindowInsets.Type.systemOverlays()).bottom);
+        nav = Math.max(nav, insets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.navigationBars()).bottom);
+        if (nav == 0) nav = dp(24); // OEM gesture bar reports nothing
+        return nav;
+    }
+
     private void applyRootInsets(View root, WindowInsets insets) {
         android.graphics.Insets bars = insets.getInsets(
                 WindowInsets.Type.systemBars()
                         | WindowInsets.Type.displayCutout());
         android.graphics.Insets ime =
                 insets.getInsets(WindowInsets.Type.ime());
-        navInsetBottom = bars.bottom;
+        navInsetBottom = navBottomInset(insets);
         imeInsetBottom = ime.bottom;
-        root.setPadding(bars.left, bars.top, bars.right, ime.bottom);
+        setPaddingIfChanged(root, bars.left, bars.top, bars.right,
+                ime.bottom);
         applyBottomBarInsets();
+    }
+
+    /** IME animation frame: only the animated IME value moves; nav
+     *  clearance keeps its last true value. */
+    private void applyImeFrame(View root, WindowInsets insets) {
+        imeInsetBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        setPaddingIfChanged(root, root.getPaddingLeft(),
+                root.getPaddingTop(), root.getPaddingRight(),
+                imeInsetBottom);
+        applyBottomBarInsets();
+    }
+
+    private static void setPaddingIfChanged(View v, int l, int t,
+                                            int r, int b) {
+        if (v.getPaddingLeft() == l && v.getPaddingTop() == t
+                && v.getPaddingRight() == r && v.getPaddingBottom() == b) {
+            return; // unchanged: skip relayout (per-frame IME frames)
+        }
+        v.setPadding(l, t, r, b);
     }
 
     private void applyBottomBarInsets() {
         int extra = InsetMath.bottomBarExtra(navInsetBottom, imeInsetBottom);
-        if (tabBarWrap != null) tabBarWrap.setPadding(0, 0, 0, extra);
+        if (tabBarWrap != null) {
+            setPaddingIfChanged(tabBarWrap, 0, 0, 0, extra);
+        }
         if (webBottomBar != null) {
-            webBottomBar.setPadding(dp(4), dp(4), dp(4), dp(4) + extra);
+            setPaddingIfChanged(webBottomBar, dp(4), dp(4), dp(4),
+                    dp(4) + extra);
         }
     }
 
@@ -1194,7 +1252,7 @@ public class MainActivity extends Activity {
                 left += bars.left;
                 right += bars.right;
                 bottom = InsetMath.sheetBottomPadding(
-                        baseBottom, bars.bottom, ime.bottom);
+                        baseBottom, navBottomInset(insets), ime.bottom);
             } else {
                 bottom = InsetMath.sheetBottomPadding(baseBottom,
                         insets.getSystemWindowInsetBottom(), 0);
@@ -1238,28 +1296,59 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
+        rootView = root;
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                applyRootInsets(v, insets);
+                if (imeAnimating) {
+                    // Final-state insets arrive before the animation
+                    // frames replay from the start state; applying
+                    // them now is the tap-jitter jump. Defer to onEnd.
+                    deferredInsets = insets;
+                } else {
+                    applyRootInsets(v, insets);
+                }
                 return WindowInsets.CONSUMED;
             });
-            // Per-frame IME insets so the composer tracks the keyboard
-            // instead of jumping to its final position at animation
-            // start. DISPATCH_MODE_STOP: children must not re-apply.
+            // Per-frame IME insets so the composer tracks the keyboard.
+            // DISPATCH_MODE_STOP: children must not re-apply.
             root.setWindowInsetsAnimationCallback(
                     new WindowInsetsAnimation.Callback(
                             WindowInsetsAnimation.Callback
                                     .DISPATCH_MODE_STOP) {
                         @Override
+                        public void onPrepare(
+                                WindowInsetsAnimation animation) {
+                            if ((animation.getTypeMask()
+                                    & WindowInsets.Type.ime()) != 0) {
+                                imeAnimating = true;
+                            }
+                        }
+
+                        @Override
                         public WindowInsets onProgress(WindowInsets insets,
                                 java.util.List<WindowInsetsAnimation>
                                         running) {
-                            applyRootInsets(root, insets);
+                            applyImeFrame(root, insets);
                             return insets;
+                        }
+
+                        @Override
+                        public void onEnd(
+                                WindowInsetsAnimation animation) {
+                            imeAnimating = false;
+                            if (deferredInsets != null) {
+                                applyRootInsets(root, deferredInsets);
+                                deferredInsets = null;
+                            }
+                            // Settle on the system's true final values
+                            // (nav clearance included), whatever the
+                            // animation frames reported.
+                            root.requestApplyInsets();
                         }
                     });
         }
         setContentView(root);
+        root.requestApplyInsets();
         refreshAll();
     }
 
@@ -2460,7 +2549,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         dialog()
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.9.2：修复叠号导入——「导入配置 JSON」选到 .maam 会自动识别并增量合并（不再报缺少 accounts 数组），嵌套包装/snake_case/账号对象表/字符串化 JSON/信封变体均可导入，安卓加密备份入口同样自动识别；修复启动崩溃——崩溃日志落盘、上次启动异常时进入安全模式（跳过恢复/保活/自动同步，不再反复闪退），保活服务先进入前台避免系统强杀。\n\n1.9.1：额度原生直连——用账号自己的 Cookie 直连 Muse 订阅接口/Hark 账单汇总（桌面另含 ChatGPT backend-api），不再只靠页面探针，诊断显示来源与已试接口；Hark 登录推荐从真实浏览器导入 Cookie（引导入口）或邮箱密码。\n\n1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.9.3：安卓底部不再被手势条遮挡（多通道导航栏 inset+兜底间隙）、点按不再抖动（键盘动画 deferring、唤醒不再合成 resize/transform、聊天中不重建隐藏列表）；额度按叠号源码对齐（已知订阅 action 优先、完整请求头、登录校验、多域名 Cookie、无限/用尽/附加额度解析），桌面同步；修复桌面设置备份密码无法输入（弹窗打开时键盘焦点交还界面、快捷键不再抢输入框）。\n\n1.9.2：修复叠号导入——「导入配置 JSON」选到 .maam 会自动识别并增量合并（不再报缺少 accounts 数组），嵌套包装/snake_case/账号对象表/字符串化 JSON/信封变体均可导入，安卓加密备份入口同样自动识别；修复启动崩溃——崩溃日志落盘、上次启动异常时进入安全模式（跳过恢复/保活/自动同步，不再反复闪退），保活服务先进入前台避免系统强杀。\n\n1.9.1：额度原生直连——用账号自己的 Cookie 直连 Muse 订阅接口/Hark 账单汇总（桌面另含 ChatGPT backend-api），不再只靠页面探针，诊断显示来源与已试接口；Hark 登录推荐从真实浏览器导入 Cookie（引导入口）或邮箱密码。\n\n1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -3118,8 +3207,14 @@ public class MainActivity extends Activity {
 
     private void refreshAllNow() {
         lastRefreshAllAt = System.currentTimeMillis();
-        if (currentTab == 0) refreshMessageList();
-        else if (currentTab == 1) refreshContacts();
+        // While chatting the tab lists are hidden; rebuilding them on
+        // every quota/profile/reply callback stole main-thread frames
+        // (tap jitter). They refresh when shown again (showTab /
+        // exitWebView -> refreshAll with inWebView=false).
+        if (!inWebView) {
+            if (currentTab == 0) refreshMessageList();
+            else if (currentTab == 1) refreshContacts();
+        }
         updateWebHeader();
         updateTabBadge();
     }
@@ -4446,30 +4541,20 @@ public class MainActivity extends Activity {
      */
     private void wakeWebView(WebView w) {
         if (w == null) return;
+        // 1.9.3 slimmed: the old version also requestFocus()ed (could
+        // raise the IME), forced requestLayout, and twice dispatched
+        // synthetic resize/focus/visibilitychange plus a permanent
+        // body transform:translateZ(0). The transform creates a
+        // containing block for fixed descendants, re-anchoring the
+        // page's fixed bottom toolbar, and the synthetic resizes made
+        // the page visibly jump/shake on open and tap. Resume +
+        // invalidate once is enough to repaint a hidden view.
         try {
             w.setVisibility(View.VISIBLE);
             w.onResume();
             w.resumeTimers();
-            w.requestFocus();
-            w.requestLayout();
             w.invalidate();
         } catch (Exception ignored) { }
-        Runnable wake = () -> {
-            try {
-                w.requestLayout();
-                w.invalidate();
-                w.evaluateJavascript(
-                        "try{window.dispatchEvent(new Event('resize'));"
-                        + "window.dispatchEvent(new Event('focus'));"
-                        + "document.dispatchEvent(new Event('visibilitychange'));"
-                        + "if(document.body)document.body.style.transform='translateZ(0)';"
-                        + "requestAnimationFrame(function(){"
-                        + "window.dispatchEvent(new Event('resize'));});}catch(e){}",
-                        null);
-            } catch (Exception ignored) { }
-        };
-        w.post(wake);
-        uiHandler.postDelayed(wake, 350);
     }
 
     /** JS -> Java: assistant reply activity in this account's page. */
@@ -4625,7 +4710,10 @@ public class MainActivity extends Activity {
         // A forced manual re-check on muse/hark tries native first
         // even on a login/off-host page: cookies may have just been
         // imported while the page verdict is stale.
-        boolean nativeFirst = attempt == 0 && NativeQuota.supports(a.platform)
+        // Retries rerun native too: a transient native failure
+        // (WAF 403, cookie race) previously had no second chance,
+        // only the weaker in-page probe.
+        boolean nativeFirst = NativeQuota.supports(a.platform)
                 && (force || (!loginPage && !offHost));
         if (!nativeFirst) {
             if (loginPage) {
@@ -4641,7 +4729,10 @@ public class MainActivity extends Activity {
         if (!force && attempt == 0) {
             Long last = lastQuotaCheckAt.get(a.id);
             if (last != null && now - last < 900_000) return;
-            lastQuotaCheckAt.put(a.id, now);
+            // Short cooldown on attempt (2 min), full 15 min only on
+            // success (applyQuotaResult): one transient failure used
+            // to lock quota out for the whole 15 minutes.
+            lastQuotaCheckAt.put(a.id, now - 900_000 + 120_000);
             quotaAttempts.put(a.id, 0);
         }
         quotaAttempts.put(a.id, attempt);
@@ -4665,13 +4756,19 @@ public class MainActivity extends Activity {
         String userAgent = "";
         try {
             CookieManager cm = cookieManagerFor(a);
-            String origin = NativeQuota.originFor(a.platform);
+            // 叠号 collects cookies across every provider cookie_host,
+            // not just the entry origin: Muse session cookies can sit
+            // on www.muse.ai / .meta.com, Hark's on hark.com.
             cookieHeader = "hark".equals(a.platform)
                     ? NativeQuota.mergeCookieHeaders(
-                            cm.getCookie(origin + "/"),
+                            cm.getCookie("https://app.hark.com/"),
                             cm.getCookie("https://hark.com/"))
                     : NativeQuota.mergeCookieHeaders(
-                            cm.getCookie(origin + "/"));
+                            cm.getCookie("https://muse.ai/"),
+                            cm.getCookie("https://www.muse.ai/"),
+                            cm.getCookie("https://meta.com/"),
+                            cm.getCookie("https://www.meta.com/"),
+                            cm.getCookie("https://meta.ai/"));
             userAgent = w.getSettings().getUserAgentString();
         } catch (Exception e) {
             cookieHeader = "";
@@ -4777,8 +4874,20 @@ public class MainActivity extends Activity {
         if (label == null) label = "";
         if (label.length() > 160) label = label.substring(0, 160);
         label = label.replaceAll("[\\r\\n\\t]+", " ").trim();
-        boolean found = !label.isEmpty() && label.matches(".*\\d.*");
+        // Digit required, except explicit no-number verdicts from the
+        // native parser （无限额度/已用尽/额度偏低 carry no digit and
+        // were previously discarded as “unknown”).
+        boolean found = !label.isEmpty()
+                && (label.matches(".*\\d.*")
+                        || label.contains("无限额度")
+                        || label.contains("已用尽")
+                        || label.contains("额度偏低"));
         a.quotaCheckedAt = System.currentTimeMillis();
+        if (found) {
+            // Success earns the full 15-minute throttle; failures
+            // keep the short cooldown set at attempt start.
+            lastQuotaCheckAt.put(a.id, a.quotaCheckedAt);
+        }
         a.quotaReason = found ? QuotaProbe.OK
                 : (QuotaProbe.OK.equals(reason)
                                 || QuotaProbe.NEVER.equals(reason)
@@ -7893,6 +8002,7 @@ public class MainActivity extends Activity {
         }
         scheduleProfileSync(a);
         uiHandler.postDelayed(() -> extractQuota(a), 3000);
+        if (rootView != null) rootView.requestApplyInsets();
         refreshAll();
     }
 
@@ -9842,6 +9952,7 @@ public class MainActivity extends Activity {
             catch (Exception ignored) { }
         }
         applyKeepAlive();
+        if (rootView != null) rootView.requestApplyInsets();
         WebView w = liveViews.get(activeId);
         if (w != null && inWebView) wakeWebView(w);
         // Battery/notification status may have changed in system settings.

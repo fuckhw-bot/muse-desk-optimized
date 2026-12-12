@@ -630,7 +630,11 @@ export class ViewManager {
     this.syncLayout();
     for (const id of this.getVisibleIds()) {
       const tab = this.getActiveTab(id);
-      if (tab) this.wakeTab(tab, focus && id === this.getFocusedAccountId());
+      // Never pull keyboard focus into a (hidden) account view while
+      // a modal overlay owns the screen: typing then goes to the
+      // hidden page and dialog inputs look dead (backup password).
+      if (tab) this.wakeTab(tab, focus && !this.overlayVisible
+        && id === this.getFocusedAccountId());
     }
   }
 
@@ -768,9 +772,14 @@ export class ViewManager {
     // Hark session cookies may live on hark.com while the API is on
     // app.hark.com; query both origins and merge (domain cookies
     // come back for either, host-only ones only for their host).
+    // 叠号 collects across every provider cookie_host: Muse session
+    // cookies can sit on www.muse.ai / .meta.com, Hark's on hark.com.
     const queryUrls = platform === 'hark'
       ? [`${origin}/`, 'https://hark.com/']
-      : [`${origin}/`];
+      : platform === 'muse'
+        ? [`${origin}/`, 'https://www.muse.ai/', 'https://meta.com/',
+           'https://www.meta.com/', 'https://meta.ai/']
+        : [`${origin}/`];
     const cookies = (
       await Promise.all(
         queryUrls.map((url) => ses.cookies.get({ url }).catch(() => []))
@@ -2320,7 +2329,17 @@ export class ViewManager {
   public setOverlayVisible(visible: boolean): void {
     this.overlayVisible = visible;
     this.syncLayout();
-    if (!visible) this.wakeVisible(false);
+    if (visible) {
+      // Hiding a WebContentsView does not move keyboard focus: the
+      // hidden account page kept it, so dialog inputs (settings
+      // backup password etc.) received no keystrokes even though
+      // clicks worked. Hand focus to the shell renderer explicitly.
+      if (!this.mainWindow.isDestroyed()) {
+        try { this.mainWindow.webContents.focus(); } catch { /* ignore */ }
+      }
+    } else {
+      this.wakeVisible(false);
+    }
   }
 
   public async captureStageSnapshot(): Promise<string | null> {

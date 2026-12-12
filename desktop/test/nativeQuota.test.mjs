@@ -7,6 +7,9 @@ import {
   fetchNativeQuota,
   parseHarkBillingSummary,
   parseMuseSubscriptionRsc,
+  DEFAULT_MUSE_SUB_ACTION_ID,
+  museHeaders,
+  harkHeaders,
 } from '../src/lib/nativeQuota.ts';
 
 const ACTION_ID = 'a'.repeat(40);
@@ -100,18 +103,18 @@ test('hark billing: daily/pool used-limit + resets, tighter first', () => {
   assert.equal(parseHarkBillingSummary('{"plan":"pro"}'), null);
 });
 
-test('native muse flow: HTML -> chunks -> next-action POST', async () => {
+test('native muse flow: auth check -> known action id first (叠号)', async () => {
   const seen = [];
-  const html = '<script src="/_next/static/chunks/main.js"></script>';
-  const chunk =
-    `fetchSubscriptionAction=createServerReference("${ACTION_ID}",callServer)`;
-  const rsc = '1:{"subscription":{"usage":{"percentUsed":10,'
-    + '"resetsAt":"2026-12-20T00:00:00Z"}}}';
+  const rsc = '1:{"subscription":{"subscriptionType":"PAID","tier":{"name":"Plus"},'
+    + '"usage":{"state":"ACTIVE","percentUsed":42.4,"quotaStatus":"NORMAL"},'
+    + '"topupBalance":30,"topupTotal":100}}';
   const fetchFn = async (url, init = {}) => {
     seen.push({ url, init });
-    if (url.endsWith('main.js')) return { status: 200, text: async () => chunk };
+    if (url.endsWith('/api/auth/check')) {
+      return { status: 200, text: async () => '{"ok":true}' };
+    }
     if (init.method === 'POST') return { status: 200, text: async () => rsc };
-    return { status: 200, text: async () => html };
+    return { status: 200, text: async () => '' };
   };
   const res = await fetchNativeQuota({
     platform: 'muse',
@@ -120,16 +123,31 @@ test('native muse flow: HTML -> chunks -> next-action POST', async () => {
     userAgent: 'UA',
     fetchFn,
   });
-  assert.match(res.label, /剩余 90%/);
+  assert.match(res.label, /剩余 58%/);
+  assert.match(res.label, /附加 剩余 30\/100/);
   assert.equal(res.actionFound, true);
-  const post = seen.find((s) => s.init.method === 'POST');
-  assert.equal(post.init.headers['next-action'], ACTION_ID);
-  assert.equal(post.init.headers.accept, 'text/x-component');
+  // No homepage/chunk discovery when the known id works.
+  assert.equal(seen.some((x) => x.url.endsWith('.js')), false);
+  const post = seen.find((x) => x.init.headers?.['next-action']);
+  assert.equal(post.init.headers['next-action'], DEFAULT_MUSE_SUB_ACTION_ID);
+  assert.equal(post.init.headers.Accept, 'text/x-component');
+  assert.equal(post.init.headers.Origin, 'https://muse.ai');
+  assert.equal(post.init.headers.Referer, 'https://muse.ai/');
   assert.equal(post.init.body, '[{"includeAgreement":true}]');
   assert.equal(post.init.headers.Cookie, 'session=secret-value');
-  // diagnostics never carry cookie values or action ids
   assert.doesNotMatch(JSON.stringify(res.endpointsTried), /secret/);
-  assert.doesNotMatch(JSON.stringify(res.endpointsTried), new RegExp(ACTION_ID));
+});
+
+test('native muse parse: unlimited / depleted / row label, no percent', () => {
+  assert.equal(parseMuseSubscriptionRsc(
+    '1:{"subscription":{"usage":{"state":"UNLIMITED"}}}'), '无限额度');
+  assert.equal(parseMuseSubscriptionRsc(
+    '1:{"subscription":{"usage":{"quotaStatus":"DEPLETED"}}}'), '已用尽');
+  assert.match(parseMuseSubscriptionRsc(
+    '1:{"subscription":{"usage":{"usageRowValueLabel":"剩余 12 次"}}}'),
+    /剩余 12 次/);
+  assert.equal(museHeaders().Origin, 'https://muse.ai');
+  assert.equal(harkHeaders().Origin, 'https://app.hark.com');
 });
 
 test('native hark flow: get-session then billing/summary', async () => {

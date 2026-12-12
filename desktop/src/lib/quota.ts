@@ -121,7 +121,13 @@ export function parseQuotaPayload(text: string): string | null {
     const frac = num(/"(?:usedRatio|usageRatio|usedFraction)"\s*[:=]\s*"?([\d.]+)/i);
     if (frac != null && frac >= 0 && frac <= 1) used = frac * 100;
   }
-  const topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{2,60})"/i)?.[1] ?? null;
+  let topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{2,60})"/i)?.[1] ?? null;
+  if (!topup) {
+    // Numeric topupBalance/topupTotal (叠号 subscription shape).
+    const bal = num(/"(?:topupBalance|topup_balance)"\s*[:=]\s*"?([\d.]+)/i);
+    const tot = num(/"(?:topupTotal|topup_total)"\s*[:=]\s*"?([\d.]+)/i);
+    if (bal != null && tot != null && tot > 0) topup = `剩余 ${bal}/${tot}`;
+  }
   if (used != null && used >= 0 && used <= 100) {
     const left = Math.max(0, Math.min(100, Math.round(100 - used)));
     let label = `剩余 ${left}%（已用 ${Math.round(used)}%）${resetSuffix()}`;
@@ -207,6 +213,15 @@ export function parseQuotaPayload(text: string): string | null {
     }
   }
 
+  // No-percent verdicts (叠号 map_muse_subscription_value): a usage
+  // object can carry only state/quotaStatus/row label.
+  const rowValue = text.match(/"usageRowValueLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim();
+  if (/"state"\s*[:=]\s*"UNLIMITED"/i.test(text)) {
+    return `${rowValue || '无限额度'}${topup ? ` · 附加 ${topup}` : ''}`.slice(0, 72);
+  }
+  if (rowValue) return `${rowValue}${resetSuffix()}${topup ? ` · 附加 ${topup}` : ''}`.slice(0, 72);
+  if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"DEPLETED"/i.test(text)) return '已用尽';
+  if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"LOW"/i.test(text)) return '额度偏低';
   // topup-only signal still counts as a real quota reading
   return topup ? `附加额度 ${topup}`.slice(0, 64) : null;
 }

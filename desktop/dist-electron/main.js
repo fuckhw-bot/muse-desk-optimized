@@ -4078,7 +4078,12 @@ function parseQuotaPayload(text) {
     const frac = num2(/"(?:usedRatio|usageRatio|usedFraction)"\s*[:=]\s*"?([\d.]+)/i);
     if (frac != null && frac >= 0 && frac <= 1) used = frac * 100;
   }
-  const topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{2,60})"/i)?.[1] ?? null;
+  let topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{2,60})"/i)?.[1] ?? null;
+  if (!topup) {
+    const bal = num2(/"(?:topupBalance|topup_balance)"\s*[:=]\s*"?([\d.]+)/i);
+    const tot = num2(/"(?:topupTotal|topup_total)"\s*[:=]\s*"?([\d.]+)/i);
+    if (bal != null && tot != null && tot > 0) topup = `\u5269\u4F59 ${bal}/${tot}`;
+  }
   if (used != null && used >= 0 && used <= 100) {
     const left = Math.max(0, Math.min(100, Math.round(100 - used)));
     let label = `\u5269\u4F59 ${left}%\uFF08\u5DF2\u7528 ${Math.round(used)}%\uFF09${resetSuffix()}`;
@@ -4151,6 +4156,13 @@ function parseQuotaPayload(text) {
       return `\u5269\u4F59 ${leftPct}%\uFF08\u5DF2\u7528 ${usedN}/${limitN}\uFF09${resetSuffix()}`.slice(0, 72);
     }
   }
+  const rowValue = text.match(/"usageRowValueLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim();
+  if (/"state"\s*[:=]\s*"UNLIMITED"/i.test(text)) {
+    return `${rowValue || "\u65E0\u9650\u989D\u5EA6"}${topup ? ` \xB7 \u9644\u52A0 ${topup}` : ""}`.slice(0, 72);
+  }
+  if (rowValue) return `${rowValue}${resetSuffix()}${topup ? ` \xB7 \u9644\u52A0 ${topup}` : ""}`.slice(0, 72);
+  if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"DEPLETED"/i.test(text)) return "\u5DF2\u7528\u5C3D";
+  if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"LOW"/i.test(text)) return "\u989D\u5EA6\u504F\u4F4E";
   return topup ? `\u9644\u52A0\u989D\u5EA6 ${topup}`.slice(0, 64) : null;
 }
 function parseQuotaProbe(r) {
@@ -4424,6 +4436,28 @@ var NATIVE_QUOTA_ORIGIN = {
   hark: "https://app.hark.com",
   chatgpt: "https://chatgpt.com"
 };
+var DEFAULT_MUSE_SUB_ACTION_ID = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
+var discoveredActionId = null;
+function museHeaders() {
+  return {
+    Origin: "https://muse.ai",
+    Referer: "https://muse.ai/",
+    Accept: "application/json",
+    "sec-ch-ua": '"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"macOS"',
+    "sec-fetch-site": "same-origin",
+    "sec-fetch-mode": "cors",
+    "sec-fetch-dest": "empty"
+  };
+}
+function harkHeaders() {
+  return {
+    Origin: "https://app.hark.com",
+    Referer: "https://app.hark.com/",
+    Accept: "application/json"
+  };
+}
 function buildCookieHeader(cookies, nowSec = Math.floor(Date.now() / 1e3)) {
   const byName = /* @__PURE__ */ new Map();
   for (const c of cookies ?? []) {
@@ -4461,6 +4495,21 @@ function extractNextStaticChunks(html, baseUrl, limit = 12) {
 }
 var ACTION_ID_RE = /^[a-f0-9]{40,64}$/i;
 function extractFetchSubscriptionActionId(chunkTexts) {
+  for (const text of chunkTexts ?? []) {
+    if (!text) continue;
+    const pos = text.indexOf("fetchSubscriptionAction");
+    if (pos < 0) continue;
+    const slice = text.slice(Math.max(0, pos - 220), pos);
+    const ref = slice.lastIndexOf("createServerReference");
+    if (ref < 0) continue;
+    const parts = slice.slice(ref).split('"');
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const part = parts[i];
+      if (part.length >= 32 && part.length <= 64 && /^[a-f0-9]+$/i.test(part)) {
+        return part;
+      }
+    }
+  }
   let best = null;
   const consider = (id, score) => {
     if (!ACTION_ID_RE.test(id)) return;
@@ -4497,10 +4546,18 @@ function deepFindSubscriptionUsage(node, depth) {
   const sub = obj.subscription;
   if (sub && typeof sub === "object") {
     const usage = sub.usage;
-    if (usage && typeof usage === "object") return usage;
+    if (usage && typeof usage === "object") {
+      const s = sub;
+      return {
+        ...usage,
+        topupBalance: s.topupBalance,
+        topupTotal: s.topupTotal,
+        topupLabel: s.topupLabel ?? s.topupRowValueLabel
+      };
+    }
     if ("percentUsed" in sub) return sub;
   }
-  if ("percentUsed" in obj || "topupLabel" in obj) return obj;
+  if ("percentUsed" in obj || "topupLabel" in obj || "usageRowValueLabel" in obj || obj.state === "UNLIMITED" || "quotaStatus" in obj) return obj;
   for (const v of Object.values(obj)) {
     const found = deepFindSubscriptionUsage(v, depth + 1);
     if (found) return found;
@@ -4534,8 +4591,22 @@ function parseMuseSubscriptionRsc(text) {
       const lab = t.label ?? t.balance ?? t.amount ?? t.remaining;
       if (lab != null) norm.topupLabel = String(lab);
     }
+    if (!norm.topupLabel) {
+      const bal = Number(usage.topupBalance ?? parsed?.topupBalance);
+      const tot = Number(usage.topupTotal ?? parsed?.topupTotal);
+      if (Number.isFinite(bal) && Number.isFinite(tot) && tot > 0) {
+        norm.topupLabel = `\u5269\u4F59 ${bal}/${tot}`;
+      }
+    }
     const label = parseQuotaPayload(JSON.stringify(norm));
     if (label) return label;
+    const rowValue = typeof usage.usageRowValueLabel === "string" ? usage.usageRowValueLabel.trim() : "";
+    if (usage.state === "UNLIMITED") {
+      return (rowValue || "\u65E0\u9650\u989D\u5EA6").slice(0, 72);
+    }
+    if (rowValue) return rowValue.slice(0, 72);
+    if (usage.quotaStatus === "DEPLETED") return "\u5DF2\u7528\u5C3D";
+    if (usage.quotaStatus === "LOW") return "\u989D\u5EA6\u504F\u4F4E";
   }
   return parseQuotaPayload(text);
 }
@@ -4644,71 +4715,108 @@ function safePath(url) {
   }
 }
 var isUnauth = (status) => status === 401 || status === 403;
-async function fetchMuseQuota(ctx) {
-  const origin = NATIVE_QUOTA_ORIGIN.muse;
-  const home = await request(ctx, `${origin}/`, {
-    headers: { Accept: "text/html" }
-  });
-  if (isUnauth(home.status)) {
-    return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
-  }
-  if (!home.text) {
-    return done(ctx, null, { detail: "\u539F\u751F\u63A5\u53E3\u672A\u53D6\u5230\u9996\u9875" });
-  }
-  const chunks = extractNextStaticChunks(home.text, origin, 12);
-  const texts = [];
-  for (let i = 0; i < chunks.length; i += 6) {
-    const batch = await Promise.all(
-      chunks.slice(i, i + 6).map((u) => request(ctx, u, {}, "/_next/static/*.js"))
-    );
-    for (const r of batch) if (r.text) texts.push(r.text);
-    if (extractFetchSubscriptionActionId(texts)) break;
-  }
-  const actionId = extractFetchSubscriptionActionId(texts);
-  if (!actionId) {
-    return done(ctx, null, {
-      actionFound: false,
-      detail: "\u539F\u751F\u63A5\u53E3\u672A\u627E\u5230\u8BA2\u9605 action"
-    });
-  }
+async function postMuseSubAction(ctx, actionId) {
   const res = await request(
     ctx,
-    `${origin}/`,
+    `${NATIVE_QUOTA_ORIGIN.muse}/`,
     {
       method: "POST",
       headers: {
-        "next-action": actionId,
-        accept: "text/x-component",
-        "Content-Type": "text/plain;charset=UTF-8"
+        ...museHeaders(),
+        Accept: "text/x-component",
+        "Content-Type": "text/plain;charset=UTF-8",
+        "next-action": actionId
       },
       body: '[{"includeAgreement":true}]'
     },
     "next-action"
   );
-  if (isUnauth(res.status)) {
+  if (isUnauth(res.status)) return { label: null, unauthenticated: true };
+  if (res.status < 200 || res.status >= 300) {
+    return { label: null, unauthenticated: false };
+  }
+  return {
+    label: res.text ? parseMuseSubscriptionRsc(res.text) : null,
+    unauthenticated: false
+  };
+}
+async function fetchMuseQuota(ctx) {
+  const origin = NATIVE_QUOTA_ORIGIN.muse;
+  const auth = await request(ctx, `${origin}/api/auth/check`, {
+    method: "POST",
+    headers: { ...museHeaders(), "Content-Type": "application/json" },
+    body: "{}"
+  });
+  const authOk = auth.status >= 200 && auth.status < 300 && /"ok"\s*:\s*true/.test(auth.text);
+  if (isUnauth(auth.status) || auth.status >= 200 && auth.status < 300 && !authOk) {
+    return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
+  }
+  const firstId = discoveredActionId ?? DEFAULT_MUSE_SUB_ACTION_ID;
+  const first = await postMuseSubAction(ctx, firstId);
+  if (first.label) {
+    return done(ctx, first.label, {
+      actionFound: true,
+      detail: "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09"
+    });
+  }
+  if (first.unauthenticated) {
     return done(ctx, null, {
       actionFound: true,
       unauthenticated: true,
       detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55"
     });
   }
-  const label = res.text ? parseMuseSubscriptionRsc(res.text) : null;
-  return done(ctx, label, {
+  const home = await request(ctx, `${origin}/`, { headers: museHeaders() });
+  if (!home.text) {
+    return done(ctx, null, { actionFound: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u53D6\u5230\u9996\u9875" });
+  }
+  const chunks = extractNextStaticChunks(home.text, origin, 12);
+  const texts = [];
+  for (let i = 0; i < chunks.length; i += 6) {
+    const batch = await Promise.all(
+      chunks.slice(i, i + 6).map((u) => request(ctx, u, { headers: museHeaders() }, "/_next/static/*.js"))
+    );
+    for (const r of batch) if (r.text) texts.push(r.text);
+    if (extractFetchSubscriptionActionId(texts)) break;
+  }
+  const freshId = extractFetchSubscriptionActionId(texts);
+  if (!freshId) {
+    return done(ctx, null, {
+      actionFound: false,
+      detail: "\u539F\u751F\u63A5\u53E3\u672A\u627E\u5230\u8BA2\u9605 action"
+    });
+  }
+  if (freshId === firstId) {
+    return done(ctx, null, {
+      actionFound: true,
+      detail: "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7"
+    });
+  }
+  discoveredActionId = freshId;
+  const second = await postMuseSubAction(ctx, freshId);
+  if (second.unauthenticated) {
+    return done(ctx, null, {
+      actionFound: true,
+      unauthenticated: true,
+      detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55"
+    });
+  }
+  return done(ctx, second.label, {
     actionFound: true,
-    detail: label ? "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09" : "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7"
+    detail: second.label ? "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09" : "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7"
   });
 }
 async function fetchHarkQuota(ctx) {
   const origin = NATIVE_QUOTA_ORIGIN.hark;
   const session3 = await request(ctx, `${origin}/api/auth/get-session`, {
-    headers: { Accept: "application/json" }
+    headers: harkHeaders()
   });
-  const signedOut = isUnauth(session3.status) || session3.status === 200 && (!session3.text.trim() || session3.text.trim() === "null");
+  const signedOut = isUnauth(session3.status) || session3.status === 200 && !session3.text.includes('"user"') && !session3.text.includes('"session"');
   if (signedOut) {
     return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
   }
   const billing = await request(ctx, `${origin}/api/billing/summary`, {
-    headers: { Accept: "application/json" }
+    headers: harkHeaders()
   });
   if (isUnauth(billing.status)) {
     return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
@@ -6728,7 +6836,7 @@ var ViewManager = class {
     this.syncLayout();
     for (const id of this.getVisibleIds()) {
       const tab = this.getActiveTab(id);
-      if (tab) this.wakeTab(tab, focus && id === this.getFocusedAccountId());
+      if (tab) this.wakeTab(tab, focus && !this.overlayVisible && id === this.getFocusedAccountId());
     }
   }
   /** Window shown/focused/restored: repaint visible views, clear unread. */
@@ -6845,7 +6953,13 @@ var ViewManager = class {
     const origin = NATIVE_QUOTA_ORIGIN[platform];
     await this.applyProxyForAccount(account).catch(() => void 0);
     const ses = import_electron8.session.fromPartition(this.getPartition(account.id));
-    const queryUrls = platform === "hark" ? [`${origin}/`, "https://hark.com/"] : [`${origin}/`];
+    const queryUrls = platform === "hark" ? [`${origin}/`, "https://hark.com/"] : platform === "muse" ? [
+      `${origin}/`,
+      "https://www.muse.ai/",
+      "https://meta.com/",
+      "https://www.meta.com/",
+      "https://meta.ai/"
+    ] : [`${origin}/`];
     const cookies = (await Promise.all(
       queryUrls.map((url) => ses.cookies.get({ url }).catch(() => []))
     )).flat();
@@ -8143,7 +8257,16 @@ var ViewManager = class {
   setOverlayVisible(visible) {
     this.overlayVisible = visible;
     this.syncLayout();
-    if (!visible) this.wakeVisible(false);
+    if (visible) {
+      if (!this.mainWindow.isDestroyed()) {
+        try {
+          this.mainWindow.webContents.focus();
+        } catch {
+        }
+      }
+    } else {
+      this.wakeVisible(false);
+    }
   }
   async captureStageSnapshot() {
     const focusedId = this.getFocusedAccountId();

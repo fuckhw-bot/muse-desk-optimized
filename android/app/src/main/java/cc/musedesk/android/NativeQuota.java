@@ -54,8 +54,46 @@ final class NativeQuota {
         int okCount;
     }
 
+    /**
+     * Known fetchSubscriptionAction id (叠号 protocol_muse.rs
+     * DEFAULT_MUSE_SUB_ACTION_ID, read 2026-12-13). Tried FIRST;
+     * chunk discovery is only the fallback when it stops working.
+     * Our previous flow discovered from the first 12 chunks on every
+     * check, so a chunk-order change silently broke quota.
+     */
+    static final String DEFAULT_MUSE_SUB_ACTION_ID =
+            "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
+    private static volatile String discoveredActionId;
+
     static boolean supports(String platform) {
         return "muse".equals(platform) || "hark".equals(platform);
+    }
+
+    /** Headers 叠号 sends on every Muse protocol request
+     *  (muse_headers): Origin/Referer/sec-* included. Ours sent only
+     *  UA+Cookie, which the action endpoint can reject as cross-site. */
+    static Map<String, String> museHeaders() {
+        Map<String, String> h = new LinkedHashMap<>();
+        h.put("Origin", "https://muse.ai");
+        h.put("Referer", "https://muse.ai/");
+        h.put("Accept", "application/json");
+        h.put("sec-ch-ua", "\"Chromium\";v=\"136\", "
+                + "\"Google Chrome\";v=\"136\", \"Not.A/Brand\";v=\"99\"");
+        h.put("sec-ch-ua-mobile", "?0");
+        h.put("sec-ch-ua-platform", "\"macOS\"");
+        h.put("sec-fetch-site", "same-origin");
+        h.put("sec-fetch-mode", "cors");
+        h.put("sec-fetch-dest", "empty");
+        return h;
+    }
+
+    /** Headers 叠号 sends on every Hark protocol request. */
+    static Map<String, String> harkHeaders() {
+        Map<String, String> h = new LinkedHashMap<>();
+        h.put("Origin", "https://app.hark.com");
+        h.put("Referer", "https://app.hark.com/");
+        h.put("Accept", "application/json");
+        return h;
     }
 
     /** Origin whose cookies the caller must supply. */
@@ -143,6 +181,28 @@ final class NativeQuota {
      * window; never another action's id from elsewhere in the chunk.
      */
     static String extractFetchSubscriptionActionId(List<String> chunkTexts) {
+        // 叠号 extract_muse_sub_action_id_from_script: the id sits in
+        // createServerReference("<id>") within 220 chars BEFORE the
+        // fetchSubscriptionAction name. Try that exact shape first.
+        if (chunkTexts != null) {
+            for (String text : chunkTexts) {
+                if (text == null) continue;
+                int pos = text.indexOf("fetchSubscriptionAction");
+                if (pos < 0) continue;
+                String slice = text.substring(
+                        Math.max(0, pos - 220), pos);
+                int ref = slice.lastIndexOf("createServerReference");
+                if (ref < 0) continue;
+                String[] parts = slice.substring(ref).split("\"");
+                for (int i = parts.length - 1; i >= 0; i--) {
+                    String p = parts[i];
+                    if (p.length() >= 32 && p.length() <= 64
+                            && p.matches("[a-fA-F0-9]+")) {
+                        return p;
+                    }
+                }
+            }
+        }
         String best = null;
         long bestScore = Long.MAX_VALUE;
         if (chunkTexts == null) return null;
@@ -214,7 +274,34 @@ final class NativeQuota {
         return scope == text ? "" : parsePercentScope(text);
     }
 
+    private static final Pattern USAGE_VALUE_LABEL_RE = Pattern.compile(
+            "\"(?:usageRowValueLabel|usage_row_value_label)\""
+                    + "\\s*:\\s*\"([^\"]{1,60})\"", Pattern.CASE_INSENSITIVE);
+    private static final Pattern USAGE_STATE_RE = Pattern.compile(
+            "\"state\"\\s*:\\s*\"(UNLIMITED|ACTIVE)\"",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern QUOTA_STATUS_RE = Pattern.compile(
+            "\"(?:quotaStatus|quota_status)\"\\s*:\\s*\"(DEPLETED|LOW|NORMAL)\"",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TOPUP_BALANCE_RE = Pattern.compile(
+            "\"(?:topupBalance|topup_balance)\"\\s*:\\s*([\\d.]+)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TOPUP_TOTAL_RE = Pattern.compile(
+            "\"(?:topupTotal|topup_total)\"\\s*:\\s*([\\d.]+)",
+            Pattern.CASE_INSENSITIVE);
+
     private static String parsePercentScope(String text) {
+        // 叠号 map_muse_subscription_value: a usage object can carry
+        // no percentUsed at all (UNLIMITED / DEPLETED / label-only);
+        // our parser returned "" for those, i.e. “额度未知” forever.
+        Matcher valueLabel = USAGE_VALUE_LABEL_RE.matcher(text);
+        String rowValue = valueLabel.find() ? valueLabel.group(1).trim() : "";
+        Matcher state = USAGE_STATE_RE.matcher(text);
+        boolean unlimited = state.find()
+                && "UNLIMITED".equalsIgnoreCase(state.group(1));
+        Matcher status = QUOTA_STATUS_RE.matcher(text);
+        String quotaStatus = status.find()
+                ? status.group(1).toUpperCase(Locale.ROOT) : "";
         Matcher m = PERCENT_USED_RE.matcher(text);
         String topup = "";
         Matcher t = TOPUP_LABEL_RE.matcher(text);
@@ -223,6 +310,28 @@ final class NativeQuota {
         } else {
             Matcher o = TOPUP_OBJ_RE.matcher(text);
             if (o.find()) topup = o.group(1) != null ? o.group(1) : o.group(2);
+        }
+        if (topup == null || topup.trim().isEmpty()) {
+            // Numeric topupBalance/topupTotal (叠号 shape): no label.
+            Matcher bal = TOPUP_BALANCE_RE.matcher(text);
+            Matcher tot = TOPUP_TOTAL_RE.matcher(text);
+            if (bal.find() && tot.find()) {
+                try {
+                    double b = Double.parseDouble(bal.group(1));
+                    double total = Double.parseDouble(tot.group(1));
+                    if (total > 0) {
+                        topup = "剩余 " + fmtNum(b) + "/" + fmtNum(total);
+                    }
+                } catch (Exception ignored) { }
+            }
+        }
+        if (unlimited) {
+            StringBuilder sb = new StringBuilder(
+                    rowValue.isEmpty() ? "无限额度" : rowValue);
+            if (topup != null && !topup.trim().isEmpty()) {
+                sb.append(" · 附加 ").append(topup.trim());
+            }
+            return trimLabel(sb.toString(), 72);
         }
         if (m.find()) {
             double used;
@@ -245,6 +354,20 @@ final class NativeQuota {
             }
             return trimLabel(sb.toString(), 72);
         }
+        if (!rowValue.isEmpty()) {
+            StringBuilder sb = new StringBuilder(rowValue);
+            Matcher r = RESET_RE.matcher(text);
+            if (r.find()) {
+                String reset = fmtReset(r.group(1).trim());
+                if (!reset.isEmpty()) sb.append(" · ").append(reset);
+            }
+            if (topup != null && !topup.trim().isEmpty()) {
+                sb.append(" · 附加 ").append(topup.trim());
+            }
+            return trimLabel(sb.toString(), 72);
+        }
+        if ("DEPLETED".equals(quotaStatus)) return "已用尽";
+        if ("LOW".equals(quotaStatus)) return "额度偏低";
         return topup != null && !topup.trim().isEmpty()
                 ? trimLabel("附加额度 " + topup.trim(), 64) : "";
     }
@@ -522,14 +645,16 @@ final class NativeQuota {
 
     private static void fetchHark(Result out, String cookie, String ua) {
         String origin = originFor("hark");
-        Map<String, String> json = new LinkedHashMap<>();
-        json.put("Accept", "application/json");
+        Map<String, String> json = harkHeaders();
         Response session = request(out, origin + "/api/auth/get-session",
                 "GET", cookie, ua, json, null, null);
         String body = session.text.trim();
+        // 叠号 check_session: 200 is not enough — body must carry a
+        // user or session object; "null"/empty/other JSON = no login.
+        boolean loggedIn = body.contains("\"user\"")
+                || body.contains("\"session\"");
         if (isUnauth(session.status)
-                || (session.status == 200
-                        && (body.isEmpty() || body.equals("null")))) {
+                || (session.status == 200 && !loggedIn)) {
             out.unauthenticated = true;
             out.detail = "原生接口未登录";
             return;
@@ -546,17 +671,53 @@ final class NativeQuota {
                 ? "原生接口无额度信号" : "原生接口（Cookie 直连）";
     }
 
+    /** POST the subscription server action (叠号 post_muse_sub_action). */
+    private static String postMuseSubAction(Result out, String cookie,
+                                            String ua, String actionId) {
+        Map<String, String> headers = museHeaders();
+        headers.put("Accept", "text/x-component");
+        headers.put("Content-Type", "text/plain;charset=UTF-8");
+        headers.put("next-action", actionId);
+        Response res = request(out, originFor("muse") + "/", "POST",
+                cookie, ua, headers, "[{\"includeAgreement\":true}]",
+                "next-action");
+        if (isUnauth(res.status)) {
+            out.unauthenticated = true;
+            return "";
+        }
+        if (res.status < 200 || res.status >= 300) return "";
+        return parseMuseSubscriptionRsc(res.text);
+    }
+
     private static void fetchMuse(Result out, String cookie, String ua) {
         String origin = originFor("muse");
-        Map<String, String> html = new LinkedHashMap<>();
-        html.put("Accept", "text/html");
-        Response home = request(out, origin + "/", "GET", cookie, ua,
-                html, null, null);
-        if (isUnauth(home.status)) {
+        // 叠号 auth_check first: POST /api/auth/check {} -> {ok:true}.
+        Map<String, String> jsonHeaders = museHeaders();
+        jsonHeaders.put("Content-Type", "application/json");
+        Response auth = request(out, origin + "/api/auth/check", "POST",
+                cookie, ua, jsonHeaders, "{}", null);
+        if (isUnauth(auth.status)
+                || (auth.status >= 200 && auth.status < 300
+                        && !auth.text.contains("\"ok\":true")
+                        && !auth.text.contains("\"ok\": true"))) {
             out.unauthenticated = true;
             out.detail = "原生接口未登录";
             return;
         }
+        // Known action id first (cached discovery wins over default);
+        // homepage chunk discovery only when that stops working.
+        String actionId = discoveredActionId != null
+                ? discoveredActionId : DEFAULT_MUSE_SUB_ACTION_ID;
+        out.actionFound = true;
+        out.label = postMuseSubAction(out, cookie, ua, actionId);
+        if (!out.label.isEmpty() || out.unauthenticated) {
+            out.detail = out.label.isEmpty()
+                    ? "原生接口未登录" : "原生接口（Cookie 直连）";
+            return;
+        }
+        Map<String, String> html = museHeaders();
+        Response home = request(out, origin + "/", "GET", cookie, ua,
+                html, null, null);
         if (home.text.isEmpty()) {
             out.detail = "原生接口未取到首页";
             return;
@@ -564,31 +725,23 @@ final class NativeQuota {
         List<String> chunks =
                 extractNextStaticChunks(home.text, origin, 12);
         List<String> texts = new ArrayList<>();
-        String actionId = null;
+        String freshId = null;
         for (String chunk : chunks) {
-            Response r = request(out, chunk, "GET", cookie, ua, null,
-                    null, "/_next/static/*.js");
+            Response r = request(out, chunk, "GET", cookie, ua,
+                    museHeaders(), null, "/_next/static/*.js");
             if (!r.text.isEmpty()) texts.add(r.text);
-            actionId = extractFetchSubscriptionActionId(texts);
-            if (actionId != null) break;
+            freshId = extractFetchSubscriptionActionId(texts);
+            if (freshId != null) break;
         }
-        out.actionFound = actionId != null;
-        if (actionId == null) {
+        out.actionFound = freshId != null;
+        if (freshId == null) {
             out.detail = "原生接口未找到订阅 action";
             return;
         }
-        Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("next-action", actionId);
-        headers.put("accept", "text/x-component");
-        headers.put("Content-Type", "text/plain;charset=UTF-8");
-        Response res = request(out, origin + "/", "POST", cookie, ua,
-                headers, "[{\"includeAgreement\":true}]", "next-action");
-        if (isUnauth(res.status)) {
-            out.unauthenticated = true;
-            out.detail = "原生接口未登录";
-            return;
+        if (!freshId.equals(actionId)) {
+            discoveredActionId = freshId;
+            out.label = postMuseSubAction(out, cookie, ua, freshId);
         }
-        out.label = parseMuseSubscriptionRsc(res.text);
         out.detail = out.label.isEmpty()
                 ? "原生接口无额度信号" : "原生接口（Cookie 直连）";
     }

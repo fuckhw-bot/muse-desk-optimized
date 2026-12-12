@@ -46,6 +46,42 @@ export const NATIVE_QUOTA_ORIGIN: Record<NativeQuotaPlatform, string> = {
   chatgpt: 'https://chatgpt.com',
 };
 
+/**
+ * Known fetchSubscriptionAction id (叠号 protocol_muse.rs
+ * DEFAULT_MUSE_SUB_ACTION_ID, read 2026-12-13). Tried FIRST; chunk
+ * discovery is only the fallback. Previously we discovered from the
+ * first 12 homepage chunks on every check, so a chunk-order change
+ * silently broke quota.
+ */
+export const DEFAULT_MUSE_SUB_ACTION_ID =
+  '40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
+let discoveredActionId: string | null = null;
+
+/** Headers 叠号 sends on every Muse protocol request (muse_headers). */
+export function museHeaders(): Record<string, string> {
+  return {
+    Origin: 'https://muse.ai',
+    Referer: 'https://muse.ai/',
+    Accept: 'application/json',
+    'sec-ch-ua':
+      '"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"',
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-platform': '"macOS"',
+    'sec-fetch-site': 'same-origin',
+    'sec-fetch-mode': 'cors',
+    'sec-fetch-dest': 'empty',
+  };
+}
+
+/** Headers 叠号 sends on every Hark protocol request. */
+export function harkHeaders(): Record<string, string> {
+  return {
+    Origin: 'https://app.hark.com',
+    Referer: 'https://app.hark.com/',
+    Accept: 'application/json',
+  };
+}
+
 export interface NativeQuotaResult {
   /** Quota label, or null when no explicit signal was returned. */
   label: string | null;
@@ -156,6 +192,23 @@ const ACTION_ID_RE = /^[a-f0-9]{40,64}$/i;
 export function extractFetchSubscriptionActionId(
   chunkTexts: string[]
 ): string | null {
+  // 叠号 extract_muse_sub_action_id_from_script: id in
+  // createServerReference("<id>") within 220 chars BEFORE the name.
+  for (const text of chunkTexts ?? []) {
+    if (!text) continue;
+    const pos = text.indexOf('fetchSubscriptionAction');
+    if (pos < 0) continue;
+    const slice = text.slice(Math.max(0, pos - 220), pos);
+    const ref = slice.lastIndexOf('createServerReference');
+    if (ref < 0) continue;
+    const parts = slice.slice(ref).split('"');
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const part = parts[i];
+      if (part.length >= 32 && part.length <= 64 && /^[a-f0-9]+$/i.test(part)) {
+        return part;
+      }
+    }
+  }
   let best: { id: string; score: number } | null = null;
   const consider = (id: string, score: number) => {
     if (!ACTION_ID_RE.test(id)) return;
@@ -193,10 +246,20 @@ function deepFindSubscriptionUsage(node: unknown, depth: number): unknown {
   const sub = obj.subscription;
   if (sub && typeof sub === 'object') {
     const usage = (sub as Record<string, unknown>).usage;
-    if (usage && typeof usage === 'object') return usage;
+    if (usage && typeof usage === 'object') {
+      // topupBalance/topupTotal sit beside usage on the subscription
+      // node (叠号 shape); carry them into the usage object.
+      const s = sub as Record<string, unknown>;
+      return {
+        ...(usage as Record<string, unknown>),
+        topupBalance: s.topupBalance,
+        topupTotal: s.topupTotal,
+        topupLabel: s.topupLabel ?? s.topupRowValueLabel,
+      };
+    }
     if ('percentUsed' in (sub as Record<string, unknown>)) return sub;
   }
-  if ('percentUsed' in obj || 'topupLabel' in obj) return obj;
+  if ('percentUsed' in obj || 'topupLabel' in obj || 'usageRowValueLabel' in obj || obj.state === 'UNLIMITED' || 'quotaStatus' in obj) return obj;
   for (const v of Object.values(obj)) {
     const found = deepFindSubscriptionUsage(v, depth + 1);
     if (found) return found;
@@ -241,8 +304,25 @@ export function parseMuseSubscriptionRsc(text: string): string | null {
       const lab = t.label ?? t.balance ?? t.amount ?? t.remaining;
       if (lab != null) norm.topupLabel = String(lab);
     }
+    if (!norm.topupLabel) {
+      const bal = Number(usage.topupBalance ?? (parsed as Record<string, unknown>)?.topupBalance);
+      const tot = Number(usage.topupTotal ?? (parsed as Record<string, unknown>)?.topupTotal);
+      // topupBalance/Total live beside usage on the subscription node;
+      // the raw-text fallback below also catches them.
+      if (Number.isFinite(bal) && Number.isFinite(tot) && tot > 0) {
+        norm.topupLabel = `剩余 ${bal}/${tot}`;
+      }
+    }
     const label = parseQuotaPayload(JSON.stringify(norm));
     if (label) return label;
+    const rowValue = typeof usage.usageRowValueLabel === 'string'
+      ? usage.usageRowValueLabel.trim() : '';
+    if (usage.state === 'UNLIMITED') {
+      return (rowValue || '无限额度').slice(0, 72);
+    }
+    if (rowValue) return rowValue.slice(0, 72);
+    if (usage.quotaStatus === 'DEPLETED') return '已用尽';
+    if (usage.quotaStatus === 'LOW') return '额度偏低';
   }
   return parseQuotaPayload(text);
 }
@@ -393,76 +473,115 @@ function safePath(url: string): string {
 
 const isUnauth = (status: number) => status === 401 || status === 403;
 
-async function fetchMuseQuota(ctx: Ctx): Promise<NativeQuotaResult> {
-  const origin = NATIVE_QUOTA_ORIGIN.muse;
-  const home = await request(ctx, `${origin}/`, {
-    headers: { Accept: 'text/html' },
-  });
-  if (isUnauth(home.status)) {
-    return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
-  }
-  if (!home.text) {
-    return done(ctx, null, { detail: '原生接口未取到首页' });
-  }
-  const chunks = extractNextStaticChunks(home.text, origin, 12);
-  const texts: string[] = [];
-  for (let i = 0; i < chunks.length; i += 6) {
-    const batch = await Promise.all(
-      chunks.slice(i, i + 6).map((u) => request(ctx, u, {}, '/_next/static/*.js'))
-    );
-    for (const r of batch) if (r.text) texts.push(r.text);
-    if (extractFetchSubscriptionActionId(texts)) break;
-  }
-  const actionId = extractFetchSubscriptionActionId(texts);
-  if (!actionId) {
-    return done(ctx, null, {
-      actionFound: false,
-      detail: '原生接口未找到订阅 action',
-    });
-  }
+async function postMuseSubAction(
+  ctx: Ctx,
+  actionId: string
+): Promise<{ label: string | null; unauthenticated: boolean }> {
   const res = await request(
     ctx,
-    `${origin}/`,
+    `${NATIVE_QUOTA_ORIGIN.muse}/`,
     {
       method: 'POST',
       headers: {
-        'next-action': actionId,
-        accept: 'text/x-component',
+        ...museHeaders(),
+        Accept: 'text/x-component',
         'Content-Type': 'text/plain;charset=UTF-8',
+        'next-action': actionId,
       },
       body: '[{"includeAgreement":true}]',
     },
     'next-action'
   );
-  if (isUnauth(res.status)) {
-    return done(ctx, null, {
-      actionFound: true,
-      unauthenticated: true,
-      detail: '原生接口未登录',
+  if (isUnauth(res.status)) return { label: null, unauthenticated: true };
+  if (res.status < 200 || res.status >= 300) {
+    return { label: null, unauthenticated: false };
+  }
+  return {
+    label: res.text ? parseMuseSubscriptionRsc(res.text) : null,
+    unauthenticated: false,
+  };
+}
+
+async function fetchMuseQuota(ctx: Ctx): Promise<NativeQuotaResult> {
+  const origin = NATIVE_QUOTA_ORIGIN.muse;
+  // 叠号 auth_check first: POST /api/auth/check {} -> {ok:true}.
+  const auth = await request(ctx, `${origin}/api/auth/check`, {
+    method: 'POST',
+    headers: { ...museHeaders(), 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const authOk = auth.status >= 200 && auth.status < 300
+    && /"ok"\s*:\s*true/.test(auth.text);
+  if (isUnauth(auth.status) || (auth.status >= 200 && auth.status < 300 && !authOk)) {
+    return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
+  }
+  // Known action id first; homepage chunk discovery only as fallback.
+  const firstId = discoveredActionId ?? DEFAULT_MUSE_SUB_ACTION_ID;
+  const first = await postMuseSubAction(ctx, firstId);
+  if (first.label) {
+    return done(ctx, first.label, {
+      actionFound: true, detail: '原生接口（Cookie 直连）',
     });
   }
-  const label = res.text ? parseMuseSubscriptionRsc(res.text) : null;
-  return done(ctx, label, {
+  if (first.unauthenticated) {
+    return done(ctx, null, {
+      actionFound: true, unauthenticated: true, detail: '原生接口未登录',
+    });
+  }
+  const home = await request(ctx, `${origin}/`, { headers: museHeaders() });
+  if (!home.text) {
+    return done(ctx, null, { actionFound: true, detail: '原生接口未取到首页' });
+  }
+  const chunks = extractNextStaticChunks(home.text, origin, 12);
+  const texts: string[] = [];
+  for (let i = 0; i < chunks.length; i += 6) {
+    const batch = await Promise.all(
+      chunks.slice(i, i + 6).map((u) =>
+        request(ctx, u, { headers: museHeaders() }, '/_next/static/*.js'))
+    );
+    for (const r of batch) if (r.text) texts.push(r.text);
+    if (extractFetchSubscriptionActionId(texts)) break;
+  }
+  const freshId = extractFetchSubscriptionActionId(texts);
+  if (!freshId) {
+    return done(ctx, null, {
+      actionFound: false, detail: '原生接口未找到订阅 action',
+    });
+  }
+  if (freshId === firstId) {
+    return done(ctx, null, {
+      actionFound: true, detail: '原生接口无额度信号',
+    });
+  }
+  discoveredActionId = freshId;
+  const second = await postMuseSubAction(ctx, freshId);
+  if (second.unauthenticated) {
+    return done(ctx, null, {
+      actionFound: true, unauthenticated: true, detail: '原生接口未登录',
+    });
+  }
+  return done(ctx, second.label, {
     actionFound: true,
-    detail: label ? '原生接口（Cookie 直连）' : '原生接口无额度信号',
+    detail: second.label ? '原生接口（Cookie 直连）' : '原生接口无额度信号',
   });
 }
 
 async function fetchHarkQuota(ctx: Ctx): Promise<NativeQuotaResult> {
   const origin = NATIVE_QUOTA_ORIGIN.hark;
   const session = await request(ctx, `${origin}/api/auth/get-session`, {
-    headers: { Accept: 'application/json' },
+    headers: harkHeaders(),
   });
-  // better-auth style: 200 + `null`/empty body means signed out.
+  // 叠号 check_session: 200 must carry a user or session object.
   const signedOut =
     isUnauth(session.status) ||
     (session.status === 200 &&
-      (!session.text.trim() || session.text.trim() === 'null'));
+      !session.text.includes('"user"') &&
+      !session.text.includes('"session"'));
   if (signedOut) {
     return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
   }
   const billing = await request(ctx, `${origin}/api/billing/summary`, {
-    headers: { Accept: 'application/json' },
+    headers: harkHeaders(),
   });
   if (isUnauth(billing.status)) {
     return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });

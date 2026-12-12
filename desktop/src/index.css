@@ -117,6 +117,13 @@ body,
   -webkit-app-region: no-drag;
 }
 
+/* Every editable field: text selectable (body is user-select:none)
+   and never part of a window drag region, wherever it renders. */
+input, textarea, select, [contenteditable='true'] {
+  user-select: text;
+  -webkit-app-region: no-drag;
+}
+
 .wf-press {
   transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
     background-color 140ms ease-out,

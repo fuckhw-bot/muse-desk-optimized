@@ -105,6 +105,7 @@ export const App: React.FC = () => {
     commandPaletteOpen ||
     tasksModalOpen ||
     extensionsModalOpen ||
+    theaterOpen ||
     notesOpen ||
     broadcastOpen ||
     toolboxOpen ||
@@ -329,6 +330,12 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const isCtrl = (e.ctrlKey || e.metaKey) && !e.altKey;
       if (!isCtrl) return;
+      // Never steal Ctrl/Cmd combos from a text field being edited
+      // (settings inputs, search boxes): shortcuts fire only when
+      // focus is not in an editable element.
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'
+          || t.tagName === 'SELECT' || t.isContentEditable)) return;
 
       if (/^[1-9]$/.test(e.key) && !e.shiftKey) {
         e.preventDefault();
