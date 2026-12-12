@@ -812,13 +812,21 @@ public class PureLogicTest {
         }
         check("maam error guides to import entry", maamGuideThrew, true);
 
-        // ---- 1.9.2 CrashGuard pure logic ----
-        check("crash safe mode incomplete",
-                CrashGuard.shouldEnterSafeMode(true, false), true);
-        check("crash safe mode crashed",
-                CrashGuard.shouldEnterSafeMode(false, true), true);
-        check("crash safe mode clean",
-                CrashGuard.shouldEnterSafeMode(false, false), false);
+        // ---- CrashGuard pure logic (1.9.6: repeated only) ----
+        check("crash single incomplete no safe mode",
+                CrashGuard.shouldEnterSafeMode(true, false, 1), false);
+        check("crash single crashed no safe mode",
+                CrashGuard.shouldEnterSafeMode(false, true, 1), false);
+        check("crash repeated incomplete safe mode",
+                CrashGuard.shouldEnterSafeMode(true, false, 2), true);
+        check("crash repeated crashed safe mode",
+                CrashGuard.shouldEnterSafeMode(false, true, 3), true);
+        check("crash clean never safe mode",
+                CrashGuard.shouldEnterSafeMode(false, false, 5), false);
+        check("crash streak increments on failure",
+                CrashGuard.nextFailStreak(1, true), 2);
+        check("crash streak resets on clean",
+                CrashGuard.nextFailStreak(3, false), 0);
         String crashText = CrashGuard.formatCrash("onCreate", "main",
                 new IllegalStateException("boom-test"), "1.9.2", 34,
                 1700000000000L);

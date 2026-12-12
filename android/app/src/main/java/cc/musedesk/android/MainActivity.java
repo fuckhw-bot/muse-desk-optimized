@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.9.5";
+    private static final String APP_VERSION = "1.9.6";
 
     static final class Account {
         String id;
@@ -344,11 +344,12 @@ public class MainActivity extends Activity {
         }
         // Clear the startup marker only after the restore window
         // (delayed WebView restore / auto-sync first tick) has passed.
+        // 1.9.6: shorter marker window (a swipe-kill inside 6s used
+        // to count as a failed startup) and NO auto safe-mode dialog
+        // on open — safe mode (repeated failures only, CrashGuard)
+        // runs silently; the log stays copyable from settings.
         uiHandler.postDelayed(() -> CrashGuard.markStartupComplete(this),
-                6_000);
-        if (safeMode) {
-            uiHandler.postDelayed(this::showSafeModeNotice, 800);
-        }
+                2_000);
     }
 
     /** Guard one non-essential startup step: log, never crash open. */
@@ -441,22 +442,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showSafeModeNotice() {
-        if (!activityAlive()) return;
-        String log = CrashGuard.readLogTail(this, 1200);
-        dialog()
-                .setTitle("已进入安全模式")
-                .setMessage("上次启动未完成或发生崩溃，本次已跳过账号恢复、"
-                        + "后台保活与自动同步，避免反复闪退。账号与登录"
-                        + "数据未删除；正常使用后下次启动自动恢复。"
-                        + (log.isEmpty() ? ""
-                                : "\n\n崩溃日志（节选）：\n" + log))
-                .setPositiveButton("知道了", null)
-                .setNeutralButton("复制完整日志", (d, w) ->
-                        copyText("crash-log",
-                                CrashGuard.readLogTail(this, 16000)))
-                .show();
-    }
 
     private void onCreateInternal(Bundle savedInstanceState) {
         prefs = getSharedPreferences("mh_settings", MODE_PRIVATE);
@@ -476,7 +461,7 @@ public class MainActivity extends Activity {
             fontScale = 1f;
         }
         initColors();
-        setupEdgeToEdge();
+        guardStartup("edge-to-edge", this::setupEdgeToEdge);
         try {
             multiProfile = WebViewFeature.isFeatureSupported(
                     WebViewFeature.MULTI_PROFILE);
@@ -1089,40 +1074,66 @@ public class MainActivity extends Activity {
      * padding again would double-inset.
      */
     private void setupEdgeToEdge() {
+        // 1.9.6: cosmetic window setup must NEVER crash onCreate.
+        // The reported safe-mode screen traced to line 1110
+        // (window.getInsetsController()) on the user's OEM build;
+        // each API block is now isolated so one bad call degrades
+        // to default bars instead of the safe-mode fallback UI.
         Window window = getWindow();
-        if (Build.VERSION.SDK_INT >= 28) {
-            WindowManager.LayoutParams attrs = window.getAttributes();
-            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams
-                    .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            window.setAttributes(attrs);
+        if (window == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams attrs = window.getAttributes();
+                attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams
+                        .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(attrs);
+            }
+        } catch (Throwable t) {
+            CrashGuard.record(this, "edge-cutout", t);
         }
-        if (Build.VERSION.SDK_INT >= 29) {
-            // Our surfaces already provide the contrast; the system
-            // scrim would grey the strip behind the gesture bar.
-            window.setStatusBarContrastEnforced(false);
-            window.setNavigationBarContrastEnforced(false);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                window.setStatusBarContrastEnforced(false);
+                window.setNavigationBarContrastEnforced(false);
+            }
+        } catch (Throwable t) {
+            CrashGuard.record(this, "edge-contrast", t);
         }
         if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false);
-            window.setStatusBarColor(Color.TRANSPARENT);
-            window.setNavigationBarColor(Color.TRANSPARENT);
-            android.view.WindowInsetsController controller =
-                    window.getInsetsController();
-            if (controller != null) {
-                int light = android.view.WindowInsetsController
-                        .APPEARANCE_LIGHT_STATUS_BARS
-                        | android.view.WindowInsetsController
-                                .APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(isDark ? 0 : light, light);
+            try {
+                window.setDecorFitsSystemWindows(false);
+                window.setStatusBarColor(Color.TRANSPARENT);
+                window.setNavigationBarColor(Color.TRANSPARENT);
+            } catch (Throwable t) {
+                CrashGuard.record(this, "edge-decor", t);
+            }
+            try {
+                android.view.WindowInsetsController controller =
+                        window.getInsetsController();
+                if (controller != null) {
+                    int light = android.view.WindowInsetsController
+                            .APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController
+                                    .APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(
+                            isDark ? 0 : light, light);
+                }
+            } catch (Throwable t) {
+                CrashGuard.record(this, "edge-insets-controller", t);
             }
         } else {
-            window.setStatusBarColor(CANVAS);
-            window.setNavigationBarColor(TAB_BG);
-            View decor = window.getDecorView();
-            int flags = decor.getSystemUiVisibility();
-            int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            decor.setSystemUiVisibility(isDark ? flags & ~light : flags | light);
+            try {
+                window.setStatusBarColor(CANVAS);
+                window.setNavigationBarColor(TAB_BG);
+                View decor = window.getDecorView();
+                int flags = decor.getSystemUiVisibility();
+                int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                        | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                decor.setSystemUiVisibility(
+                        isDark ? flags & ~light : flags | light);
+            } catch (Throwable t) {
+                CrashGuard.record(this, "edge-legacy-bars", t);
+            }
         }
     }
 
@@ -1357,6 +1368,40 @@ public class MainActivity extends Activity {
         uiHandler.postDelayed(this::refreshAllNativeQuota, 4000);
     }
 
+    /**
+     * Cookie header for native quota, collected on the UI thread.
+     * 1.9.6 root cause of "imported accounts show %, native Muse
+     * 5/6 unknown": refreshAllNativeQuota read CookieManager /
+     * ProfileStore from its background thread. Profile cookie
+     * managers are UI-thread objects; off-thread reads throw or
+     * return empty, so native accounts silently skipped, while
+     * 叠号-imported accounts displayed the quotaText snapshot that
+     * came with the import file (not a live check). Imported
+     * cookies and WebView-profile cookies live in the same
+     * per-account profile store — reading it on the UI thread is
+     * the whole difference.
+     */
+    private String nativeCookieHeader(Account a) {
+        try {
+            CookieManager cm = cookieManagerFor(a);
+            cm.flush();
+            return "hark".equals(a.platform)
+                    ? NativeQuota.mergeCookieHeaders(
+                            cm.getCookie("https://app.hark.com/"),
+                            cm.getCookie("https://hark.com/"))
+                    : NativeQuota.mergeCookieHeaders(
+                            cm.getCookie("https://muse.ai/"),
+                            cm.getCookie("https://www.muse.ai/"),
+                            cm.getCookie("https://meta.com/"),
+                            cm.getCookie("https://www.meta.com/"),
+                            cm.getCookie("https://meta.ai/"));
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private boolean nativeQuotaRetryScheduled;
+
     /** Background native quota for all muse/hark accounts, sequential. */
     private void refreshAllNativeQuota() {
         if (!activityAlive()) return;
@@ -1371,28 +1416,24 @@ public class MainActivity extends Activity {
             targets.add(a);
         }
         if (targets.isEmpty()) return;
+        // Headers MUST be read here (UI thread) — see
+        // nativeCookieHeader. Only the HTTP runs in background.
+        java.util.Map<String, String> headers = new HashMap<>();
+        for (Account a : targets) {
+            headers.put(a.id, nativeCookieHeader(a));
+        }
         new Thread(() -> {
+            boolean anyFailure = false;
             for (Account a : targets) {
                 if (!activityAlive()) return;
-                String header;
-                try {
-                    CookieManager cm = cookieManagerFor(a);
-                    header = "hark".equals(a.platform)
-                            ? NativeQuota.mergeCookieHeaders(
-                                    cm.getCookie("https://app.hark.com/"),
-                                    cm.getCookie("https://hark.com/"))
-                            : NativeQuota.mergeCookieHeaders(
-                                    cm.getCookie("https://muse.ai/"),
-                                    cm.getCookie("https://www.muse.ai/"),
-                                    cm.getCookie("https://meta.com/"),
-                                    cm.getCookie("https://www.meta.com/"),
-                                    cm.getCookie("https://meta.ai/"));
-                } catch (Exception e) {
-                    header = "";
+                String header = headers.getOrDefault(a.id, "");
+                if (header.isEmpty()) {
+                    anyFailure = true;
+                    continue; // no login cookie in this profile (yet)
                 }
-                if (header.isEmpty()) continue; // never logged in here
                 NativeQuota.Result res =
                         NativeQuota.fetch(a.platform, header, null);
+                if (res.label.isEmpty()) anyFailure = true;
                 uiHandler.post(() -> {
                     if (!activityAlive() || findAccount(a.id) == null) return;
                     String detail = res.detail
@@ -1410,6 +1451,17 @@ public class MainActivity extends Activity {
                                 "", detail);
                     }
                 });
+            }
+            // List-triggered checks previously had no retry: one
+            // transient failure stayed "页面未提供" until the user
+            // switched tabs after the cooldown. Retry once when the
+            // 2-minute attempt cooldown expires.
+            if (anyFailure && !nativeQuotaRetryScheduled) {
+                nativeQuotaRetryScheduled = true;
+                uiHandler.postDelayed(() -> {
+                    nativeQuotaRetryScheduled = false;
+                    refreshAllNativeQuota();
+                }, 125_000);
             }
         }, "aipro-native-quota-all").start();
     }
@@ -2612,7 +2664,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         dialog()
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.9.5：图标统一 Lucide 描边风格，修复搜索/加号/发现等图标被裁切（圆弧中心写错超视口），底栏选中只变色无点击动画；发现页新增「从叠号导入」入口；额度后台全账号自动检测（不用逐个打开），原生请求改桌面 Chrome UA 与 client hints 对齐，健康账号显示额度充足。\n\n1.9.4：修复安卓打开账号时屏幕闪烁（去掉 WebView 容器动画、打开时不再重复套用深色主题/清缓存/重算边距）；Muse 页面底部自带导航栏隐藏（应用内已有导航，不再遮挡输入区）。\n\n1.9.3：安卓底部不再被手势条遮挡（多通道导航栏 inset+兜底间隙）、点按不再抖动（键盘动画 deferring、唤醒不再合成 resize/transform、聊天中不重建隐藏列表）；额度按叠号源码对齐（已知订阅 action 优先、完整请求头、登录校验、多域名 Cookie、无限/用尽/附加额度解析），桌面同步；修复桌面设置备份密码无法输入（弹窗打开时键盘焦点交还界面、快捷键不再抢输入框）。\n\n1.9.2：修复叠号导入——「导入配置 JSON」选到 .maam 会自动识别并增量合并（不再报缺少 accounts 数组），嵌套包装/snake_case/账号对象表/字符串化 JSON/信封变体均可导入，安卓加密备份入口同样自动识别；修复启动崩溃——崩溃日志落盘、上次启动异常时进入安全模式（跳过恢复/保活/自动同步，不再反复闪退），保活服务先进入前台避免系统强杀。\n\n1.9.1：额度原生直连——用账号自己的 Cookie 直连 Muse 订阅接口/Hark 账单汇总（桌面另含 ChatGPT backend-api），不再只靠页面探针，诊断显示来源与已试接口；Hark 登录推荐从真实浏览器导入 Cookie（引导入口）或邮箱密码。\n\n1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.9.6：开屏不再自动弹安全模式（窗口设置容错、连续两次启动失败才进安全模式且静默）；额度修复——列表后台检测改在 UI 线程读账号 Cookie（此前子线程读不到原生账号登录态，导入账号显示的是叠号带过来的额度快照），失败自动重试。\n\n1.9.5：图标统一 Lucide 描边风格，修复搜索/加号/发现等图标被裁切（圆弧中心写错超视口），底栏选中只变色无点击动画；发现页新增「从叠号导入」入口；额度后台全账号自动检测（不用逐个打开），原生请求改桌面 Chrome UA 与 client hints 对齐，健康账号显示额度充足。\n\n1.9.4：修复安卓打开账号时屏幕闪烁（去掉 WebView 容器动画、打开时不再重复套用深色主题/清缓存/重算边距）；Muse 页面底部自带导航栏隐藏（应用内已有导航，不再遮挡输入区）。\n\n1.9.3：安卓底部不再被手势条遮挡（多通道导航栏 inset+兜底间隙）、点按不再抖动（键盘动画 deferring、唤醒不再合成 resize/transform、聊天中不重建隐藏列表）；额度按叠号源码对齐（已知订阅 action 优先、完整请求头、登录校验、多域名 Cookie、无限/用尽/附加额度解析），桌面同步；修复桌面设置备份密码无法输入（弹窗打开时键盘焦点交还界面、快捷键不再抢输入框）。\n\n1.9.2：修复叠号导入——「导入配置 JSON」选到 .maam 会自动识别并增量合并（不再报缺少 accounts 数组），嵌套包装/snake_case/账号对象表/字符串化 JSON/信封变体均可导入，安卓加密备份入口同样自动识别；修复启动崩溃——崩溃日志落盘、上次启动异常时进入安全模式（跳过恢复/保活/自动同步，不再反复闪退），保活服务先进入前台避免系统强杀。\n\n1.9.1：额度原生直连——用账号自己的 Cookie 直连 Muse 订阅接口/Hark 账单汇总（桌面另含 ChatGPT backend-api），不再只靠页面探针，诊断显示来源与已试接口；Hark 登录推荐从真实浏览器导入 Cookie（引导入口）或邮箱密码。\n\n1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -4816,27 +4868,11 @@ public class MainActivity extends Activity {
      */
     private void extractQuotaNative(Account a, WebView w) {
         if (!nativeQuotaInFlight.add(a.id)) return;
-        String cookieHeader;
+        String cookieHeader = nativeCookieHeader(a);
         String userAgent = "";
         try {
-            CookieManager cm = cookieManagerFor(a);
-            // 叠号 collects cookies across every provider cookie_host,
-            // not just the entry origin: Muse session cookies can sit
-            // on www.muse.ai / .meta.com, Hark's on hark.com.
-            cookieHeader = "hark".equals(a.platform)
-                    ? NativeQuota.mergeCookieHeaders(
-                            cm.getCookie("https://app.hark.com/"),
-                            cm.getCookie("https://hark.com/"))
-                    : NativeQuota.mergeCookieHeaders(
-                            cm.getCookie("https://muse.ai/"),
-                            cm.getCookie("https://www.muse.ai/"),
-                            cm.getCookie("https://meta.com/"),
-                            cm.getCookie("https://www.meta.com/"),
-                            cm.getCookie("https://meta.ai/"));
             userAgent = w.getSettings().getUserAgentString();
-        } catch (Exception e) {
-            cookieHeader = "";
-        }
+        } catch (Exception ignored) { }
         final String header = cookieHeader;
         final String ua = userAgent;
         new Thread(() -> {

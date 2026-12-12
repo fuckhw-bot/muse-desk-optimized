@@ -39,17 +39,31 @@ final class CrashGuard {
     private static final String KEY_STARTUP_INCOMPLETE =
             "crashGuardStartupIncomplete";
     private static final String KEY_CRASHED = "crashGuardCrashed";
+    private static final String KEY_FAIL_STREAK = "crashGuardFailStreak";
     private static final int MAX_LOG_BYTES = 64 * 1024;
     private static boolean handlerInstalled;
     /** Once startup completed in this process, recreate() (theme/font)
      *  must not be mistaken for a crashed previous launch. */
     private static volatile boolean completedInProcess;
 
-    /** Pure decision, unit-tested: safe mode after a crashed or
-     *  never-completed previous startup. */
+    /**
+     * Pure decision, unit-tested (1.9.6): safe mode ONLY after
+     * repeated failed startups. A single incomplete/crashed launch
+     * (user swipe-kill inside the marker window, one transient OEM
+     * window exception, an update mid-startup) must not pop the
+     * safe-mode screen on the next open — that was the "开屏自动弹"
+     * complaint. failStreak counts consecutive failed startups
+     * including the previous one.
+     */
     static boolean shouldEnterSafeMode(boolean startupIncomplete,
-                                       boolean crashedLastRun) {
-        return startupIncomplete || crashedLastRun;
+                                       boolean crashedLastRun,
+                                       int failStreak) {
+        return (startupIncomplete || crashedLastRun) && failStreak >= 2;
+    }
+
+    /** Consecutive-failure streak after observing the previous run. */
+    static int nextFailStreak(int storedStreak, boolean prevFailed) {
+        return prevFailed ? Math.max(0, storedStreak) + 1 : 0;
     }
 
     /** Pure formatting, unit-tested: header + capped stack trace. */
@@ -97,12 +111,15 @@ final class CrashGuard {
     static boolean beginStartup(Context ctx) {
         if (completedInProcess) return false;
         SharedPreferences p = prefs(ctx);
-        boolean safe = shouldEnterSafeMode(
-                boolPref(p, KEY_STARTUP_INCOMPLETE),
-                boolPref(p, KEY_CRASHED));
+        boolean incomplete = boolPref(p, KEY_STARTUP_INCOMPLETE);
+        boolean crashed = boolPref(p, KEY_CRASHED);
+        int streak = nextFailStreak(intPref(p, KEY_FAIL_STREAK),
+                incomplete || crashed);
+        boolean safe = shouldEnterSafeMode(incomplete, crashed, streak);
         // commit(), not apply(): the marker must survive a crash
         // milliseconds later.
-        p.edit().putBoolean(KEY_STARTUP_INCOMPLETE, true).commit();
+        p.edit().putBoolean(KEY_STARTUP_INCOMPLETE, true)
+                .putInt(KEY_FAIL_STREAK, streak).commit();
         return safe;
     }
 
@@ -112,6 +129,7 @@ final class CrashGuard {
             prefs(ctx).edit()
                     .putBoolean(KEY_STARTUP_INCOMPLETE, false)
                     .putBoolean(KEY_CRASHED, false)
+                    .putInt(KEY_FAIL_STREAK, 0)
                     .apply();
         } catch (Throwable ignored) { }
     }
@@ -123,6 +141,7 @@ final class CrashGuard {
             prefs(ctx).edit()
                     .putBoolean(KEY_STARTUP_INCOMPLETE, false)
                     .putBoolean(KEY_CRASHED, false)
+                    .putInt(KEY_FAIL_STREAK, 0)
                     .commit();
         } catch (Throwable ignored) { }
     }
@@ -186,6 +205,15 @@ final class CrashGuard {
 
     /** Type-safe boolean read: a wrong-typed stored value (upgrade /
      *  sync corruption) must not ClassCastException-crash startup. */
+    private static int intPref(SharedPreferences p, String key) {
+        try {
+            Object v = p.getAll().get(key);
+            return v instanceof Number ? ((Number) v).intValue() : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     private static boolean boolPref(SharedPreferences p, String key) {
         try {
             Object v = p.getAll().get(key);
