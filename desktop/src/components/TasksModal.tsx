@@ -83,7 +83,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
                         src={acct.avatarUrl}
                         alt={acct.name}
                         className="w-7 h-7 rounded-[8px] object-cover border border-[var(--wf-hairline)] shrink-0"
-                      />
+                      onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                     ) : (
                       <DefaultMuseAvatar color={acct.color} size={28} className="rounded-[8px]" />
                     )}

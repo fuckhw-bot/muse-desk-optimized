@@ -33,6 +33,9 @@ export const TabStrip: React.FC<TabStripProps> = ({
             role="tab" tabIndex={0} aria-selected={isActive}
             aria-label={tab.title || '新标签页'}
             onClick={() => onSwitchTab(accountId, tab.id)}
+            onAuxClick={(e) => {
+              if (e.button === 1) { e.preventDefault(); onCloseTab(accountId, tab.id); }
+            }}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSwitchTab(accountId, tab.id); } }}
             title={tab.url}
             className={`group h-8 max-w-[200px] min-w-[110px] pl-3 pr-1.5 rounded-full flex items-center gap-1.5 cursor-pointer transition-colors duration-150 ease-out text-[13px] shrink-0 ${

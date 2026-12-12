@@ -4,6 +4,10 @@ import { encryptSyncJson, decryptSyncJson, isSyncEnvelope } from '../electron/co
 import {
   buildSyncPayload, parseSyncPayload, mergeSyncPayload, legacyConfigToSyncPayload,
   parseSyncSessions, shouldApplySession, canonicalSessionCookies,
+  isValidCookieDomain, cookieDomainMatches, sanitizeSyncCookies,
+  filterApplicableCookies, mergeSyncSessions, isRetryableSyncStatus,
+  syncRetryDelayMs, planAutoSync, encodeSyncStatus, parseSyncStatus,
+  normalizeNasAddress, friendlySyncError,
 } from '../src/lib/syncPayload.ts';
 import { parseQuotaLabel, parseQuotaPayload, parseQuotaProbe } from '../src/lib/quota.ts';
 import { PLATFORM_HOME_URL } from '../src/types.ts';
@@ -176,5 +180,243 @@ test('url fallback map mirrors PLATFORM_HOME_URL for every platform', () => {
       prompts: [], notebook: [], settings: {},
     }));
     assert.equal(parsed.accounts[0].url, home, platform);
+  }
+});
+
+// ---------------------------------------------------------- 1.8.9 hardening
+
+const future = Math.floor(Date.now() / 1000) + 86400;
+const past = Math.floor(Date.now() / 1000) - 86400;
+const cookie = (name, domain, extra = {}) => ({
+  name, value: `v-${name}`, domain, path: '/', secure: true,
+  httpOnly: true, expires: future, ...extra,
+});
+
+test('three device formats: envelope roundtrip + parse + merge', () => {
+  // Android-shaped plaintext (url='', comma tags, string notebook,
+  // id-less prompts, no deviceName in old builds).
+  const androidPlain = JSON.stringify({
+    syncVersion: 1, updatedAt: 5000, device: 'android',
+    deviceName: 'Pixel 9',
+    accounts: [{ id: 'a1', name: 'G1', platform: 'gemini', url: '',
+      pinned: true, tags: '工作,个人', note: '手机备注', syncLoginState: true }],
+    prompts: [{ title: '总结要点', body: '请总结 {{内容}}' }],
+    phrases: ['请继续'],
+    notebook: '# 手机笔记\n第一行内容',
+    settings: { theme: 'dark', fontScale: 1.1 },
+    sessions: [{ accountId: 'a1', platform: 'gemini', updatedAt: 4900,
+      cookies: [cookie('SID', '.google.com')] }],
+  });
+  // Windows / macOS-shaped payloads via buildSyncPayload.
+  const winPayload = buildSyncPayload({
+    accounts: [{ ...acct, syncLoginState: true }], prompts: [], notes: [],
+    settings, device: 'windows', deviceName: 'DESKTOP-1', updatedAt: 6000,
+    sessions: [{ accountId: 'a1', platform: 'gemini', updatedAt: 5900,
+      cookies: [cookie('SID', '.google.com', { value: 'win' })] }],
+  });
+  const macPayload = buildSyncPayload({
+    accounts: [{ ...acct, id: 'a2', platform: 'muse', name: 'M1',
+      url: 'https://muse.ai' }],
+    prompts: [], notes: [], settings, device: 'macos',
+    deviceName: 'MacBook', updatedAt: 7000,
+  });
+  for (const plain of [androidPlain, JSON.stringify(winPayload),
+    JSON.stringify(macPayload)]) {
+    const blob = encryptSyncJson(plain, 'sync-pass-123');
+    assert.equal(isSyncEnvelope(blob), true);
+    const parsed = parseSyncPayload(decryptSyncJson(blob, 'sync-pass-123'));
+    assert.equal(parsed.syncVersion, 1);
+    assert.ok(parsed.accounts.length >= 1);
+  }
+  const android = parseSyncPayload(androidPlain);
+  assert.equal(android.deviceName, 'Pixel 9');
+  assert.equal(android.accounts[0].url, 'https://gemini.google.com');
+  assert.deepEqual(android.accounts[0].tags, ['工作', '个人']);
+  assert.equal(android.prompts.length, 1); // id-less prompt kept
+  assert.match(android.prompts[0].id, /^android-prompt-/);
+  assert.equal(android.notebook.length, 1); // string notebook kept
+  assert.equal(android.notebook[0].id, 'android-notebook');
+  assert.match(android.notebook[0].body, /第一行内容/);
+  assert.equal(android.settings.theme, 'dark');
+  assert.equal(android.settings.fontScale, undefined); // unsafe/foreign key
+  assert.equal(winPayload.deviceName, 'DESKTOP-1');
+  assert.equal(macPayload.deviceName, 'MacBook');
+  // Old payload without deviceName still parses (backward compat).
+  const legacy = parseSyncPayload(JSON.stringify({
+    syncVersion: 1, updatedAt: 1, device: 'windows', accounts: [],
+    prompts: [], notebook: [], settings: {},
+  }));
+  assert.equal(legacy.deviceName, undefined);
+
+  // Merge android -> windows local, then macos -> result: union, no loss.
+  const make = (s) => ({ ...acct, id: s.id, name: s.name,
+    platform: s.platform, url: s.url, tags: s.tags, note: s.note });
+  const step1 = mergeSyncPayload(
+    { accounts: [{ ...acct, syncLoginState: true }], prompts: [], notes: [] },
+    android, make);
+  assert.equal(step1.accounts.length, 1);
+  assert.equal(step1.accounts[0].note, '手机备注');
+  assert.equal(step1.prompts.length, 1);
+  assert.equal(step1.notes.length, 1);
+  const step2 = mergeSyncPayload(
+    { accounts: step1.accounts, prompts: step1.prompts, notes: step1.notes },
+    macPayload, make);
+  assert.equal(step2.accounts.length, 2);
+  assert.equal(step2.addedAccounts, 1);
+  assert.equal(step2.notes.length, 1); // android notebook survives
+});
+
+test('session apply rules across devices: newer wins per account', () => {
+  const local = [
+    { accountId: 'a1', platform: 'gemini', updatedAt: 5900,
+      cookies: [cookie('SID', '.google.com', { value: 'win-new' })] },
+    { accountId: 'a2', platform: 'muse', updatedAt: 100,
+      cookies: [cookie('s', '.muse.ai', { value: 'old' })] },
+  ];
+  const remote = [
+    { accountId: 'a1', platform: 'gemini', updatedAt: 4900,
+      cookies: [cookie('SID', '.google.com', { value: 'android-old' })] },
+    { accountId: 'a2', platform: 'muse', updatedAt: 8000,
+      cookies: [cookie('s', '.muse.ai', { value: 'mac-new' })] },
+    { accountId: 'a3', platform: 'hark', updatedAt: 8000,
+      cookies: [cookie('h', '.hark.com')] },
+  ];
+  const merged = mergeSyncSessions(local, remote);
+  const byId = Object.fromEntries(merged.map((s) => [s.accountId, s]));
+  assert.equal(byId.a1.cookies[0].value, 'win-new'); // fresher local kept
+  assert.equal(byId.a2.cookies[0].value, 'mac-new'); // newer remote wins
+  assert.ok(byId.a3); // remote-only session never lost on upload
+  assert.equal(shouldApplySession(5900, 4900), false);
+  assert.equal(shouldApplySession(100, 8000), true);
+});
+
+test('cookie validation: expired dropped, domain matching fail-closed', () => {
+  assert.equal(isValidCookieDomain('.google.com'), true);
+  assert.equal(isValidCookieDomain('accounts.google.com'), true);
+  assert.equal(isValidCookieDomain('.com'), false);
+  assert.equal(isValidCookieDomain('evil.com/path'), false);
+  assert.equal(isValidCookieDomain('-bad.com'), false);
+  assert.equal(isValidCookieDomain('a..b.com'), false);
+  assert.equal(isValidCookieDomain('localhost'), true);
+  assert.equal(cookieDomainMatches('.accounts.google.com', ['.google.com']), true);
+  assert.equal(cookieDomainMatches('.google.com.evil.com', ['.google.com']), false);
+  assert.equal(cookieDomainMatches('.evilgoogle.com', ['.google.com']), false);
+  assert.equal(cookieDomainMatches('.google.com', []), false);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const cleaned = sanitizeSyncCookies([
+    cookie('live', '.google.com'),
+    cookie('dead', '.google.com', { expires: past }),
+    cookie('bad', '.com'),
+    cookie('live', '.google.com', { value: 'last-wins' }),
+  ], nowSec);
+  assert.deepEqual(cleaned.map((c) => c.name), ['live']);
+  assert.equal(cleaned[0].value, 'last-wins');
+
+  const applicable = filterApplicableCookies([
+    cookie('SID', '.google.com'),
+    cookie('x', '.evil.com'),
+    cookie('dead', '.google.com', { expires: past }),
+  ], ['.google.com', 'gemini.google.com'], nowSec);
+  assert.deepEqual(applicable.map((c) => c.name), ['SID']);
+
+  // Expired-only session is dropped at parse, never applied empty.
+  const parsed = parseSyncPayload(JSON.stringify({
+    syncVersion: 1, updatedAt: 1, device: 'android', accounts: [],
+    prompts: [], notebook: [], settings: {},
+    sessions: [
+      { accountId: 'a1', platform: 'gemini', updatedAt: 10,
+        cookies: [cookie('dead', '.google.com', { expires: past })] },
+      { accountId: 'a2', platform: 'gemini', updatedAt: 10,
+        cookies: [cookie('live', '.google.com'),
+          cookie('dead', '.google.com', { expires: past })] },
+    ],
+  }));
+  assert.equal(parsed.sessions.length, 1);
+  assert.equal(parsed.sessions[0].accountId, 'a2');
+  assert.equal(parsed.sessions[0].cookies.length, 1);
+
+  // Export path also strips expired cookies / empty sessions.
+  const exported = buildSyncPayload({
+    accounts: [{ ...acct, syncLoginState: true }], prompts: [], notes: [],
+    settings, device: 'windows',
+    sessions: [{ accountId: 'a1', platform: 'gemini', updatedAt: 10,
+      cookies: [cookie('dead', '.google.com', { expires: past })] }],
+  });
+  assert.deepEqual(exported.sessions, []);
+});
+
+test('retry policy: transient only, backoff with Retry-After cap', () => {
+  for (const s of [0, 408, 429, 500, 502, 503]) {
+    assert.equal(isRetryableSyncStatus(s), true, String(s));
+  }
+  for (const s of [200, 400, 401, 403, 404, 409, 412]) {
+    assert.equal(isRetryableSyncStatus(s), false, String(s));
+  }
+  assert.equal(syncRetryDelayMs(0), 1000);
+  assert.equal(syncRetryDelayMs(1), 2000);
+  assert.equal(syncRetryDelayMs(10), 15000);
+  assert.equal(syncRetryDelayMs(0, 5), 5000);
+  assert.equal(syncRetryDelayMs(0, 999), 30000);
+});
+
+test('auto-sync plan: merge instead of overwrite, first sync downloads', () => {
+  const base = { remoteExists: true, remoteUpdatedAt: 200,
+    lastSyncAt: 100, dataUpdatedAt: 100 };
+  assert.equal(planAutoSync(base), 'download');
+  assert.equal(planAutoSync({ ...base, dataUpdatedAt: 150 }), 'merge-upload');
+  assert.equal(planAutoSync({ ...base, remoteUpdatedAt: 100,
+    dataUpdatedAt: 150 }), 'upload');
+  assert.equal(planAutoSync({ ...base, remoteUpdatedAt: 100 }), 'none');
+  // Fresh login session alone (no data edit) triggers upload.
+  assert.equal(planAutoSync({ ...base, remoteUpdatedAt: 100,
+    sessionUpdatedAt: 180 }), 'upload');
+  assert.equal(planAutoSync({ ...base, sessionUpdatedAt: 180 }),
+    'merge-upload');
+  // First sync: established remote wins over starter accounts.
+  assert.equal(planAutoSync({ remoteExists: true, remoteUpdatedAt: 200,
+    lastSyncAt: 0, dataUpdatedAt: 999 }), 'download');
+  // No remote file yet: local data uploads.
+  assert.equal(planAutoSync({ remoteExists: false, remoteUpdatedAt: 0,
+    lastSyncAt: 0, dataUpdatedAt: 999 }), 'upload');
+});
+
+test('sync status encode/parse roundtrip + legacy plain notice', () => {
+  const text = encodeSyncStatus({
+    device: 'android', deviceName: 'Pixel 9', direction: 'merge',
+    nextRetryAt: 123456, notice: '已同步登录状态：G1',
+  });
+  assert.deepEqual(parseSyncStatus(text), {
+    device: 'android', deviceName: 'Pixel 9', direction: 'merge',
+    nextRetryAt: 123456, notice: '已同步登录状态：G1',
+  });
+  assert.deepEqual(parseSyncStatus('旧版纯文本通知'), { notice: '旧版纯文本通知' });
+  assert.deepEqual(parseSyncStatus(''), {});
+  assert.deepEqual(parseSyncStatus(undefined), {});
+  assert.deepEqual(parseSyncStatus('sync-status:not-json'), {});
+  // Clearing retry/device fields omits them.
+  assert.deepEqual(parseSyncStatus(encodeSyncStatus({ nextRetryAt: 0 })), {});
+});
+
+test('normalizeNasAddress forgives paste variants, rejects junk', () => {
+  assert.equal(normalizeNasAddress('http://yuanyiwei.top:18787'), 'http://yuanyiwei.top:18787');
+  assert.equal(normalizeNasAddress('  yuanyiwei.top:18787\n'), 'http://yuanyiwei.top:18787');
+  assert.equal(normalizeNasAddress('yuanyiwei.top'), 'http://yuanyiwei.top:18787');
+  assert.equal(normalizeNasAddress('http://192.168.1.10:18787/'), 'http://192.168.1.10:18787');
+  assert.equal(normalizeNasAddress('http://yuanyiwei.top:18787/sync'), 'http://yuanyiwei.top:18787');
+  assert.equal(normalizeNasAddress('https://nas.example.com'), 'https://nas.example.com:18787');
+  assert.equal(normalizeNasAddress(''), '');
+  assert.equal(normalizeNasAddress('http://user:pass@yuanyiwei.top:18787'), '');
+  assert.equal(normalizeNasAddress('http://yuanyiwei.top:18787/other'), '');
+});
+
+test('friendlySyncError is plain Chinese with a next step, never raw English', () => {
+  assert.match(friendlySyncError({ status: 401, mode: 'nas-service' }), /访问令牌不正确/);
+  assert.match(friendlySyncError({ status: 403, mode: 'webdav' }), /WebDAV 账号或密码不正确/);
+  assert.match(friendlySyncError({ status: 0, raw: 'fetch failed' }), /连不上 NAS/);
+  assert.match(friendlySyncError({ status: 0, raw: 'The operation was aborted' }), /超时/);
+  assert.match(friendlySyncError({ status: 503 }), /重启 AI Pro 同步应用/);
+  for (const status of [401, 404, 409, 412, 413, 429, 500, 418, 0]) {
+    assert.match(friendlySyncError({ status }), /怎么办/);
   }
 });

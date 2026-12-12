@@ -200,7 +200,13 @@ export function showWebContextMenu(
     items.push(
       {
         label: '在系统默认浏览器中打开链接',
-        click: () => void shell.openExternal(params.linkURL),
+        click: () => {
+          // Only web/mail/phone links leave the app; file: and custom
+          // protocols from page content must not launch local handlers.
+          if (/^(https?|mailto|tel):/i.test(params.linkURL)) {
+            void shell.openExternal(params.linkURL);
+          }
+        },
       },
       {
         label: '复制链接地址',
@@ -259,8 +265,25 @@ export function buildTrayMenu(
   store: ConfigStore,
   viewManager: ViewManager,
   onLockApp: () => void,
-  onQuit: () => void
+  onQuit: () => void,
+  isLocked = false
 ): Menu {
+  // Locked: no account names, no switching/settings from the tray —
+  // only show the window (PIN prompt) or quit.
+  if (isLocked) {
+    return Menu.buildFromTemplate([
+      {
+        label: '显示 AI Pro 主窗口（已锁定）',
+        click: () => {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        },
+      },
+      { type: 'separator' },
+      { label: '退出 AI Pro', click: onQuit },
+    ]);
+  }
   const accounts = store.getAccounts();
   const activeId = store.getAll().activeAccountId;
   const hasPin = Boolean(store.getSettings().pinHash);

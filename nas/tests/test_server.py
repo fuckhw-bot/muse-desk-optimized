@@ -21,8 +21,13 @@ os.environ["AI_PRO_SYNC_TOKEN"] = "test-token-123"
 import server  # noqa: E402
 from http.server import ThreadingHTTPServer  # noqa: E402
 
+def _b64(n, byte=7):
+    return base64.b64encode(bytes([byte]) * n).decode()
+
+
+# Realistic client envelope sizes: salt 16B, iv 12B, data = ct + 16B GCM tag.
 ENV = {"format": "mh-encrypted-backup", "version": 1, "kdf": "pbkdf2-sha256-120k",
-       "salt": "c2FsdA==", "iv": "aXY=", "data": "Y2lwaGVy"}
+       "salt": _b64(16), "iv": _b64(12), "data": _b64(48)}
 
 
 def req(method, path, body=None, token="test-token-123", headers=None):
@@ -122,7 +127,10 @@ threading.Thread(target=_srv.serve_forever, daemon=True).start()
 
 class SyncTest(unittest.TestCase):
     def test_health_open_and_auth_required(self):
-        self.assertEqual(req("GET", "/health", token=None)[0], 200)
+        code, _, body = req("GET", "/health", token=None)
+        self.assertEqual(code, 200)
+        # token_set lets clients explain wrong-token vs no-token.
+        self.assertIs(json.loads(body)["token_set"], True)
         self.assertEqual(req("GET", "/sync", token=None)[0], 401)
         self.assertEqual(req("GET", "/sync", token="wrong")[0], 401)
 
@@ -134,7 +142,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((code, json.loads(body)), (200, ENV))
         self.assertEqual(hdrs.get("ETag"), etag)
         self.assertEqual(req("GET", "/sync", headers={"If-None-Match": etag})[0], 304)
-        env2 = dict(ENV, data="bmV3")
+        env2 = dict(ENV, data=_b64(48, 9))
         self.assertEqual(req("PUT", "/sync", json.dumps(env2).encode(),
                              headers={"If-Match": '"stale"'})[0], 412)
         self.assertEqual(req("PUT", "/sync", json.dumps(env2).encode(),
@@ -175,7 +183,7 @@ class RootAndSetupTest(unittest.TestCase):
         self.assertIn("text/html", hdrs.get("Content-Type"))
         page = body.decode()
         for needle in ("AI Pro 同步", server.VERSION, "正常运行", "同步文件",
-                       "设置 → NAS同步", "服务器地址", "sessionStorage",
+                       "保存并立即同步", "NAS 地址", "验证令牌", "sessionStorage",
                        'id="access_token"', 'id="mode"', 'id="proxy_url"',
                        'id="subscription_url"', "已设置"):
             self.assertIn(needle, page)
@@ -196,9 +204,9 @@ class RootAndSetupTest(unittest.TestCase):
             code, _, body = req("GET", "/", token=None)
             self.assertEqual(code, 200)
             page = body.decode()
-            for needle in ("未设置", "首次设置", "生成令牌", "保存令牌",
+            for needle in ("未设置", "复制令牌", "保存令牌", "保存并立即同步",
                            'id="generated_token"', "/setup/token",
-                           'id="access_token"', "设置 → NAS同步"):
+                           'id="access_token"', "备份与同步"):
                 self.assertIn(needle, page)
 
     def test_setup_token_flow(self):
@@ -257,6 +265,144 @@ class RootAndSetupTest(unittest.TestCase):
         self.assertNotIn("test-token-123", resp.decode())
 
 
+class HardeningTest(unittest.TestCase):
+    def raw(self, request_bytes):
+        with socket.create_connection(("127.0.0.1", PORT), timeout=10) as sock:
+            sock.sendall(request_bytes)
+            chunks = []
+            while True:
+                try:
+                    chunk = sock.recv(65536)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                if b"\r\n\r\n" in b"".join(chunks) and len(b"".join(chunks)) > 200:
+                    break
+            return b"".join(chunks)
+
+    def test_cross_site_state_change_rejected(self):
+        body = json.dumps(ENV).encode()
+        evil = {"Origin": "https://evil.example.com"}
+        self.assertEqual(req("PUT", "/sync", body, headers=evil)[0], 403)
+        self.assertEqual(req("POST", "/proxy/config", b"{}", headers={
+            **evil, "Content-Type": "application/json"})[0], 403)
+        self.assertEqual(req("PUT", "/sync", body, headers={
+            "Sec-Fetch-Site": "cross-site"})[0], 403)
+        # Same-origin (status page) and no-Origin (native clients) pass.
+        self.assertEqual(req("PUT", "/sync", body, headers={
+            "Origin": "http://127.0.0.1:%d" % PORT})[0], 200)
+        self.assertEqual(req("PUT", "/sync", body)[0], 200)
+
+    def test_no_cors_grant_and_no_store(self):
+        code, hdrs, _ = req("GET", "/health", token=None)
+        self.assertEqual(code, 200)
+        self.assertIsNone(hdrs.get("Access-Control-Allow-Origin"))
+        self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+        code, hdrs, _ = req("GET", "/sync")
+        self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+
+    def test_etag_conditional_forms(self):
+        req("PUT", "/sync", json.dumps(ENV).encode())
+        etag = json.loads(req("GET", "/sync/meta")[2])["etag"]
+        self.assertEqual(req("GET", "/sync",
+                             headers={"If-None-Match": 'W/%s, "other"' % etag})[0], 304)
+        self.assertEqual(req("GET", "/sync", headers={"If-None-Match": "*"})[0], 304)
+        # Weak etag must not satisfy If-Match; list form must.
+        self.assertEqual(req("PUT", "/sync", json.dumps(ENV).encode(),
+                             headers={"If-Match": "W/" + etag})[0], 412)
+        self.assertEqual(req("PUT", "/sync", json.dumps(ENV).encode(),
+                             headers={"If-Match": '"nope", %s' % etag})[0], 200)
+
+    def test_envelope_shape_validation(self):
+        for bad in (dict(ENV, salt="!!!not-base64!!!"),
+                    dict(ENV, salt=_b64(4)), dict(ENV, iv=_b64(2)),
+                    dict(ENV, data=_b64(8)), dict(ENV, version="1"),
+                    dict(ENV, kdf=""), {k: v for k, v in ENV.items() if k != "version"}):
+            self.assertEqual(req("PUT", "/sync", json.dumps(bad).encode())[0], 400, bad)
+        # Forward-compatible: newer version/kdf still stored for newer clients.
+        future = dict(ENV, version=2, kdf="argon2id-future")
+        self.assertEqual(req("PUT", "/sync", json.dumps(future).encode())[0], 200)
+        req("PUT", "/sync", json.dumps(ENV).encode())  # restore
+
+    def test_malformed_content_length_and_chunked(self):
+        for cl in (b"abc", b"-5", b"999999999"):
+            resp = self.raw(b"PUT /sync HTTP/1.1\r\nHost: x\r\n"
+                            b"Authorization: Bearer test-token-123\r\n"
+                            b"Content-Length: " + cl + b"\r\n\r\n")
+            self.assertIn(b" 413 ", resp.split(b"\r\n")[0], cl)
+        body = json.dumps(ENV).encode()
+        chunked = (b"PUT /sync HTTP/1.1\r\nHost: x\r\n"
+                   b"Authorization: Bearer test-token-123\r\n"
+                   b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                   + ("%x\r\n" % len(body)).encode() + body + b"\r\n0\r\n\r\n")
+        self.assertIn(b" 200 ", self.raw(chunked).split(b"\r\n")[0])
+
+    def test_non_ascii_token_header_is_401_not_crash(self):
+        resp = self.raw("GET /sync HTTP/1.1\r\nHost: x\r\n"
+                        "Authorization: Bearer \u4e2d\u6587\u4ee4\u724c\r\n"
+                        "Connection: close\r\n\r\n".encode("utf-8"))
+        self.assertIn(b" 401 ", resp.split(b"\r\n")[0])
+
+    def test_client_is_lan_ranges_and_forwarded(self):
+        import email.message
+        def lan(peer, xff=None):
+            h = object.__new__(server.Handler)
+            h.client_address = (peer, 1234)
+            h.headers = email.message.Message()
+            if xff:
+                h.headers["X-Forwarded-For"] = xff
+            return h.client_is_lan()
+        self.assertTrue(lan("192.168.1.5"))
+        self.assertTrue(lan("100.101.2.3"))        # Tailscale CGNAT
+        self.assertTrue(lan("::ffff:192.168.1.5"))  # v4-mapped
+        self.assertFalse(lan("8.8.8.8"))
+        self.assertFalse(lan("192.0.2.1"))          # TEST-NET, not LAN
+        self.assertFalse(lan("127.0.0.1", "8.8.8.8"))   # proxied public client
+        self.assertTrue(lan("127.0.0.1", "192.168.1.9"))  # proxied LAN client
+        self.assertFalse(lan("8.8.8.8", "192.168.1.9"))   # spoofed XFF, direct
+
+    def test_proxy_config_validation_and_clear(self):
+        def post(payload):
+            return req("POST", "/proxy/config", json.dumps(payload).encode(),
+                       headers={"Content-Type": "application/json"})[0]
+        self.assertEqual(post({"mode": "socks5",
+                               "proxy_url": "http://127.0.0.1:8080"}), 400)
+        self.assertEqual(post({"mode": "none",
+                               "subscription_url": "file:///etc/passwd"}), 400)
+        self.assertEqual(post({"mode": "subscription",
+                               "core_path": "relative/sing-box"}), 400)
+        self.assertEqual(post({"mode": "socks5",
+                               "proxy_url": "socks5://user:pw@127.0.0.1:7890",
+                               "subscription_url": "https://sub.example.com/x"}), 200)
+        # Empty string keeps saved secrets; explicit null clears them.
+        self.assertEqual(post({"mode": "none", "proxy_url": "",
+                               "subscription_url": ""}), 200)
+        self.assertTrue(server.load_proxy_cfg().get("proxy_url"))
+        self.assertEqual(post({"mode": "none", "proxy_url": None,
+                               "subscription_url": None}), 200)
+        cfg = server.load_proxy_cfg()
+        self.assertFalse(cfg.get("proxy_url"))
+        self.assertFalse(cfg.get("subscription_url"))
+
+    def test_atomic_write_concurrent_same_path(self):
+        path = os.path.join(server.DATA_DIR, "atomic-test.txt")
+        errors = []
+        def writer(n):
+            try:
+                for _ in range(30):
+                    server.atomic_write(path, ("writer-%d" % n).encode())
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+        threads = [threading.Thread(target=writer, args=(i,)) for i in range(6)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(errors, [])
+        with open(path) as f:
+            self.assertRegex(f.read(), r"^writer-\d$")
+
+
 class ProxyParseTest(unittest.TestCase):
     def test_base64_links(self):
         vmess = "vmess://" + base64.b64encode(json.dumps(
@@ -295,6 +441,17 @@ proxy-groups:
         self.assertEqual(len(nodes), 1)
         self.assertEqual(nodes[0]["raw_outbound"]["tag"], "v1")
 
+    def test_subscription_scheme_and_bad_ports(self):
+        with self.assertRaises(ValueError):
+            server.fetch_subscription("file:///etc/passwd")
+        clash = "proxies:\n  - {name: bad, type: ss, server: x.example.com, port: nope}\n"
+        nodes = server.parse_subscription(clash)  # must not raise
+        self.assertEqual(nodes[0]["port"], 0)
+        ss6 = "ss://" + base64.b64encode(
+            b"aes-256-gcm:pw@[2001:db8::1]:8388").decode() + "#v6"
+        node = server.parse_share_link(ss6)
+        self.assertEqual((node["server"], node["port"]), ("2001:db8::1", 8388))
+
     def test_proxy_status_masks_secrets(self):
         server.save_proxy_cfg({"mode": "socks5",
                                "proxy_url": "socks5://user:secret@127.0.0.1:7890",
@@ -329,6 +486,29 @@ class ProxyOutboundTest(unittest.TestCase):
         result = json.loads(body)
         self.assertTrue(result["ok"], result)
         self.assertIn("latency_ms", result)
+
+    def test_http_proxy_does_not_swallow_tunneled_bytes(self):
+        # Proxy that answers CONNECT and the tunneled response in ONE send:
+        # a bulk recv of the header would eat the 204 status line.
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        def serve():
+            conn, _ = listener.accept()
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n"
+                         b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+            conn.close()
+            listener.close()
+        threading.Thread(target=serve, daemon=True).start()
+        status, _ = server.outbound_http_get(
+            "http://example.com/generate_204",
+            "http://127.0.0.1:%d" % port, "http")
+        self.assertEqual(status, 204)
 
     def test_subscription_without_core_fails_honestly(self):
         server.save_proxy_cfg({"mode": "subscription", "core_path": "",

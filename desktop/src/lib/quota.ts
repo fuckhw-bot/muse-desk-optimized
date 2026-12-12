@@ -193,11 +193,14 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
       document.querySelectorAll('script[src]').forEach((s) => {
         if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
       });
-      let actionId = '';
-      const chunks = Array.from(chunkUrls).slice(0, 48);
+      // Cache the discovered action id on the page: rescanning up to
+      // 48 JS chunks (fetch + regex over ~400KB each) on every probe
+      // was the probe's dominant CPU/network cost.
+      let actionId = window.__aiproQuotaActionId || '';
+      const chunks = actionId ? [] : Array.from(chunkUrls).slice(0, 24);
       for (let i = 0; i < chunks.length && !actionId; i += 8) {
         const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
-          try { const r = await fetch(u); return r.ok ? (await r.text()).slice(0, 400000) : ''; }
+          try { const r = await fetch(u); return r.ok ? (await r.text()).slice(0, 262144) : ''; }
           catch (e) { return ''; }
         }));
         for (const txt of texts) {
@@ -208,6 +211,7 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
         }
       }
       if (actionId) {
+        window.__aiproQuotaActionId = actionId;
         const body = await fetchText(location.pathname, {
           method: 'POST',
           headers: { 'Next-Action': actionId, 'Content-Type': 'text/plain;charset=UTF-8' },

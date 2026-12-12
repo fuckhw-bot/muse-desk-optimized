@@ -1,20 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AccountModal } from './components/AccountModal';
-import { CommandPalette } from './components/CommandPalette';
+// Modals are lazy + mount-on-open: statically importing every modal
+// put ~500KB in the first-paint bundle and ran their hooks while
+// closed. Each chunk loads on first open instead.
+const AccountModal = React.lazy(() =>
+  import('./components/AccountModal').then((m) => ({ default: m.AccountModal })));
+const CommandPalette = React.lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 import { DownloadBar } from './components/DownloadBar';
 import { FindBar } from './components/FindBar';
 import { LockScreen } from './components/LockScreen';
-import { SettingsModal } from './components/SettingsModal';
+const SettingsModal = React.lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 import { Sidebar } from './components/Sidebar';
 import { SplitBar } from './components/SplitBar';
 import { StagePlaceholder } from './components/StagePlaceholder';
 import { TabStrip } from './components/TabStrip';
-import { TasksModal } from './components/TasksModal';
-import { ExtensionsModal } from './components/ExtensionsModal';
-import { TheaterBar } from './components/TheaterBar';
-import { BroadcastModal } from './components/BroadcastModal';
-import { NotesModal } from './components/NotesModal';
-import { OnboardingModal, ToolboxModal, type ToolboxTab } from './components/ToolboxModal';
+const TasksModal = React.lazy(() =>
+  import('./components/TasksModal').then((m) => ({ default: m.TasksModal })));
+const ExtensionsModal = React.lazy(() =>
+  import('./components/ExtensionsModal').then((m) => ({ default: m.ExtensionsModal })));
+const TheaterBar = React.lazy(() =>
+  import('./components/TheaterBar').then((m) => ({ default: m.TheaterBar })));
+const BroadcastModal = React.lazy(() =>
+  import('./components/BroadcastModal').then((m) => ({ default: m.BroadcastModal })));
+const NotesModal = React.lazy(() =>
+  import('./components/NotesModal').then((m) => ({ default: m.NotesModal })));
+import type { ToolboxTab } from './components/ToolboxModal';
+const ToolboxModal = React.lazy(() =>
+  import('./components/ToolboxModal').then((m) => ({ default: m.ToolboxModal })));
+const OnboardingModal = React.lazy(() =>
+  import('./components/ToolboxModal').then((m) => ({ default: m.OnboardingModal })));
 import {
   backupDue, conversationToMarkdown, safeFileName,
 } from './lib/features';
@@ -32,6 +47,16 @@ import type {
   ThemeMode,
   UpdateState,
 } from './types';
+
+const ModalLoading: React.FC = () => (
+  <div role="status" aria-label="正在打开"
+    className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px]">
+    <span className="inline-flex items-center gap-2 rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] px-4 py-2.5 text-[13px] text-[var(--wf-secondary)] shadow-[var(--wf-shadow-card)]">
+      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+      正在打开…
+    </span>
+  </div>
+);
 
 export const App: React.FC = () => {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
@@ -63,7 +88,7 @@ export const App: React.FC = () => {
   }, []);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.8.8',
+    currentVersion: '',
     canAutoInstall: false,
   });
 
@@ -119,6 +144,9 @@ export const App: React.FC = () => {
   const handleAccelerator = useCallback((cmd: AcceleratorCommand) => {
     const snap = snapshotRef.current;
     if (!snap) return;
+    // Locked: no shortcut may act behind the lock screen (palette
+    // included — it can switch accounts and export conversations).
+    if (snap.isLocked) return;
     // A modal owns the keyboard: account/tab shortcuts must not fire
     // behind it. Palette toggle (close) and lock still work.
     if (anyOverlayRef.current && cmd.type !== 'command-palette' && cmd.type !== 'lock-app') return;
@@ -200,25 +228,38 @@ export const App: React.FC = () => {
   useEffect(() => {
     void window.museDesk.getInitialSnapshot().then((initial) => {
       setSnapshot(initial);
+    }).catch(() => {
+      // Snapshot IPC failed: retry once shortly instead of hanging on
+      // the preparing screen forever.
+      setTimeout(() => {
+        void window.museDesk.getInitialSnapshot()
+          .then(setSnapshot)
+          .catch(() => showToast('启动数据加载失败，请重启 AI Pro'));
+      }, 800);
     });
     void window.museDesk.getUpdateState().then((state) => {
       setUpdateState(state);
-    });
+    }).catch(() => { /* update state stays idle */ });
 
     const unsubSnapshot = window.museDesk.onSnapshot((next) => setSnapshot(next));
     const unsubUpdate = window.museDesk.onUpdateState((next) => setUpdateState(next));
     const unsubDownload = window.museDesk.onDownloadUpdated((item) => {
+      let isNew = false;
       setDownloads((prev) => {
         const exists = prev.some((d) => d.id === item.id);
+        isNew = !exists;
         return exists
           ? prev.map((d) => (d.id === item.id ? item : d))
           : [item, ...prev];
       });
-      setDownloadsOpen(true);
+      // Only pop the bar open for a new download; progress ticks must
+      // not reopen it after the user closed it.
+      if (isNew) setDownloadsOpen(true);
     });
     const unsubAccel = window.museDesk.onAccelerator((cmd) => handleAccelerator(cmd));
     const unsubContext = window.museDesk.onContextAction((evt) => {
       const snap = snapshotRef.current;
+      if (snap?.isLocked) return;
       if (evt.action === 'edit' && evt.accountId && snap) {
         const acct = snap.accounts.find((a) => a.id === evt.accountId) ?? null;
         setEditingAccount(acct);
@@ -558,12 +599,14 @@ export const App: React.FC = () => {
             }}
           />
 
+          {theaterOpen && (<React.Suspense fallback={<div role="status" className="flex items-center gap-2 px-4 py-3 text-[13px] text-[var(--wf-secondary)]"><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />正在打开互动剧场…</div>}>
           <TheaterBar
             open={theaterOpen}
             accounts={snapshot.accounts}
             split={snapshot.split}
             onClose={() => setTheaterOpen(false)}
           />
+          </React.Suspense>)}
 
           {focusedAccount && focusedRuntime && (
             <TabStrip
@@ -615,6 +658,7 @@ export const App: React.FC = () => {
         </main>
       </div>
 
+      {accountModalOpen && (<React.Suspense fallback={<ModalLoading />}>
       <AccountModal
         open={accountModalOpen}
         editingAccount={editingAccount}
@@ -626,7 +670,9 @@ export const App: React.FC = () => {
         }}
         onSave={handleSaveAccount}
       />
+      </React.Suspense>)}
 
+      {settingsModalOpen && (<React.Suspense fallback={<ModalLoading />}>
       <SettingsModal
         open={settingsModalOpen}
         initialSection={settingsSection}
@@ -645,7 +691,9 @@ export const App: React.FC = () => {
         onDownloadUpdate={() => window.museDesk.downloadUpdate()}
         onInstallUpdate={() => window.museDesk.installUpdate()}
       />
+      </React.Suspense>)}
 
+      {commandPaletteOpen && (<React.Suspense fallback={<ModalLoading />}>
       <CommandPalette
         open={commandPaletteOpen}
         accounts={snapshot.accounts}
@@ -711,14 +759,18 @@ export const App: React.FC = () => {
           }
         }}
       />
+      </React.Suspense>)}
 
+      {tasksModalOpen && (<React.Suspense fallback={<ModalLoading />}>
       <TasksModal
         open={tasksModalOpen}
         accounts={snapshot.accounts}
         onClose={() => setTasksModalOpen(false)}
         onSelectAccount={(id) => void window.museDesk.activateAccount(id)}
       />
+      </React.Suspense>)}
 
+      {extensionsModalOpen && (<React.Suspense fallback={<ModalLoading />}>
       <ExtensionsModal
         open={extensionsModalOpen}
         accounts={snapshot.accounts}
@@ -727,7 +779,9 @@ export const App: React.FC = () => {
         onClose={() => setExtensionsModalOpen(false)}
         onSelectAccount={(id) => void window.museDesk.activateAccount(id)}
       />
+      </React.Suspense>)}
 
+      {notesOpen && (<React.Suspense fallback={<ModalLoading />}>
       <NotesModal
         open={notesOpen}
         notes={snapshot.notes ?? []}
@@ -735,13 +789,17 @@ export const App: React.FC = () => {
         activeAccountName={focusedAccount?.note?.trim() || focusedAccount?.name || ''}
         onClose={() => setNotesOpen(false)}
       />
+      </React.Suspense>)}
 
+      {broadcastOpen && (<React.Suspense fallback={<ModalLoading />}>
       <BroadcastModal
         open={broadcastOpen}
         accounts={snapshot.accounts ?? []}
         onClose={() => setBroadcastOpen(false)}
       />
+      </React.Suspense>)}
 
+      {toolboxOpen && (<React.Suspense fallback={<ModalLoading />}>
       <ToolboxModal
         open={toolboxOpen}
         initialTab={toolboxTab}
@@ -756,10 +814,13 @@ export const App: React.FC = () => {
         prompts={snapshot.prompts ?? []}
         onOpenOnboarding={() => { setToolboxOpen(false); setOnboardingOpen(true); }}
       />
+      </React.Suspense>)}
 
+      {onboardingOpen && (<React.Suspense fallback={<ModalLoading />}>
       <OnboardingModal open={onboardingOpen} onClose={() => setOnboardingOpen(false)} />
+      </React.Suspense>)}
 
-      {toast && (
+      {toast && !snapshot.isLocked && (
         <div role="status" className="fixed left-1/2 top-14 z-[70] -translate-x-1/2 max-w-[80vw] truncate rounded-full bg-[#2B2B2B]/92 px-4 py-2 text-[13px] text-white shadow-lg">
           {toast}
         </div>

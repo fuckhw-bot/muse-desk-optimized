@@ -15,6 +15,7 @@ public class ReminderReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (context == null || intent == null) return;
         String accountId = intent.getStringExtra("accountId");
         String accountName = intent.getStringExtra("accountName");
         NotificationManager nm = (NotificationManager)
@@ -26,7 +27,8 @@ public class ReminderReceiver extends BroadcastReceiver {
         nm.createNotificationChannel(channel);
 
         Intent open = new Intent(Intent.ACTION_VIEW,
-                Uri.parse("aipro://account/" + (accountId == null ? "" : accountId)));
+                Uri.parse("aipro://account/"
+                        + Uri.encode(accountId == null ? "" : accountId)));
         open.setPackage(context.getPackageName());
         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(context,

@@ -25,12 +25,36 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 // electron/main.ts
 var import_electron9 = require("electron");
 var import_node_fs4 = __toESM(require("node:fs"));
+var import_node_os3 = __toESM(require("node:os"));
 var import_node_path4 = __toESM(require("node:path"));
 
 // electron/menu.ts
 var import_electron = require("electron");
 
 // src/types.ts
+var PLATFORM_HOME_URL = {
+  muse: "https://muse.ai",
+  hark: "https://hark.com",
+  chatgpt: "https://chatgpt.com",
+  claude: "https://claude.ai",
+  gemini: "https://gemini.google.com",
+  grok: "https://grok.com",
+  perplexity: "https://www.perplexity.ai",
+  copilot: "https://copilot.microsoft.com",
+  poe: "https://poe.com",
+  metaai: "https://www.meta.ai",
+  deepseek: "https://chat.deepseek.com",
+  doubao: "https://www.doubao.com",
+  kimi: "https://kimi.moonshot.cn",
+  qianwen: "https://www.qianwen.com",
+  wenxin: "https://yiyan.baidu.com",
+  chatglm: "https://chatglm.cn",
+  yuanbao: "https://yuanbao.tencent.com",
+  xinghuo: "https://xinghuo.xfyun.cn",
+  hailuo: "https://hailuoai.com",
+  stepfun: "https://chat.stepfun.com",
+  custom: "https://example.com"
+};
 var PLATFORM_REGISTRY = [
   { id: "muse", label: "Muse", homeUrl: "https://muse.ai", cookieDomain: ".muse.ai", museSpecificFeatures: true, region: "intl", color: "#B85A42" },
   { id: "hark", label: "Hark", homeUrl: "https://hark.com", cookieDomain: ".hark.com", museSpecificFeatures: false, region: "intl", color: "#0F766E" },
@@ -54,6 +78,32 @@ var PLATFORM_REGISTRY = [
   { id: "stepfun", label: "\u8DC3\u95EE StepFun", homeUrl: "https://chat.stepfun.com", cookieDomain: ".chat.stepfun.com", museSpecificFeatures: false, region: "cn", color: "#6C3CE9" },
   { id: "custom", label: "\u81EA\u5B9A\u4E49\u7AD9\u70B9", homeUrl: "https://example.com", cookieDomain: "", museSpecificFeatures: false, region: "custom", color: "#1677FF" }
 ];
+var PLATFORM_LABEL = {
+  muse: "Muse",
+  hark: "Hark",
+  chatgpt: "ChatGPT",
+  claude: "Claude",
+  gemini: "Gemini",
+  grok: "Grok",
+  perplexity: "Perplexity",
+  copilot: "Copilot",
+  poe: "Poe",
+  metaai: "Meta AI",
+  deepseek: "DeepSeek",
+  doubao: "\u8C46\u5305",
+  kimi: "Kimi",
+  qianwen: "\u901A\u4E49\u5343\u95EE",
+  wenxin: "\u6587\u5FC3\u4E00\u8A00",
+  chatglm: "\u667A\u8C31\u6E05\u8A00",
+  yuanbao: "\u817E\u8BAF\u5143\u5B9D",
+  xinghuo: "\u8BAF\u98DE\u661F\u706B",
+  hailuo: "\u6D77\u87BA MiniMax",
+  stepfun: "\u8DC3\u95EE StepFun",
+  custom: "\u81EA\u5B9A\u4E49\u7AD9\u70B9"
+};
+function platformDefinition(id) {
+  return PLATFORM_REGISTRY.find((d) => d.id === id) ?? PLATFORM_REGISTRY[0];
+}
 function accountPlatform(account) {
   if (account.platform && PLATFORM_REGISTRY.some((d) => d.id === account.platform)) {
     return account.platform;
@@ -238,7 +288,11 @@ function showWebContextMenu(ownerWindow, viewManager2, accountId, wc, params, al
     items.push(
       {
         label: "\u5728\u7CFB\u7EDF\u9ED8\u8BA4\u6D4F\u89C8\u5668\u4E2D\u6253\u5F00\u94FE\u63A5",
-        click: () => void import_electron.shell.openExternal(params.linkURL)
+        click: () => {
+          if (/^(https?|mailto|tel):/i.test(params.linkURL)) {
+            void import_electron.shell.openExternal(params.linkURL);
+          }
+        }
       },
       {
         label: "\u590D\u5236\u94FE\u63A5\u5730\u5740",
@@ -288,7 +342,21 @@ function showWebContextMenu(ownerWindow, viewManager2, accountId, wc, params, al
   const menu = import_electron.Menu.buildFromTemplate(items);
   menu.popup({ window: ownerWindow });
 }
-function buildTrayMenu(mainWindow2, store2, viewManager2, onLockApp, onQuit) {
+function buildTrayMenu(mainWindow2, store2, viewManager2, onLockApp, onQuit, isLocked2 = false) {
+  if (isLocked2) {
+    return import_electron.Menu.buildFromTemplate([
+      {
+        label: "\u663E\u793A AI Pro \u4E3B\u7A97\u53E3\uFF08\u5DF2\u9501\u5B9A\uFF09",
+        click: () => {
+          if (mainWindow2.isMinimized()) mainWindow2.restore();
+          mainWindow2.show();
+          mainWindow2.focus();
+        }
+      },
+      { type: "separator" },
+      { label: "\u9000\u51FA AI Pro", click: onQuit }
+    ]);
+  }
   const accounts = store2.getAccounts();
   const activeId = store2.getAll().activeAccountId;
   const hasPin = Boolean(store2.getSettings().pinHash);
@@ -403,11 +471,28 @@ function decryptConfigJson(envelopeJson, password) {
   ]).toString("utf-8");
 }
 var SYNC_FORMAT = "mh-encrypted-backup";
-function encryptSyncJson(plainJson, password) {
+function isSyncEnvelope(jsonText) {
+  try {
+    return JSON.parse(jsonText).format === SYNC_FORMAT;
+  } catch {
+    return false;
+  }
+}
+function pbkdf2Async(password, salt) {
+  return new Promise((resolve, reject2) => {
+    import_node_crypto.default.pbkdf2(password, salt, 12e4, 32, "sha256", (err, key) => err ? reject2(err) : resolve(key));
+  });
+}
+function scryptAsync(password, salt) {
+  return new Promise((resolve, reject2) => {
+    import_node_crypto.default.scrypt(password, salt, 32, (err, key) => err ? reject2(err) : resolve(key));
+  });
+}
+async function encryptSyncJsonAsync(plainJson, password) {
   if (!password || password.length < 8) throw new Error("\u540C\u6B65\u5BC6\u7801\u81F3\u5C11 8 \u4F4D");
   const salt = import_node_crypto.default.randomBytes(16);
   const iv = import_node_crypto.default.randomBytes(12);
-  const key = import_node_crypto.default.pbkdf2Sync(password, salt, 12e4, 32, "sha256");
+  const key = await pbkdf2Async(password, salt);
   const cipher = import_node_crypto.default.createCipheriv("aes-256-gcm", key, iv);
   const data = Buffer.concat([
     cipher.update(plainJson, "utf-8"),
@@ -423,17 +508,11 @@ function encryptSyncJson(plainJson, password) {
     data: data.toString("base64")
   }, null, 2);
 }
-function decryptSyncJson(envelopeJson, password) {
+async function decryptSyncJsonAsync(envelopeJson, password) {
   const parsed = JSON.parse(envelopeJson);
   if (parsed.format !== SYNC_FORMAT) throw new Error("\u4E0D\u662F AI Pro \u540C\u6B65\u6587\u4EF6");
   if (!password) throw new Error("\u8BF7\u8F93\u5165\u540C\u6B65\u5BC6\u7801");
-  const key = import_node_crypto.default.pbkdf2Sync(
-    password,
-    Buffer.from(parsed.salt, "base64"),
-    12e4,
-    32,
-    "sha256"
-  );
+  const key = await pbkdf2Async(password, Buffer.from(parsed.salt, "base64"));
   const raw = Buffer.from(parsed.data, "base64");
   if (raw.length <= 16) throw new Error("\u540C\u6B65\u6587\u4EF6\u5DF2\u635F\u574F");
   const decipher = import_node_crypto.default.createDecipheriv(
@@ -447,12 +526,17 @@ function decryptSyncJson(envelopeJson, password) {
     decipher.final()
   ]).toString("utf-8");
 }
-function isSyncEnvelope(jsonText) {
-  try {
-    return JSON.parse(jsonText).format === SYNC_FORMAT;
-  } catch {
-    return false;
-  }
+async function decryptConfigJsonAsync(envelopeJson, password) {
+  const parsed = JSON.parse(envelopeJson);
+  if (parsed.format !== ENCRYPTED_CONFIG_FORMAT) throw new Error("\u4E0D\u662F AI Pro\u52A0\u5BC6\u914D\u7F6E\u6587\u4EF6");
+  if (!password) throw new Error("\u8BF7\u8F93\u5165\u52A0\u5BC6\u5907\u4EFD\u5BC6\u7801");
+  const key = await scryptAsync(password, Buffer.from(parsed.salt, "base64"));
+  const decipher = import_node_crypto.default.createDecipheriv("aes-256-gcm", key, Buffer.from(parsed.iv, "base64"));
+  decipher.setAuthTag(Buffer.from(parsed.tag, "base64"));
+  return Buffer.concat([
+    decipher.update(Buffer.from(parsed.data, "base64")),
+    decipher.final()
+  ]).toString("utf-8");
 }
 
 // electron/privacy.ts
@@ -485,9 +569,14 @@ function verifyPin(pin, storedHash) {
   }
 }
 function copyFilteredDir(src, dest) {
-  if (!import_node_fs.default.existsSync(src)) return;
+  try {
+    if (import_node_fs.default.lstatSync(src).isSymbolicLink()) return;
+  } catch {
+    return;
+  }
   import_node_fs.default.mkdirSync(dest, { recursive: true });
   for (const entry of import_node_fs.default.readdirSync(src, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory() && SKIPPED_PARTITION_DIRS.has(entry.name)) {
       continue;
     }
@@ -575,7 +664,7 @@ async function restoreEnvironment(mainWindow2) {
   try {
     await unzipToDirectory(zipPath, tempRoot);
     const cfgExtracted = import_node_path.default.join(tempRoot, "musedesk-config.json");
-    if (!import_node_fs.default.existsSync(cfgExtracted)) {
+    if (!import_node_fs.default.existsSync(cfgExtracted) || import_node_fs.default.lstatSync(cfgExtracted).isSymbolicLink()) {
       return { ok: false, error: "\u65E0\u6548\u7684\u5907\u4EFD\u5305\uFF1A\u7F3A\u5C11 musedesk-config.json" };
     }
     try {
@@ -603,10 +692,19 @@ async function restoreEnvironment(mainWindow2) {
     }
     import_node_fs.default.copyFileSync(cfgExtracted, currentCfg);
     const partExtracted = import_node_path.default.join(tempRoot, "Partitions");
-    if (import_node_fs.default.existsSync(partExtracted)) {
+    if (import_node_fs.default.existsSync(partExtracted) && !import_node_fs.default.lstatSync(partExtracted).isSymbolicLink()) {
       const partDest = import_node_path.default.join(userData, "Partitions");
-      import_node_fs.default.rmSync(partDest, { recursive: true, force: true });
-      copyFilteredDir(partExtracted, partDest);
+      const partBackup = import_node_path.default.join(userData, `Partitions.pre-restore-${Date.now()}`);
+      const hadCurrent = import_node_fs.default.existsSync(partDest);
+      if (hadCurrent) import_node_fs.default.renameSync(partDest, partBackup);
+      try {
+        copyFilteredDir(partExtracted, partDest);
+        if (hadCurrent) import_node_fs.default.rmSync(partBackup, { recursive: true, force: true });
+      } catch (err) {
+        import_node_fs.default.rmSync(partDest, { recursive: true, force: true });
+        if (hadCurrent) import_node_fs.default.renameSync(partBackup, partDest);
+        throw err;
+      }
     }
     import_electron2.app.relaunch();
     import_electron2.app.exit(0);
@@ -623,11 +721,17 @@ async function restoreEnvironment(mainWindow2) {
 
 // electron/proxyTest.ts
 var import_electron3 = require("electron");
-async function testProxy(proxyUrl) {
+var proxyTestQueue = Promise.resolve();
+function testProxy(proxyUrl2) {
+  const run = proxyTestQueue.then(() => testProxyInner(proxyUrl2));
+  proxyTestQueue = run.catch(() => void 0);
+  return run;
+}
+async function testProxyInner(proxyUrl2) {
   const partition = "proxy-test";
   const ses = import_electron3.session.fromPartition(partition);
   try {
-    const trimmed = proxyUrl.trim();
+    const trimmed = proxyUrl2.trim();
     if (trimmed) {
       await ses.setProxy({ proxyRules: trimmed });
     } else {
@@ -646,6 +750,9 @@ async function testProxy(proxyUrl) {
         return { ok: false, error: `HTTP ${res.status}` };
       }
       const data = await res.json();
+      if (data.success === false || !data.ip) {
+        return { ok: false, error: "\u4EE3\u7406\u51FA\u53E3\u68C0\u6D4B\u5931\u8D25" };
+      }
       const regionParts = [data.country_code || data.country, data.city].filter(Boolean);
       return {
         ok: true,
@@ -656,7 +763,7 @@ async function testProxy(proxyUrl) {
     } catch {
       const fallbackStart = Date.now();
       const res2 = await ses.fetch("https://api.ipify.org?format=json", {
-        signal: controller.signal
+        signal: AbortSignal.timeout(7e3)
       });
       const latencyMs = Date.now() - fallbackStart;
       if (!res2.ok) {
@@ -682,6 +789,125 @@ async function testProxy(proxyUrl) {
     } catch {
     }
   }
+}
+
+// src/lib/sanitize.ts
+var ACCOUNT_COLORS = [
+  "sage",
+  "iris",
+  "amber",
+  "rose",
+  "sky",
+  "plum",
+  "coral",
+  "slate"
+];
+function sanitizeColor(value, fallback = "sage") {
+  return typeof value === "string" && ACCOUNT_COLORS.includes(value) ? value : fallback;
+}
+function clampZoom(value) {
+  const n = typeof value === "number" && Number.isFinite(value) ? value : 1;
+  return Math.min(3, Math.max(0.25, n));
+}
+function isHttpUrl(value) {
+  if (typeof value !== "string" || value.length > 2048) return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+function sanitizeAccountUrl(value, fallback) {
+  return isHttpUrl(value) ? value : fallback;
+}
+function capString(value, max, fallback = "") {
+  return typeof value === "string" ? value.slice(0, max) : fallback;
+}
+function dedupeById(items, cap) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of items) {
+    if (!item || typeof item.id !== "string" || !item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+var IMPORT_CAPS = {
+  accounts: 200,
+  prompts: 500,
+  notes: 1e3,
+  extensions: 500,
+  name: 120,
+  note: 2e3,
+  memo: 2e4,
+  promptBody: 5e4,
+  noteBody: 262144
+};
+function sanitizeSyncSettings(raw) {
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    switch (key) {
+      case "theme":
+        if (value === "light" || value === "dark" || value === "system") out[key] = value;
+        break;
+      case "uiFontScale":
+        if (typeof value === "number" && Number.isFinite(value)) {
+          out[key] = Math.min(1.5, Math.max(0.8, value));
+        }
+        break;
+      case "muteNotifications":
+      case "minimalCache":
+      case "onlyKeepCurrentAlive":
+      case "preloadAccounts":
+      case "dynamicAccent":
+        if (typeof value === "boolean") out[key] = value;
+        break;
+      case "autoHibernateMinutes":
+        if (typeof value === "number" && Number.isFinite(value)) {
+          out[key] = Math.min(1440, Math.max(0, Math.round(value)));
+        }
+        break;
+      case "maxActiveAccounts":
+        if (typeof value === "number" && Number.isFinite(value)) {
+          out[key] = Math.min(50, Math.max(1, Math.round(value)));
+        }
+        break;
+      case "defaultUrl":
+        if (isHttpUrl(value)) out[key] = value;
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
+}
+var IMPORT_FORBIDDEN_SETTING_KEYS = [
+  "webdavUrl",
+  "webdavHost",
+  "webdavPort",
+  "webdavHttps",
+  "webdavPath",
+  "webdavUser",
+  "webdavPassword",
+  "webdavPasswordEnc",
+  "syncPasswordEnc",
+  "nasServiceUrl",
+  "nasToken",
+  "nasTokenEnc",
+  "syncMode",
+  "pinHash",
+  "globalShortcut",
+  "hasWebdavPassword",
+  "hasSyncPassword",
+  "hasNasToken"
+];
+function stripForbiddenImportedSettings(settings) {
+  const out = { ...settings };
+  for (const key of IMPORT_FORBIDDEN_SETTING_KEYS) delete out[key];
+  return out;
 }
 
 // src/lib/syncPayload.ts
@@ -726,10 +952,12 @@ function buildSyncPayload(input) {
     const v = input.settings[key];
     if (v !== void 0) settings[key] = v;
   }
+  const deviceName = (input.deviceName ?? "").trim().slice(0, 64);
   return {
     syncVersion: 1,
     updatedAt: input.updatedAt ?? Date.now(),
     device: input.device,
+    ...deviceName ? { deviceName } : {},
     accounts: input.accounts.map((a) => ({
       id: a.id,
       name: a.name,
@@ -743,11 +971,14 @@ function buildSyncPayload(input) {
     prompts: input.prompts.map((p) => ({ ...p })),
     notebook: input.notes.map((n) => ({ ...n, tags: [...n.tags] })),
     settings,
+    // Never export expired / malformed-domain cookies: the receiving
+    // device would drop them anyway, and a stale cookie must not make
+    // an old session look applicable. Sessions left empty are omitted.
     sessions: (input.sessions ?? []).map((s) => ({
       ...s,
-      cookies: s.cookies.map((c) => ({ ...c })),
+      cookies: sanitizeSyncCookies(s.cookies),
       ...s.localStorage ? { localStorage: s.localStorage.map((l) => ({ origin: l.origin, items: { ...l.items } })) } : {}
-    }))
+    })).filter((s) => s.cookies.length > 0)
   };
 }
 var isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
@@ -758,35 +989,41 @@ function parseSyncPayload(jsonText) {
   if (!isObj(raw) || raw.syncVersion !== 1 || !Array.isArray(raw.accounts)) {
     throw new Error("\u4E0D\u662F AI Pro \u540C\u6B65\u6587\u4EF6\uFF08syncVersion \u4E0D\u5339\u914D\uFF09");
   }
-  const accounts = [];
+  const parsedAccounts = [];
   for (const item of raw.accounts) {
     if (!isObj(item) || !str(item.id)) continue;
-    const platform = str(item.platform, "muse");
-    accounts.push({
-      id: str(item.id),
-      name: str(item.name, "\u672A\u547D\u540D\u8D26\u53F7"),
+    const rawPlatform = str(item.platform, "muse");
+    const platform = rawPlatform in PLATFORM_HOME_FALLBACK ? rawPlatform : "custom";
+    parsedAccounts.push({
+      id: capString(item.id, 128),
+      name: capString(item.name, IMPORT_CAPS.name) || "\u672A\u547D\u540D\u8D26\u53F7",
       platform,
       // Android stores url='' for built-in platforms; fall back to home.
-      url: str(item.url) || PLATFORM_HOME_FALLBACK[platform] || PLATFORM_HOME_FALLBACK.muse,
+      // Non-http(s) schemes (file:, javascript:) never survive sync.
+      url: isHttpUrl(item.url) ? item.url : PLATFORM_HOME_FALLBACK[platform] || PLATFORM_HOME_FALLBACK.muse,
       pinned: Boolean(item.pinned),
       // Desktop tags are an array; Android historically a comma string.
       tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string").slice(0, 12) : typeof item.tags === "string" ? item.tags.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 12) : [],
-      note: str(item.note),
+      note: capString(item.note, IMPORT_CAPS.note),
       ...typeof item.syncLoginState === "boolean" ? { syncLoginState: item.syncLoginState } : {}
     });
   }
+  const accounts = dedupeById(parsedAccounts, IMPORT_CAPS.accounts);
   const prompts = [];
   if (Array.isArray(raw.prompts)) {
     for (const item of raw.prompts) {
-      if (!isObj(item) || !str(item.id) || !str(item.title) || !str(item.body)) continue;
+      if (!isObj(item) || !str(item.title) || !str(item.body)) continue;
       prompts.push({
-        id: str(item.id),
-        title: str(item.title),
-        body: str(item.body),
+        // Android templates carry only {title,body}; synthesize a
+        // stable id from the title (Android merges prompts by title)
+        // so they survive the trip instead of being dropped.
+        id: str(item.id) || `android-prompt-${stableHash(str(item.title))}`,
+        title: capString(item.title, IMPORT_CAPS.name),
+        body: capString(item.body, IMPORT_CAPS.promptBody),
         category: str(item.category, "\u672A\u5206\u7C7B"),
         pinned: Boolean(item.pinned),
         useCount: num(item.useCount),
-        updatedAt: num(item.updatedAt)
+        updatedAt: num(item.updatedAt) || num(raw.updatedAt)
       });
     }
   }
@@ -797,29 +1034,45 @@ function parseSyncPayload(jsonText) {
       if (typeof item.title !== "string" || typeof item.body !== "string") continue;
       notebook.push({
         id: str(item.id),
-        title: item.title,
-        body: item.body,
+        title: capString(item.title, IMPORT_CAPS.name),
+        body: capString(item.body, IMPORT_CAPS.noteBody),
         tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string") : [],
         pinned: Boolean(item.pinned),
         createdAt: num(item.createdAt, Date.now()),
         updatedAt: num(item.updatedAt, Date.now())
       });
     }
+  } else if (typeof raw.notebook === "string" && raw.notebook.trim()) {
+    const body = raw.notebook.slice(0, 256 * 1024);
+    const firstLine = body.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find(Boolean);
+    notebook.push({
+      id: "android-notebook",
+      title: (firstLine || "\u624B\u673A\u7B14\u8BB0\u672C").slice(0, 80),
+      body,
+      tags: [],
+      pinned: false,
+      createdAt: num(raw.updatedAt) || Date.now(),
+      updatedAt: num(raw.updatedAt) || Date.now()
+    });
   }
-  const settings = {};
+  let settings = {};
   if (isObj(raw.settings)) {
+    const picked = {};
     for (const key of SYNC_SAFE_SETTING_KEYS) {
-      if (key in raw.settings) settings[key] = raw.settings[key];
+      if (key in raw.settings) picked[key] = raw.settings[key];
     }
+    settings = sanitizeSyncSettings(picked);
   }
   const device = raw.device === "android" || raw.device === "macos" ? raw.device : "windows";
+  const deviceName = str(raw.deviceName).trim().slice(0, 64);
   return {
     syncVersion: 1,
     updatedAt: num(raw.updatedAt),
     device,
+    ...deviceName ? { deviceName } : {},
     accounts,
-    prompts,
-    notebook,
+    prompts: dedupeById(prompts, IMPORT_CAPS.prompts),
+    notebook: dedupeById(notebook, IMPORT_CAPS.notes),
     settings,
     sessions: parseSyncSessions(raw.sessions)
   };
@@ -833,6 +1086,30 @@ var SYNC_SESSION_LIMITS = {
   localStorageBytes: 512 * 1024
 };
 var SAME_SITE = ["lax", "strict", "no_restriction", "unspecified"];
+function stableHash(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i += 1) {
+    h = (h << 5) + h + text.charCodeAt(i) >>> 0;
+  }
+  return h.toString(36);
+}
+function isValidCookieDomain(domain) {
+  const host = domain.trim().toLowerCase().replace(/^\./, "").replace(/\.$/, "");
+  if (!host || host.length > 253) return false;
+  if (host === "localhost") return true;
+  const labels = host.split(".");
+  if (labels.length < 2) return false;
+  return labels.every((l) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(l) && l.length <= 63);
+}
+function sanitizeSyncCookies(cookies, nowSec = Math.floor(Date.now() / 1e3)) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const c of cookies) {
+    if (!c.name || !isValidCookieDomain(c.domain)) continue;
+    if (c.expires && c.expires <= nowSec) continue;
+    byKey.set(`${c.name}@${c.domain.toLowerCase()}${c.path || "/"}`, { ...c });
+  }
+  return [...byKey.values()].slice(0, SYNC_SESSION_LIMITS.cookiesPerSession);
+}
 function parseSyncSessions(raw) {
   if (!Array.isArray(raw)) return [];
   const sessions = [];
@@ -845,7 +1122,7 @@ function parseSyncSessions(raw) {
         const name = str(c.name).trim();
         const domain = str(c.domain).trim().toLowerCase();
         if (!name || name.length > SYNC_SESSION_LIMITS.cookieName) continue;
-        if (!domain || domain.length > 253 || /[\s/]/.test(domain)) continue;
+        if (!isValidCookieDomain(domain)) continue;
         const value = typeof c.value === "string" ? c.value : "";
         if (value.length > SYNC_SESSION_LIMITS.cookieValue) continue;
         const expires = num(c.expires) || num(c.expirationDate);
@@ -861,7 +1138,8 @@ function parseSyncSessions(raw) {
         });
       }
     }
-    if (cookies.length === 0) continue;
+    const liveCookies = sanitizeSyncCookies(cookies);
+    if (liveCookies.length === 0) continue;
     const localStorage = [];
     let lsBytes = 0;
     if (Array.isArray(item.localStorage)) {
@@ -889,7 +1167,7 @@ function parseSyncSessions(raw) {
       accountId: str(item.accountId),
       platform: str(item.platform, "muse"),
       updatedAt: num(item.updatedAt),
-      cookies,
+      cookies: liveCookies,
       ...localStorage.length > 0 ? { localStorage } : {}
     });
   }
@@ -901,6 +1179,61 @@ function canonicalSessionCookies(cookies) {
 function shouldApplySession(localUpdatedAt, remoteUpdatedAt) {
   if (remoteUpdatedAt <= 0) return false;
   return localUpdatedAt <= 0 || remoteUpdatedAt > localUpdatedAt;
+}
+function mergeSyncSessions(local, remote) {
+  const byId = /* @__PURE__ */ new Map();
+  for (const s of remote) byId.set(s.accountId, s);
+  for (const s of local) {
+    const cur = byId.get(s.accountId);
+    if (!cur || s.updatedAt >= cur.updatedAt) byId.set(s.accountId, s);
+  }
+  return [...byId.values()].map((s) => ({ ...s, cookies: sanitizeSyncCookies(s.cookies) })).filter((s) => s.cookies.length > 0).slice(0, SYNC_SESSION_LIMITS.sessions);
+}
+function isRetryableSyncStatus(status) {
+  return status === 0 || status === 408 || status === 429 || status >= 500;
+}
+function syncRetryDelayMs(attempt, retryAfterSec) {
+  if (retryAfterSec && retryAfterSec > 0) {
+    return Math.min(retryAfterSec, 30) * 1e3;
+  }
+  return Math.min(1e3 * 2 ** Math.max(0, attempt), 15e3);
+}
+function planAutoSync(input) {
+  const remoteNewer = input.remoteExists && input.remoteUpdatedAt > input.lastSyncAt;
+  const localDirty = input.dataUpdatedAt > input.lastSyncAt || (input.sessionUpdatedAt ?? 0) > input.lastSyncAt;
+  if (remoteNewer && input.lastSyncAt <= 0) return "download";
+  if (remoteNewer && localDirty) return "merge-upload";
+  if (remoteNewer) return "download";
+  if (localDirty) return "upload";
+  return "none";
+}
+var SYNC_STATUS_PREFIX = "sync-status:";
+function encodeSyncStatus(info) {
+  const clean = {
+    ...info.device ? { device: info.device.slice(0, 32) } : {},
+    ...info.deviceName ? { deviceName: info.deviceName.slice(0, 64) } : {},
+    ...info.direction ? { direction: info.direction } : {},
+    ...info.nextRetryAt && info.nextRetryAt > 0 ? { nextRetryAt: Math.floor(info.nextRetryAt) } : {},
+    ...info.notice ? { notice: info.notice.slice(0, 300) } : {}
+  };
+  return SYNC_STATUS_PREFIX + JSON.stringify(clean);
+}
+function parseSyncStatus(text) {
+  if (!text) return {};
+  if (!text.startsWith(SYNC_STATUS_PREFIX)) return { notice: text };
+  try {
+    const raw = JSON.parse(text.slice(SYNC_STATUS_PREFIX.length));
+    if (!isObj(raw)) return {};
+    return {
+      ...typeof raw.device === "string" ? { device: raw.device } : {},
+      ...typeof raw.deviceName === "string" ? { deviceName: raw.deviceName } : {},
+      ...raw.direction === "up" || raw.direction === "down" || raw.direction === "merge" ? { direction: raw.direction } : {},
+      ...num(raw.nextRetryAt) > 0 ? { nextRetryAt: num(raw.nextRetryAt) } : {},
+      ...typeof raw.notice === "string" && raw.notice ? { notice: raw.notice } : {}
+    };
+  } catch {
+    return {};
+  }
 }
 function legacyConfigToSyncPayload(jsonText) {
   const raw = JSON.parse(jsonText);
@@ -934,7 +1267,9 @@ function mergeSyncPayload(local, remote, makeAccount) {
   for (const sync of remote.accounts) {
     const existing = byId.get(sync.id);
     if (!existing) {
-      accounts.push(makeAccount(sync));
+      const created = makeAccount(sync);
+      accounts.push(created);
+      byId.set(sync.id, created);
       added += 1;
       continue;
     }
@@ -964,10 +1299,62 @@ function mergeSyncPayload(local, remote, makeAccount) {
     accounts,
     prompts: mergeByUpdatedAt(local.prompts, remote.prompts),
     notes: mergeByUpdatedAt(local.notes, remote.notebook),
-    settingsPatch: { ...remote.settings },
+    settingsPatch: sanitizeSyncSettings(remote.settings),
     addedAccounts: added,
     updatedAccounts: updated
   };
+}
+function normalizeNasAddress(input) {
+  let s = (input ?? "").replace(/\s+/g, "");
+  if (!s) return "";
+  if (!/^https?:\/\//i.test(s)) s = `http://${s}`;
+  let url;
+  try {
+    url = new URL(s);
+  } catch {
+    return "";
+  }
+  if (!url.hostname || url.username || url.password) return "";
+  if (!url.port) url.port = "18787";
+  const path5 = url.pathname.replace(/\/+$/, "");
+  if (path5 && !/^\/(sync|health|sync\/meta)$/i.test(path5)) return "";
+  return `${url.protocol}//${url.host}`;
+}
+function friendlySyncError(input) {
+  const status = input.status ?? 0;
+  const raw = input.raw ?? "";
+  const nas = input.mode !== "webdav";
+  if (status === 401 || status === 403) {
+    return nas ? "\u8BBF\u95EE\u4EE4\u724C\u4E0D\u6B63\u786E\uFF08\u6216\u8FD8\u6CA1\u586B\uFF09\u3002\u600E\u4E48\u529E\uFF1A\u6253\u5F00 NAS \u4E0A AI Pro \u540C\u6B65\u7684\u72B6\u6001\u9875\u6838\u5BF9\u4EE4\u724C\uFF0C\u628A\u540C\u4E00\u4E32\u4EE4\u724C\u7C98\u8D34\u5230\u8FD9\u91CC\uFF0C\u4E09\u7AEF\u586B\u540C\u4E00\u4E2A\uFF1B\u5FD8\u4E86\u4EE4\u724C\u5C31\u5728\u98DE\u725B\u300C\u5E94\u7528\u8BBE\u7F6E \u2192 AI Pro \u540C\u6B65\u300D\u91CD\u7F6E\u4E00\u4E2A\uFF0C\u518D\u66F4\u65B0\u4E09\u7AEF\u3002" : "WebDAV \u8D26\u53F7\u6216\u5BC6\u7801\u4E0D\u6B63\u786E\u3002\u600E\u4E48\u529E\uFF1A\u6838\u5BF9\u9AD8\u7EA7\u8BBE\u7F6E\u91CC\u7684 WebDAV \u8D26\u53F7\u5BC6\u7801\uFF08\u98DE\u725B\u8D26\u53F7\uFF09\uFF0C\u5E76\u786E\u8BA4 NAS \u5DF2\u5F00\u542F WebDAV \u670D\u52A1\u3002";
+  }
+  if (status === 404) {
+    return nas ? "\u8FDE\u4E0A\u4E86\u8FD9\u4E2A\u5730\u5740\uFF0C\u4F46\u6CA1\u627E\u5230 AI Pro \u540C\u6B65\u670D\u52A1\u3002\u600E\u4E48\u529E\uFF1A\u786E\u8BA4\u5730\u5740\u662F NAS \u72B6\u6001\u9875\u4E0A\u590D\u5236\u7684\u90A3\u4E2A\uFF08\u5E26 :18787 \u7AEF\u53E3\uFF09\uFF0C\u4E14\u98DE\u725B\u91CC AI Pro \u540C\u6B65\u5E94\u7528\u6B63\u5728\u8FD0\u884C\u3002" : "NAS \u4E0A\u8FD8\u6CA1\u6709\u540C\u6B65\u6587\u4EF6\u6216\u76EE\u5F55\u4E0D\u5B58\u5728\u3002\u600E\u4E48\u529E\uFF1A\u6838\u5BF9\u9AD8\u7EA7\u8BBE\u7F6E\u91CC\u7684 WebDAV \u8DEF\u5F84\uFF0C\u6216\u5148\u5728\u53E6\u4E00\u53F0\u8BBE\u5907\u4FDD\u5B58\u5E76\u540C\u6B65\u4E00\u6B21\u3002";
+  }
+  if (status === 412 || status === 409) {
+    return "\u53E6\u4E00\u53F0\u8BBE\u5907\u521A\u521A\u540C\u6B65\u8FC7\u3002\u600E\u4E48\u529E\uFF1A\u4E0D\u7528\u5904\u7406\uFF0C\u7A0D\u7B49\u51E0\u79D2\u518D\u70B9\u4E00\u6B21\u300C\u4FDD\u5B58\u5E76\u7ACB\u5373\u540C\u6B65\u300D\uFF0C\u4F1A\u81EA\u52A8\u5408\u5E76\u3002";
+  }
+  if (status === 413) {
+    return "\u540C\u6B65\u6570\u636E\u592A\u5927\u4E86\uFF0CNAS \u62D2\u7EDD\u63A5\u6536\u3002\u600E\u4E48\u529E\uFF1A\u51CF\u5C11\u5F00\u542F\u300C\u540C\u6B65\u767B\u5F55\u72B6\u6001\u300D\u7684\u8D26\u53F7\u540E\u518D\u8BD5\u3002";
+  }
+  if (status === 429) {
+    return "\u540C\u6B65\u592A\u9891\u7E41\uFF0C\u88AB NAS \u6682\u65F6\u9650\u6D41\u3002\u600E\u4E48\u529E\uFF1A\u7B49\u4E00\u5206\u949F\u518D\u8BD5\uFF0C\u81EA\u52A8\u540C\u6B65\u4E5F\u4F1A\u81EA\u5DF1\u91CD\u8BD5\u3002";
+  }
+  if (status >= 500) {
+    return `NAS \u540C\u6B65\u670D\u52A1\u51FA\u9519\u4E86\uFF08HTTP ${status}\uFF09\u3002\u600E\u4E48\u529E\uFF1A\u5728\u98DE\u725B\u91CC\u91CD\u542F AI Pro \u540C\u6B65\u5E94\u7528\u540E\u518D\u8BD5\uFF1B\u81EA\u52A8\u540C\u6B65\u4F1A\u81EA\u5DF1\u91CD\u8BD5\u3002`;
+  }
+  if (status > 0) {
+    return `NAS \u8FD4\u56DE\u4E86\u610F\u5916\u7684\u7ED3\u679C\uFF08HTTP ${status}\uFF09\u3002\u600E\u4E48\u529E\uFF1A\u6838\u5BF9\u5730\u5740\u548C\u4EE4\u724C\uFF0C\u786E\u8BA4\u98DE\u725B\u91CC AI Pro \u540C\u6B65\u5E94\u7528\u662F\u6700\u65B0\u7248\u4E14\u6B63\u5728\u8FD0\u884C\u3002`;
+  }
+  if (/abort|timeout|timed out/i.test(raw)) {
+    return "\u8FDE\u63A5 NAS \u8D85\u65F6\u3002\u600E\u4E48\u529E\uFF1A\u786E\u8BA4 NAS \u5F00\u673A\u3001AI Pro \u540C\u6B65\u5E94\u7528\u5728\u8FD0\u884C\uFF0C\u624B\u673A/\u7535\u8111\u4E0E NAS \u5728\u540C\u4E00\u7F51\u7EDC\uFF08\u5916\u7F51\u9700\u5148\u8FDE VPN \u6216 FN Connect\uFF09\uFF0C\u518D\u8BD5\u4E00\u6B21\u3002";
+  }
+  if (/decrypt|解密|password/i.test(raw)) {
+    return "\u540C\u6B65\u5BC6\u7801\u4E0D\u6B63\u786E\uFF0C\u89E3\u4E0D\u5F00 NAS \u4E0A\u7684\u540C\u6B65\u6587\u4EF6\u3002\u600E\u4E48\u529E\uFF1A\u4E09\u7AEF\u5FC5\u987B\u586B\u540C\u4E00\u4E2A\u540C\u6B65\u5BC6\u7801\uFF1B\u5982\u679C\u5FD8\u4E86\uFF0C\u53EA\u80FD\u4E09\u7AEF\u4E00\u8D77\u6539\u6210\u4E00\u4E2A\u65B0\u5BC6\u7801\uFF0C\u5E76\u5728\u4E00\u53F0\u8BBE\u5907\u7684\u9AD8\u7EA7\u8BBE\u7F6E\u91CC\u624B\u52A8\u4E0A\u4F20\u8986\u76D6\u3002";
+  }
+  if (/http\(s\)|地址/i.test(raw)) {
+    return "NAS \u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\u3002\u600E\u4E48\u529E\uFF1A\u586B\u72B6\u6001\u9875\u4E0A\u590D\u5236\u7684\u5730\u5740\uFF0C\u5F62\u5982 http://192.168.1.10:18787\u3002";
+  }
+  return "\u8FDE\u4E0D\u4E0A NAS\u3002\u600E\u4E48\u529E\uFF1A\u786E\u8BA4\u5730\u5740\u6CA1\u586B\u9519\u3001NAS \u5F00\u673A\u4E14 AI Pro \u540C\u6B65\u5E94\u7528\u5728\u8FD0\u884C\uFF0C\u672C\u673A\u4E0E NAS \u5728\u540C\u4E00\u7F51\u7EDC\uFF08\u5916\u7F51\u9700\u5148\u8FDE VPN \u6216 FN Connect\uFF09\uFF0C\u518D\u8BD5\u4E00\u6B21\u3002";
 }
 
 // electron/store.ts
@@ -1103,6 +1490,157 @@ function parseCookies(text, allowedDomains) {
   });
   return finish(pairs, "header");
 }
+var SUPPORTED_PROXY_SCHEMES = /* @__PURE__ */ new Set(["http", "https", "socks5", "socks", "socks4"]);
+var UNSUPPORTED_PROXY_SCHEMES = /* @__PURE__ */ new Set([
+  "vmess",
+  "vless",
+  "trojan",
+  "ss",
+  "ssr",
+  "hysteria",
+  "hysteria2",
+  "hy2",
+  "tuic",
+  "wireguard",
+  "wg",
+  "snell",
+  "anytls"
+]);
+function proxyUrl(scheme, host, port, user, pass) {
+  const portNum = Number(port);
+  if (!host || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+  const auth = user ? `${encodeURIComponent(user)}${pass ? `:${encodeURIComponent(pass)}` : ""}@` : "";
+  const normalizedScheme = scheme === "socks" ? "socks5" : scheme;
+  return `${normalizedScheme}://${auth}${host}:${portNum}`;
+}
+function parseProxyLine(line) {
+  const text = line.trim().replace(/^-\s*/, "");
+  if (!text || text.startsWith("#")) return {};
+  const schemeMatch = text.match(/^([a-z][a-z0-9+.-]*):\/\//i);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (UNSUPPORTED_PROXY_SCHEMES.has(scheme)) return { unsupported: true };
+    if (!SUPPORTED_PROXY_SCHEMES.has(scheme)) return {};
+    try {
+      const u = new URL(text.split(/\s+/)[0]);
+      const url = proxyUrl(
+        scheme,
+        u.hostname,
+        u.port || (scheme === "https" ? "443" : "80"),
+        u.username ? decodeURIComponent(u.username) : void 0,
+        u.password ? decodeURIComponent(u.password) : void 0
+      );
+      if (!url) return {};
+      const label = decodeURIComponent(u.hash.replace(/^#/, "")) || `${u.hostname}:${u.port}`;
+      return { proxy: { url, label } };
+    } catch {
+      return {};
+    }
+  }
+  const four = text.match(/^([^\s:@]+):(\d{1,5}):([^\s:@]+):([^\s@]+)$/);
+  if (four) {
+    const url = proxyUrl("http", four[1], four[2], four[3], four[4]);
+    return url ? { proxy: { url, label: `${four[1]}:${four[2]}` } } : {};
+  }
+  const at = text.match(/^([^\s:@]+):([^\s@]+)@([^\s:@]+):(\d{1,5})$/);
+  if (at) {
+    const url = proxyUrl("http", at[3], at[4], at[1], at[2]);
+    return url ? { proxy: { url, label: `${at[3]}:${at[4]}` } } : {};
+  }
+  const two = text.match(/^([^\s:@]+):(\d{1,5})$/);
+  if (two) {
+    const url = proxyUrl("http", two[1], two[2]);
+    return url ? { proxy: { url, label: text } } : {};
+  }
+  return {};
+}
+function parseClashYaml(text) {
+  if (!/^\s*proxies\s*:/m.test(text)) return null;
+  const result = { proxies: [], unsupported: 0, invalid: 0 };
+  const items = [];
+  const lines = text.split(/\r?\n/);
+  let inProxies = false;
+  let current = null;
+  for (const line of lines) {
+    if (/^\s*proxies\s*:/.test(line)) {
+      inProxies = true;
+      continue;
+    }
+    if (inProxies && /^\S/.test(line) && line.trim()) break;
+    if (!inProxies) continue;
+    const itemStart = line.match(/^\s*-\s+(.*)$/);
+    if (itemStart) {
+      if (current && (current.type || current.server)) items.push(current);
+      current = {};
+      const rest = itemStart[1];
+      if (rest.startsWith("{")) {
+        for (const pair of rest.replace(/^\{|\}\s*$/g, "").split(",")) {
+          const idx = pair.indexOf(":");
+          if (idx > 0) {
+            current[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim().replace(/^['"]|['"]$/g, "");
+          }
+        }
+      } else {
+        const kv2 = rest.match(/^([\w-]+)\s*:\s*(.+)$/);
+        if (kv2) current[kv2[1]] = kv2[2].trim().replace(/^['"]|['"]$/g, "");
+      }
+      continue;
+    }
+    const kv = line.match(/^\s+([\w-]+)\s*:\s*(.+)$/);
+    if (kv && current) current[kv[1]] = kv[2].trim().replace(/^['"]|['"]$/g, "");
+  }
+  if (current && (current.type || current.server)) items.push(current);
+  for (const item of items) {
+    const type = (item.type ?? "").toLowerCase();
+    if (UNSUPPORTED_PROXY_SCHEMES.has(type) || type && !SUPPORTED_PROXY_SCHEMES.has(type)) {
+      result.unsupported += 1;
+      continue;
+    }
+    const url = proxyUrl(
+      type || "http",
+      item.server ?? "",
+      item.port ?? "",
+      item.username || void 0,
+      item.password || void 0
+    );
+    if (url) result.proxies.push({ url, label: item.name || `${item.server}:${item.port}` });
+    else result.invalid += 1;
+  }
+  return result;
+}
+function parseProxyList(text) {
+  const raw = (text ?? "").trim();
+  if (!raw) return { proxies: [], unsupported: 0, invalid: 0 };
+  const clash = parseClashYaml(raw);
+  if (clash) return clash;
+  const collect = (body) => {
+    const result = { proxies: [], unsupported: 0, invalid: 0 };
+    const seen = /* @__PURE__ */ new Set();
+    for (const line of body.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const { proxy, unsupported } = parseProxyLine(line);
+      if (unsupported) result.unsupported += 1;
+      else if (proxy) {
+        if (!seen.has(proxy.url)) {
+          seen.add(proxy.url);
+          result.proxies.push(proxy);
+        }
+      } else result.invalid += 1;
+    }
+    return result;
+  };
+  const direct = collect(raw);
+  if (direct.proxies.length > 0 || direct.unsupported > 0) return direct;
+  const compact2 = raw.replace(/\s+/g, "");
+  if (/^[A-Za-z0-9+/=_-]+$/.test(compact2) && compact2.length >= 16) {
+    try {
+      const decoded = typeof Buffer !== "undefined" ? Buffer.from(compact2, "base64").toString("utf-8") : atob(compact2.replace(/-/g, "+").replace(/_/g, "/"));
+      if (decoded.includes("://")) return collect(decoded);
+    } catch {
+    }
+  }
+  return direct;
+}
 function checkPersistedConfig(raw) {
   if (!raw.trim()) return { ok: false, reason: "empty" };
   let parsed;
@@ -1204,7 +1742,10 @@ var DEFAULT_SETTINGS = {
   hideDiscoverTheater: false,
   hideDiscoverSkills: false,
   webdavUrl: "",
-  webdavHost: "yuanyiwei.top",
+  // No preset sync endpoint: a public build must never default to
+  // anyone's personal NAS. Users fill in their own address once;
+  // existing installs keep their saved value (merged over defaults).
+  webdavHost: "",
   webdavPort: 5005,
   webdavHttps: false,
   webdavPath: "/",
@@ -1212,9 +1753,11 @@ var DEFAULT_SETTINGS = {
   webdavPassword: "",
   webdavPasswordEnc: "",
   syncPasswordEnc: "",
-  webdavAutoSync: false,
-  syncMode: "webdav",
-  nasServiceUrl: "http://yuanyiwei.top:18787",
+  // Simple-form defaults: NAS service + auto-sync on (no-op until a
+  // sync password is saved). WebDAV stays an advanced alternative.
+  webdavAutoSync: true,
+  syncMode: "nas-service",
+  nasServiceUrl: "",
   nasTokenEnc: "",
   lastSyncAt: 0,
   lastSyncError: "",
@@ -1264,6 +1807,15 @@ function createStarterAccounts() {
 var ConfigStore = class {
   filePath;
   data;
+  // Persist coalescing: mutations (window resize/move, session flush,
+  // quota/session stamps, split-ratio drags) used to JSON.stringify +
+  // writeFileSync the WHOLE config (avatar data URLs included) on the
+  // Electron main thread per event — a visible freeze while dragging.
+  // Now bursts collapse into one async write 200ms after the last
+  // mutation; flushPersist() forces a sync write before quit/backup.
+  persistTimer = null;
+  persistDirty = false;
+  persistGen = 0;
   constructor() {
     this.filePath = import_node_path2.default.join(import_electron4.app.getPath("userData"), "musedesk-config.json");
     this.data = this.load();
@@ -1275,16 +1827,40 @@ var ConfigStore = class {
         const check = checkPersistedConfig(raw);
         if (!check.ok) throw new Error(`config corrupt: ${check.reason}`);
         const parsed = check.parsed;
-        const accounts = (Array.isArray(parsed.accounts) ? parsed.accounts : []).map(
-          (a) => ({ ...a, platform: accountPlatform(a) })
+        const accounts = dedupeById(
+          (Array.isArray(parsed.accounts) ? parsed.accounts : []).filter((a) => a && typeof a.id === "string" && a.id).map((a) => ({
+            ...a,
+            platform: accountPlatform(a),
+            // A corrupt/hand-edited config must not crash the
+            // renderer (unknown accent) or load a non-web URL.
+            color: sanitizeColor(a.color),
+            url: sanitizeAccountUrl(a.url, DEFAULT_SETTINGS.defaultUrl),
+            zoomFactor: clampZoom(a.zoomFactor),
+            name: capString(a.name, IMPORT_CAPS.name) || "\u672A\u547D\u540D\u8D26\u53F7"
+          })),
+          IMPORT_CAPS.accounts
         );
         const settings = {
           ...DEFAULT_SETTINGS,
           ...parsed.settings ?? {},
+          theme: ["light", "dark", "system"].includes(
+            parsed.settings?.theme
+          ) ? parsed.settings.theme : DEFAULT_SETTINGS.theme,
+          uiFontScale: Number.isFinite(parsed.settings?.uiFontScale) ? Math.min(1.5, Math.max(0.8, parsed.settings.uiFontScale)) : DEFAULT_SETTINGS.uiFontScale,
+          maxActiveAccounts: Number.isFinite(parsed.settings?.maxActiveAccounts) ? Math.min(50, Math.max(1, Math.round(parsed.settings.maxActiveAccounts))) : DEFAULT_SETTINGS.maxActiveAccounts,
+          defaultUrl: sanitizeAccountUrl(
+            parsed.settings?.defaultUrl,
+            DEFAULT_SETTINGS.defaultUrl
+          ),
           keepAliveLevel: normalizeKeepAliveLevel(
             parsed.settings?.keepAliveLevel
           )
         };
+        const syncNeverConfigured = !settings.syncPasswordEnc && !settings.nasTokenEnc && !settings.webdavUser && !settings.webdavPasswordEnc && !settings.webdavPassword && !(settings.lastSyncAt ?? 0);
+        if (syncNeverConfigured) {
+          settings.syncMode = "nas-service";
+          settings.webdavAutoSync = true;
+        }
         const extensions = Array.isArray(parsed.extensions) ? parsed.extensions : [];
         const notes = Array.isArray(parsed.notes) ? parsed.notes : [];
         const prompts = Array.isArray(parsed.prompts) ? parsed.prompts.filter(
@@ -1344,13 +1920,62 @@ var ConfigStore = class {
   touchData() {
     this.data.dataUpdatedAt = Date.now();
   }
+  writeConfigSync(target) {
+    const dir = import_node_path2.default.dirname(this.filePath);
+    import_node_fs2.default.mkdirSync(dir, { recursive: true });
+    const tmpPath = `${this.filePath}.tmp`;
+    import_node_fs2.default.writeFileSync(tmpPath, JSON.stringify(target, null, 2), "utf-8");
+    import_node_fs2.default.renameSync(tmpPath, this.filePath);
+  }
   persist(target = this.data) {
+    if (target !== this.data) {
+      try {
+        this.writeConfigSync(target);
+      } catch (err) {
+        console.error("Failed to persist MuseDesk config:", err);
+      }
+      return;
+    }
+    this.persistDirty = true;
+    this.persistGen += 1;
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      void this.writeConfigAsync();
+    }, 200);
+    this.persistTimer.unref?.();
+  }
+  async writeConfigAsync() {
+    if (!this.persistDirty) return;
+    const gen = this.persistGen;
+    const snapshot = JSON.stringify(this.data, null, 2);
+    this.persistDirty = false;
+    const tmpPath = `${this.filePath}.tmp-${gen}`;
     try {
-      const dir = import_node_path2.default.dirname(this.filePath);
-      import_node_fs2.default.mkdirSync(dir, { recursive: true });
-      const tmpPath = `${this.filePath}.tmp`;
-      import_node_fs2.default.writeFileSync(tmpPath, JSON.stringify(target, null, 2), "utf-8");
+      await import_node_fs2.default.promises.mkdir(import_node_path2.default.dirname(this.filePath), { recursive: true });
+      await import_node_fs2.default.promises.writeFile(tmpPath, snapshot, "utf-8");
+      if (gen !== this.persistGen) {
+        await import_node_fs2.default.promises.unlink(tmpPath).catch(() => void 0);
+        if (this.persistDirty && !this.persistTimer) this.persist();
+        return;
+      }
       import_node_fs2.default.renameSync(tmpPath, this.filePath);
+    } catch (err) {
+      console.error("Failed to persist MuseDesk config:", err);
+      this.persistDirty = true;
+    }
+  }
+  /** Force any debounced config write to disk now (quit / backup). */
+  flushPersist() {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (!this.persistDirty) return;
+    this.persistGen += 1;
+    this.persistDirty = false;
+    try {
+      this.writeConfigSync(this.data);
     } catch (err) {
       console.error("Failed to persist MuseDesk config:", err);
     }
@@ -1376,8 +2001,8 @@ var ConfigStore = class {
     this.persist();
     return account;
   }
-  updateAccount(id, patch) {
-    this.touchData();
+  updateAccount(id, patch, opts) {
+    if (opts?.touch !== false) this.touchData();
     let updated;
     this.data.accounts = this.data.accounts.map((a) => {
       if (a.id !== id) return a;
@@ -1496,6 +2121,10 @@ var ConfigStore = class {
       hasWebdavPassword: _s4,
       hasSyncPassword: _s5,
       hasNasToken: _s7,
+      // Never export the PIN hash: plaintext export/auto-backup would
+      // let anyone brute-force a short PIN offline. Import strips it
+      // too, so round-trips are unaffected.
+      pinHash: _s8,
       ...safeSettings
     } = this.data.settings;
     return JSON.stringify(
@@ -1655,7 +2284,7 @@ var ConfigStore = class {
         platform: accountPlatform({ platform: sync.platform, url: sync.url }),
         name: sync.name,
         url: sync.url,
-        color: colors[this.data.accounts.length % colors.length],
+        color: colors[(this.data.accounts.length + Math.floor(Math.random() * colors.length)) % colors.length],
         avatarText: sync.name.slice(0, 1).toUpperCase() || "?",
         note: sync.note,
         pinned: sync.pinned,
@@ -1689,21 +2318,82 @@ var ConfigStore = class {
     else delete this.data.sessionMeta[id];
     this.persist();
   }
+  /**
+   * Incremental merge of a mapped 叠号 (.maam) import: deterministic
+   * maam-* ids update in place, local accounts/notes/prompts are never
+   * deleted, and local custom name/avatar/pinned/tags survive re-import.
+   */
+  applyMaamImport(mapped) {
+    let addedAccounts = 0;
+    let updatedAccounts = 0;
+    const byId = new Map(this.data.accounts.map((a) => [a.id, a]));
+    for (const incoming of mapped.accounts) {
+      const existing = byId.get(incoming.id);
+      if (!existing) {
+        this.data.accounts = [...this.data.accounts, incoming];
+        byId.set(incoming.id, incoming);
+        addedAccounts += 1;
+        continue;
+      }
+      const merged = {
+        ...existing,
+        platform: incoming.platform,
+        url: incoming.url,
+        name: existing.customName ? existing.name : incoming.name,
+        avatarText: existing.customName ? existing.avatarText : incoming.avatarText,
+        avatarUrl: existing.customAvatar ? existing.avatarUrl : incoming.avatarUrl ?? existing.avatarUrl,
+        proxyUrl: incoming.proxyUrl || existing.proxyUrl,
+        quotaLabel: incoming.quotaLabel ?? existing.quotaLabel,
+        memo: existing.memo || incoming.memo
+      };
+      this.data.accounts = this.data.accounts.map((a) => a.id === merged.id ? merged : a);
+      byId.set(merged.id, merged);
+      updatedAccounts += 1;
+    }
+    let notesImported = 0;
+    const noteIds = new Set((this.data.notes ?? []).map((n) => n.id));
+    for (const note of mapped.notes) {
+      if (noteIds.has(note.id)) {
+        this.data.notes = (this.data.notes ?? []).map((n) => n.id === note.id ? { ...note, pinned: n.pinned } : n);
+      } else {
+        this.data.notes = [note, ...this.data.notes ?? []];
+        noteIds.add(note.id);
+      }
+      notesImported += 1;
+    }
+    let promptsImported = 0;
+    const promptIds = new Set((this.data.prompts ?? []).map((p) => p.id));
+    for (const prompt of mapped.prompts) {
+      if (promptIds.has(prompt.id)) {
+        this.data.prompts = (this.data.prompts ?? []).map((p) => p.id === prompt.id ? { ...prompt, pinned: p.pinned, useCount: p.useCount } : p);
+      } else {
+        this.data.prompts = [...this.data.prompts ?? [], prompt];
+        promptIds.add(prompt.id);
+      }
+      promptsImported += 1;
+    }
+    if (!this.data.activeAccountId || !this.data.accounts.some((a) => a.id === this.data.activeAccountId)) {
+      this.data.activeAccountId = this.data.accounts[0]?.id ?? null;
+    }
+    this.touchData();
+    this.persist();
+    return { addedAccounts, updatedAccounts, notesImported, promptsImported };
+  }
   importConfig(jsonText) {
     try {
       const parsed = JSON.parse(jsonText);
       if (!Array.isArray(parsed.accounts)) {
         return { ok: false, error: "\u914D\u7F6E\u6587\u4EF6\u4E2D\u7F3A\u5C11 accounts \u6570\u7EC4" };
       }
-      const imported = parsed.accounts.map((item, idx) => ({
+      const imported = dedupeById(parsed.accounts.slice(0, IMPORT_CAPS.accounts).map((item, idx) => ({
         id: typeof item.id === "string" && item.id ? item.id : import_node_crypto3.default.randomUUID(),
         platform: accountPlatform({
           platform: item.platform,
           url: typeof item.url === "string" ? item.url : ""
         }),
-        name: typeof item.name === "string" && item.name ? item.name : `Muse ${idx + 1}`,
-        url: typeof item.url === "string" && item.url ? item.url : DEFAULT_SETTINGS.defaultUrl,
-        color: item.color ?? "sage",
+        name: capString(item.name, IMPORT_CAPS.name) || `Muse ${idx + 1}`,
+        url: sanitizeAccountUrl(item.url, DEFAULT_SETTINGS.defaultUrl),
+        color: sanitizeColor(item.color),
         avatarText: typeof item.avatarText === "string" && item.avatarText ? item.avatarText.slice(0, 2) : String(idx + 1),
         avatarUrl: typeof item.avatarUrl === "string" ? item.avatarUrl : void 0,
         accentHexLight: typeof item.accentHexLight === "string" ? item.accentHexLight : void 0,
@@ -1713,44 +2403,49 @@ var ConfigStore = class {
         customAvatar: Boolean(item.customAvatar),
         profileNameConfidence: typeof item.profileNameConfidence === "number" && Number.isFinite(item.profileNameConfidence) ? Math.max(0, Math.min(100, item.profileNameConfidence)) : void 0,
         profileAvatarConfidence: typeof item.profileAvatarConfidence === "number" && Number.isFinite(item.profileAvatarConfidence) ? Math.max(0, Math.min(100, item.profileAvatarConfidence)) : void 0,
-        note: typeof item.note === "string" ? item.note : "",
+        note: capString(item.note, IMPORT_CAPS.note),
         pinned: Boolean(item.pinned),
         proxyUrl: typeof item.proxyUrl === "string" ? item.proxyUrl : "",
-        zoomFactor: typeof item.zoomFactor === "number" ? item.zoomFactor : 1,
+        zoomFactor: clampZoom(item.zoomFactor),
         muted: Boolean(item.muted),
         tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string").slice(0, 12) : void 0,
         group: typeof item.group === "string" ? item.group : void 0,
-        memo: typeof item.memo === "string" ? item.memo : void 0,
+        memo: typeof item.memo === "string" ? item.memo.slice(0, IMPORT_CAPS.memo) : void 0,
         syncLoginState: Boolean(item.syncLoginState),
         createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now() + idx
-      }));
+      })), IMPORT_CAPS.accounts);
       this.data.accounts = imported;
       if (parsed.settings && typeof parsed.settings === "object") {
-        const {
-          webdavPassword: _i1,
-          webdavPasswordEnc: _i2,
-          syncPasswordEnc: _i3,
-          nasTokenEnc: _i7,
-          hasWebdavPassword: _i4,
-          hasSyncPassword: _i5,
-          hasNasToken: _i8,
-          pinHash: _i6,
-          ...safeImported
-        } = parsed.settings;
-        this.data.settings = { ...this.data.settings, ...safeImported };
+        const safeImported = stripForbiddenImportedSettings(
+          parsed.settings
+        );
+        this.data.settings = {
+          ...this.data.settings,
+          ...safeImported,
+          theme: ["light", "dark", "system"].includes(
+            safeImported.theme
+          ) ? safeImported.theme : this.data.settings.theme,
+          defaultUrl: sanitizeAccountUrl(
+            safeImported.defaultUrl,
+            this.data.settings.defaultUrl
+          )
+        };
       }
       const importedPrompts = parsed.prompts;
       if (Array.isArray(importedPrompts)) {
-        this.data.prompts = importedPrompts.filter(
+        this.data.prompts = dedupeById(importedPrompts.filter(
           (x) => Boolean(x) && typeof x === "object" && typeof x.id === "string" && typeof x.title === "string" && typeof x.body === "string"
-        );
+        ), IMPORT_CAPS.prompts);
       }
       this.touchData();
       if (Array.isArray(parsed.extensions)) {
-        this.data.extensions = parsed.extensions;
+        this.data.extensions = dedupeById(
+          parsed.extensions.filter((e) => e && typeof e.id === "string"),
+          IMPORT_CAPS.extensions
+        );
       }
       if (Array.isArray(parsed.notes)) {
-        this.data.notes = parsed.notes.filter(
+        this.data.notes = dedupeById(parsed.notes.filter(
           (n) => n && typeof n.title === "string" && typeof n.body === "string"
         ).map((n) => ({
           id: typeof n.id === "string" && n.id ? n.id : import_node_crypto3.default.randomUUID(),
@@ -1760,7 +2455,7 @@ var ConfigStore = class {
           pinned: Boolean(n.pinned),
           createdAt: typeof n.createdAt === "number" ? n.createdAt : Date.now(),
           updatedAt: typeof n.updatedAt === "number" ? n.updatedAt : Date.now()
-        }));
+        })), IMPORT_CAPS.notes);
       }
       this.data.session = { openAccountIds: [], tabs: {}, savedAt: 0 };
       this.data.activeAccountId = imported[0]?.id ?? null;
@@ -1780,15 +2475,441 @@ var ConfigStore = class {
   }
 };
 
+// electron/maamImport.ts
+var import_node_crypto4 = __toESM(require("node:crypto"));
+var MAAM_MAGIC = "MAAM_SYNC";
+var MAX_TEXT_BYTES = 16 * 1024 * 1024;
+var MAX_ACCOUNTS = 500;
+var MAX_COOKIES_PER_ACCOUNT = 400;
+var MAX_NOTES = 1e3;
+var MAX_PROMPTS = 500;
+var MAX_GROUPS = 200;
+var MAX_MESSAGES_PER_GROUP = 200;
+function asObj(v) {
+  return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+}
+function asArr(v) {
+  return Array.isArray(v) ? v : [];
+}
+function asStr(v) {
+  return typeof v === "string" ? v : "";
+}
+function asNum(v) {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+function isMaamEnvelope(text) {
+  try {
+    const parsed = asObj(JSON.parse(text.trim()));
+    return parsed.magic === MAAM_MAGIC;
+  } catch {
+    return false;
+  }
+}
+function validatePassphrase(raw) {
+  const pass = (raw ?? "").trim();
+  if ([...pass].length < 4) throw new Error("\u53E0\u53F7\u540C\u6B65\u53E3\u4EE4\u81F3\u5C11\u9700\u8981 4 \u4E2A\u5B57\u7B26");
+  if (Buffer.byteLength(pass, "utf-8") > 256) {
+    throw new Error("\u53E0\u53F7\u540C\u6B65\u53E3\u4EE4\u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 256 \u5B57\u8282");
+  }
+  return pass;
+}
+function pbkdf2Async2(pass, salt, iterations) {
+  return new Promise((resolve, reject2) => {
+    import_node_crypto4.default.pbkdf2(pass, salt, iterations, 32, "sha256", (err, key) => err ? reject2(err) : resolve(key));
+  });
+}
+async function decryptMaamBundle(text, passphrase) {
+  const pass = validatePassphrase(passphrase);
+  const trimmed = (text ?? "").trim();
+  if (!trimmed) throw new Error("\u53E0\u53F7\u5907\u4EFD\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A");
+  if (Buffer.byteLength(trimmed, "utf-8") > MAX_TEXT_BYTES) {
+    throw new Error("\u53E0\u53F7\u5907\u4EFD\u6587\u4EF6\u8FC7\u5927\uFF08\u8D85\u8FC7 16MB\uFF09");
+  }
+  let env;
+  try {
+    env = asObj(JSON.parse(trimmed));
+  } catch {
+    throw new Error("\u53E0\u53F7\u5907\u4EFD\u683C\u5F0F\u65E0\u6548\uFF0C\u8BF7\u786E\u8BA4\u4F7F\u7528 .maam \u52A0\u5BC6\u6587\u4EF6");
+  }
+  if (env.magic !== MAAM_MAGIC || env.version !== 1) {
+    throw new Error("\u4E0D\u652F\u6301\u7684\u53E0\u53F7\u5907\u4EFD\u7248\u672C");
+  }
+  if (env.cipher !== "aes-256-gcm" || env.kdf !== "pbkdf2-sha256") {
+    throw new Error("\u4E0D\u652F\u6301\u7684\u53E0\u53F7\u52A0\u5BC6\u7B97\u6CD5");
+  }
+  const iterations = asNum(env.iterations);
+  if (iterations < 1e4 || iterations > 1e6) {
+    throw new Error("\u53E0\u53F7\u5907\u4EFD\u52A0\u5BC6\u53C2\u6570\u65E0\u6548");
+  }
+  const salt = Buffer.from(asStr(env.saltB64).trim(), "base64");
+  const nonce = Buffer.from(asStr(env.nonceB64).trim(), "base64");
+  const raw = Buffer.from(asStr(env.ciphertextB64).trim(), "base64");
+  if (salt.length < 8 || nonce.length !== 12 || raw.length <= 16) {
+    throw new Error("\u53E0\u53F7\u5907\u4EFD\u6570\u636E\u635F\u574F");
+  }
+  const key = await pbkdf2Async2(pass, salt, iterations);
+  const decipher = import_node_crypto4.default.createDecipheriv("aes-256-gcm", key, nonce);
+  decipher.setAuthTag(raw.subarray(raw.length - 16));
+  let plain;
+  try {
+    plain = Buffer.concat([
+      decipher.update(raw.subarray(0, raw.length - 16)),
+      decipher.final()
+    ]).toString("utf-8");
+  } catch {
+    throw new Error("\u53E0\u53F7\u540C\u6B65\u53E3\u4EE4\u9519\u8BEF\u6216\u5907\u4EFD\u6587\u4EF6\u5DF2\u635F\u574F");
+  }
+  try {
+    return asObj(JSON.parse(plain));
+  } catch {
+    throw new Error("\u53E0\u53F7\u5907\u4EFD\u5185\u5BB9\u89E3\u6790\u5931\u8D25");
+  }
+}
+function parseMaamPlain(text) {
+  const trimmed = (text ?? "").trim();
+  if (Buffer.byteLength(trimmed, "utf-8") > MAX_TEXT_BYTES) {
+    throw new Error("\u53E0\u53F7\u5BFC\u51FA\u6587\u4EF6\u8FC7\u5927\uFF08\u8D85\u8FC7 16MB\uFF09");
+  }
+  let parsed;
+  try {
+    parsed = asObj(JSON.parse(trimmed));
+  } catch {
+    throw new Error("\u4E0D\u662F\u6709\u6548\u7684\u53E0\u53F7\u660E\u6587\u5BFC\u51FA JSON");
+  }
+  if (!Array.isArray(parsed.accounts)) {
+    throw new Error("\u53E0\u53F7\u5BFC\u51FA\u4E2D\u7F3A\u5C11 accounts \u6570\u7EC4");
+  }
+  return parsed;
+}
+var PROVIDER_MAP = {
+  muse: { platform: "muse" },
+  hark: { platform: "hark" },
+  grok: { platform: "grok" },
+  xiaodou: { platform: "doubao" },
+  dot: { platform: "chatgpt", url: "https://chatgpt.com/dots" },
+  // No native AI Pro platform: keep them usable as custom sites so the
+  // account + cookies still migrate (protocol-only features don't).
+  cue: { platform: "custom", url: "https://cue.im" },
+  instinct: { platform: "custom", url: "https://app.instinct.com" }
+};
+function safeIdPart(raw) {
+  const clean = raw.trim();
+  if (/^[A-Za-z0-9._-]{1,128}$/.test(clean)) return clean;
+  return import_node_crypto4.default.createHash("sha256").update(clean).digest("hex").slice(0, 32);
+}
+function maamAccountId(providerId, uuid) {
+  return `maam-${safeIdPart(providerId.toLowerCase())}-${safeIdPart(uuid)}`.slice(0, 160);
+}
+function sanitizeHttpsUrl(raw, maxLen = 2048) {
+  const clean = raw.trim();
+  if (!clean || clean.length > maxLen) return "";
+  try {
+    const u = new URL(clean);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    if (!u.hostname || u.username || u.password) return "";
+    return clean;
+  } catch {
+    return "";
+  }
+}
+function usableProxy(raw) {
+  if (!raw.trim()) return "";
+  const parsed = parseProxyList(raw.trim());
+  return parsed.proxies[0]?.url ?? "";
+}
+function poolProxy(pool) {
+  let unsupported = 0;
+  for (const raw of asArr(pool.proxies)) {
+    const text = asStr(raw);
+    if (!text) continue;
+    const url = usableProxy(text);
+    if (url) return { url, unsupported };
+    unsupported += 1;
+  }
+  for (const rawNode of asArr(pool.subscriptionNodes)) {
+    const node = asObj(rawNode);
+    if (node.enabled === false) continue;
+    const protocol = asStr(node.protocol).toLowerCase();
+    const outbound = asObj(node.outbound);
+    const server = asStr(node.server) || asStr(outbound.server);
+    const port = asNum(node.port) || asNum(outbound.server_port);
+    if (!["http", "https", "socks5", "socks", "socks4"].includes(protocol) || !server || !port) {
+      unsupported += 1;
+      continue;
+    }
+    const user = asStr(outbound.username);
+    const pass = asStr(outbound.password);
+    const auth = user ? `${encodeURIComponent(user)}${pass ? `:${encodeURIComponent(pass)}` : ""}@` : "";
+    const url = usableProxy(`${protocol}://${auth}${server}:${port}`);
+    if (url) return { url, unsupported };
+    unsupported += 1;
+  }
+  return { url: "", unsupported };
+}
+var COLORS = [
+  "sage",
+  "sky",
+  "iris",
+  "amber",
+  "rose",
+  "plum",
+  "coral",
+  "slate"
+];
+function mapCookies(rawList, platform, accountUrl, nowSec) {
+  const allowed = platformCookieDomains(
+    platform,
+    platformDefinition(platform).cookieDomain,
+    accountUrl
+  );
+  const cookies = [];
+  let skipped = 0;
+  for (const raw of rawList.slice(0, MAX_COOKIES_PER_ACCOUNT)) {
+    const c = asObj(raw);
+    const name = asStr(c.name).trim();
+    const value = asStr(c.value);
+    const domain = asStr(c.domain).trim().toLowerCase();
+    if (!name || name.length > 256 || value.length > 8192 || /[;\r\n]/.test(name) || /[;\r\n]/.test(value) || !domain || !cookieDomainAllowed(domain, allowed)) {
+      skipped += 1;
+      continue;
+    }
+    const maxAge = typeof c.maxAgeSecs === "number" ? c.maxAgeSecs : null;
+    if (maxAge !== null && maxAge <= 0) {
+      skipped += 1;
+      continue;
+    }
+    const sameSiteRaw = asStr(c.sameSite).toLowerCase();
+    cookies.push({
+      name,
+      value,
+      domain,
+      path: asStr(c.path).startsWith("/") ? asStr(c.path) : "/",
+      secure: c.secure !== false,
+      httpOnly: Boolean(c.httpOnly),
+      expirationDate: maxAge !== null ? nowSec + Math.min(maxAge, 10 * 365 * 24 * 3600) : void 0,
+      sameSite: sameSiteRaw === "lax" || sameSiteRaw === "strict" ? sameSiteRaw : sameSiteRaw === "none" ? "no_restriction" : void 0
+    });
+  }
+  if (rawList.length > MAX_COOKIES_PER_ACCOUNT) {
+    skipped += rawList.length - MAX_COOKIES_PER_ACCOUNT;
+  }
+  return { cookies, skipped };
+}
+function memberLabel(key, nameBySourceKey) {
+  const sourceKey = `${asStr(key.providerId)}:${asStr(key.uuid)}`;
+  return nameBySourceKey.get(sourceKey) ?? sourceKey;
+}
+function groupToNote(group, nameBySourceKey, now) {
+  const name = asStr(group.name).trim() || "\u672A\u547D\u540D\u7FA4\u804A";
+  const members = asArr(group.members).map((m) => memberLabel(asObj(m), nameBySourceKey));
+  const lines = [
+    `> \u4ECE\u53E0\u53F7\u5BFC\u5165\u7684\u7FA4\u804A\uFF08\u6210\u5458 ${members.length} \u4E2A\uFF09\u3002AI Pro \u7FA4\u804A\u4E3A\u4E34\u65F6\u7FA4\u53D1\uFF0C\u5386\u53F2\u8BB0\u5F55\u4FDD\u5B58\u5728\u6B64\u7B14\u8BB0\u3002`,
+    "",
+    `\u6210\u5458\uFF1A${members.join("\u3001") || "\uFF08\u65E0\uFF09"}`
+  ];
+  const roles = asArr(group.memberRoles).map((r) => {
+    const role = asObj(r);
+    const text = asStr(role.role).trim();
+    return text ? `- ${memberLabel(asObj(role.member), nameBySourceKey)}\uFF1A${text}` : "";
+  }).filter(Boolean);
+  if (roles.length) lines.push("", "\u6210\u5458\u89D2\u8272\uFF1A", ...roles);
+  const shared = asStr(group.sharedContext).trim();
+  if (shared) lines.push("", "\u5171\u4EAB\u4E0A\u4E0B\u6587\uFF1A", shared.slice(0, 8e3));
+  const messages = asArr(group.messages);
+  const shown = messages.slice(-MAX_MESSAGES_PER_GROUP);
+  if (messages.length > shown.length) {
+    lines.push("", `\uFF08\u4EC5\u4FDD\u7559\u6700\u8FD1 ${shown.length} \u6761\uFF0C\u5171 ${messages.length} \u6761\uFF09`);
+  }
+  for (const raw of shown) {
+    const m = asObj(raw);
+    const content = asStr(m.content).trim();
+    if (!content) continue;
+    const sender = asStr(m.senderName).trim() || (m.sender ? memberLabel(asObj(m.sender), nameBySourceKey) : "") || (asStr(m.role) === "user" ? "\u6211" : "AI");
+    lines.push("", `**${sender}**`, "", content.slice(0, 8e3));
+  }
+  const created = asNum(group.createdAtMs) || now;
+  return {
+    id: `maam-group-${safeIdPart(asStr(group.id) || name)}`.slice(0, 160),
+    title: `\u7FA4\u804A\u5BFC\u5165\uFF1A${name}`.slice(0, 120),
+    body: lines.join("\n").slice(0, 2e5),
+    tags: ["\u53E0\u53F7\u5BFC\u5165", "\u7FA4\u804A"],
+    pinned: false,
+    createdAt: created,
+    updatedAt: now
+  };
+}
+function mapMaamPayload(payload, now = Date.now()) {
+  const warnings = [];
+  const accounts = [];
+  const cookiesByAccountId = {};
+  const nameBySourceKey = /* @__PURE__ */ new Map();
+  let skippedAccounts = 0;
+  let skippedCookies = 0;
+  let proxiesApplied = 0;
+  let unsupportedProxies = 0;
+  const customProviders = /* @__PURE__ */ new Map();
+  for (const raw of asArr(payload.customProviders)) {
+    const cp = asObj(raw);
+    if (asStr(cp.id)) customProviders.set(asStr(cp.id), cp);
+  }
+  const pools = /* @__PURE__ */ new Map();
+  for (const raw of asArr(payload.proxyPools)) {
+    const pool = asObj(raw);
+    if (asStr(pool.id)) pools.set(asStr(pool.id), pool);
+  }
+  const accountCookies = asObj(payload.accountCookies);
+  const nowSec = Math.floor(now / 1e3);
+  const rawAccounts = asArr(payload.accounts);
+  if (rawAccounts.length > MAX_ACCOUNTS) {
+    warnings.push(`\u8D26\u53F7\u8D85\u8FC7 ${MAX_ACCOUNTS} \u4E2A\uFF0C\u4EC5\u5BFC\u5165\u524D ${MAX_ACCOUNTS} \u4E2A`);
+  }
+  rawAccounts.slice(0, MAX_ACCOUNTS).forEach((raw, idx) => {
+    const a = asObj(raw);
+    const providerId = asStr(a.providerId).trim().toLowerCase();
+    const uuid = asStr(a.uuid).trim();
+    if (!providerId || !uuid) {
+      skippedAccounts += 1;
+      return;
+    }
+    let platform;
+    let url;
+    const mapped = PROVIDER_MAP[providerId];
+    if (mapped) {
+      platform = mapped.platform;
+      url = mapped.url ?? PLATFORM_HOME_URL[platform];
+    } else if (providerId.startsWith("custom-")) {
+      const cp = customProviders.get(providerId);
+      const entry = sanitizeHttpsUrl(asStr(cp?.entryUrl));
+      if (!entry) {
+        skippedAccounts += 1;
+        return;
+      }
+      platform = "custom";
+      url = entry;
+    } else {
+      skippedAccounts += 1;
+      return;
+    }
+    const alias = asStr(a.alias).trim().slice(0, 64);
+    const name = alias || `${PLATFORM_LABEL[platform]} \u5BFC\u5165 ${idx + 1}`;
+    nameBySourceKey.set(`${providerId}:${uuid}`, name);
+    let proxyUrl2 = usableProxy(asStr(a.proxyUrl));
+    if (asStr(a.proxyUrl).trim() && !proxyUrl2) unsupportedProxies += 1;
+    if (!proxyUrl2 && asStr(a.proxyPoolId)) {
+      const pool = pools.get(asStr(a.proxyPoolId));
+      if (pool) {
+        const picked = poolProxy(pool);
+        proxyUrl2 = picked.url;
+        unsupportedProxies += picked.unsupported;
+      }
+    }
+    if (proxyUrl2) proxiesApplied += 1;
+    const timezone = asStr(a.timezone).trim();
+    const avatarUrl = sanitizeHttpsUrl(asStr(a.avatarUrl));
+    const quotaText = asStr(a.quotaText).trim().slice(0, 120);
+    const account = {
+      id: maamAccountId(providerId, uuid),
+      platform,
+      name,
+      url,
+      color: COLORS[idx % COLORS.length],
+      avatarText: [...name][0]?.toUpperCase() ?? "?",
+      avatarUrl: avatarUrl || void 0,
+      note: "",
+      pinned: false,
+      proxyUrl: proxyUrl2,
+      zoomFactor: 1,
+      muted: false,
+      tags: ["\u53E0\u53F7\u5BFC\u5165"],
+      memo: timezone ? `\u53E0\u53F7\u65F6\u533A\uFF1A${timezone.slice(0, 64)}` : void 0,
+      quotaLabel: quotaText || void 0,
+      createdAt: asNum(a.createdAtMs) || now + idx
+    };
+    accounts.push(account);
+    const rawCookies = asArr(accountCookies[`${providerId}:${uuid}`]);
+    if (rawCookies.length) {
+      const mappedCookies = mapCookies(rawCookies, platform, url, nowSec);
+      skippedCookies += mappedCookies.skipped;
+      if (mappedCookies.cookies.length) {
+        cookiesByAccountId[account.id] = mappedCookies.cookies;
+      }
+    }
+  });
+  if (skippedAccounts > 0) {
+    warnings.push(
+      `${skippedAccounts} \u4E2A\u8D26\u53F7\u672A\u5BFC\u5165\uFF08API/CLI \u5916\u90E8\u667A\u80FD\u4F53\u6216\u672A\u77E5\u5E73\u53F0\uFF0C\u542B\u5176\u5BC6\u94A5/\u547D\u4EE4\u4E00\u5F8B\u4E0D\u8FC1\u79FB\uFF09`
+    );
+  }
+  if (unsupportedProxies > 0) {
+    warnings.push(
+      `${unsupportedProxies} \u4E2A\u4EE3\u7406\u8282\u70B9\u534F\u8BAE\u4E0D\u53D7\u652F\u6301\uFF08vmess/vless/ss \u7B49\u9700\u672C\u5730\u5BA2\u6237\u7AEF\u8F6C\u6362\uFF09\uFF0C\u5DF2\u8DF3\u8FC7`
+    );
+  }
+  const dotCreds = Object.keys(asObj(payload.dotOAuthCredentials)).length;
+  if (dotCreds > 0) {
+    warnings.push(`${dotCreds} \u4E2A Dot OAuth \u51ED\u8BC1\u672A\u5BFC\u5165\uFF0CDot \u8D26\u53F7\u9700\u5728 AI Pro \u91CD\u65B0\u767B\u5F55`);
+  }
+  const notes = [];
+  for (const raw of asArr(payload.notes).slice(0, MAX_NOTES)) {
+    const n = asObj(raw);
+    const title = asStr(n.title).trim();
+    const body = asStr(n.content);
+    if (!title && !body.trim()) continue;
+    notes.push({
+      id: `maam-note-${safeIdPart(asStr(n.id) || title)}`.slice(0, 160),
+      title: (title || "\u53E0\u53F7\u7B14\u8BB0").slice(0, 120),
+      body: body.slice(0, 2e5),
+      tags: [.../* @__PURE__ */ new Set([
+        "\u53E0\u53F7\u5BFC\u5165",
+        ...asArr(n.tags).map(asStr).filter(Boolean).slice(0, 11)
+      ])],
+      pinned: Boolean(n.pinned),
+      createdAt: asNum(n.createdAtMs) || now,
+      updatedAt: asNum(n.updatedAtMs) || now
+    });
+  }
+  let groupsImported = 0;
+  for (const raw of asArr(payload.groupChats).slice(0, MAX_GROUPS)) {
+    notes.push(groupToNote(asObj(raw), nameBySourceKey, now));
+    groupsImported += 1;
+  }
+  const prompts = [];
+  for (const raw of asArr(payload.promptTemplates).slice(0, MAX_PROMPTS)) {
+    const p = asObj(raw);
+    const title = asStr(p.title).trim();
+    const body = asStr(p.content);
+    if (!title || !body.trim()) continue;
+    prompts.push({
+      id: `maam-prompt-${safeIdPart(asStr(p.id) || title)}`.slice(0, 160),
+      title: title.slice(0, 120),
+      body: body.slice(0, 5e4),
+      category: "\u53E0\u53F7\u5BFC\u5165",
+      pinned: false,
+      useCount: 0,
+      updatedAt: now
+    });
+  }
+  return {
+    accounts,
+    cookiesByAccountId,
+    notes,
+    prompts,
+    skippedAccounts,
+    skippedCookies,
+    proxiesApplied,
+    unsupportedProxies,
+    groupsImported,
+    warnings
+  };
+}
+
 // electron/updater.ts
 var import_electron5 = require("electron");
 var import_electron_updater = require("electron-updater");
-var GITHUB_OWNER = "fuckhw-bot";
-var GITHUB_REPO = "muse-desk-optimized";
-var RELEASES_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
-var RELEASES_PAGE = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+
+// src/lib/version.ts
 function parseSemver(ver) {
-  const clean = ver.trim().replace(/^v/i, "").split("-")[0] ?? "0.0.0";
+  const clean = String(ver ?? "").trim().replace(/^v/i, "").split("-")[0] ?? "0.0.0";
   const parts = clean.split(".").map((n) => Number.parseInt(n, 10) || 0);
   return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
 }
@@ -1801,6 +2922,22 @@ function isNewerVersion(candidate, current) {
   }
   return false;
 }
+function isSignatureError(msg) {
+  return /code signature|did not pass validation|not signed|未签名|签名.*(失败|无效)/i.test(msg);
+}
+function signatureFallbackMessage(platform) {
+  const pkg = platform === "darwin" ? "dmg" : platform === "win32" ? "Setup \u5B89\u88C5\u5305" : "\u5B89\u88C5\u5305";
+  return `\u81EA\u52A8\u66F4\u65B0\u7B7E\u540D\u6821\u9A8C\u672A\u901A\u8FC7\uFF08\u65E7\u7248\u672C\u7B7E\u540D\u4E0D\u517C\u5BB9\uFF09\u3002\u8BF7\u70B9\u300C\u6253\u5F00 GitHub \u53D1\u5E03\u9875\u300D\u624B\u52A8\u4E0B\u8F7D\u6700\u65B0\u7248 ${pkg} \u5B89\u88C5\u4E00\u6B21\uFF0C\u4E4B\u540E\u5373\u53EF\u81EA\u52A8\u66F4\u65B0\u3002`;
+}
+function isReleaseIncompleteError(msg) {
+  return /latest(-mac)?\.yml|Cannot find.*\.yml|404|not found/i.test(msg) && /yml|404|not found/i.test(msg);
+}
+
+// electron/updater.ts
+var GITHUB_OWNER = "fuckhw-bot";
+var GITHUB_REPO = "muse-desk-optimized";
+var RELEASES_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
+var RELEASES_PAGE = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 function formatReleaseNotes(raw) {
   if (!raw) return void 0;
   let text = "";
@@ -1815,14 +2952,12 @@ function formatReleaseNotes(raw) {
   if (!formatted) return void 0;
   return formatted.length > 1200 ? `${formatted.slice(0, 1200)}\u2026` : formatted;
 }
-function isSignatureError(msg) {
-  return /code signature|did not pass validation|not signed|未签名|签名.*(失败|无效)/i.test(msg);
-}
-var SIGNATURE_FALLBACK = "\u81EA\u52A8\u66F4\u65B0\u7B7E\u540D\u6821\u9A8C\u672A\u901A\u8FC7\uFF08\u65E7\u7248\u672C\u672A\u7B7E\u540D\uFF09\u3002\u8BF7\u70B9\u300C\u6253\u5F00 GitHub \u53D1\u5E03\u9875\u300D\u624B\u52A8\u4E0B\u8F7D\u6700\u65B0\u7248 dmg \u5B89\u88C5\u4E00\u6B21\uFF0C\u4E4B\u540E\u5373\u53EF\u81EA\u52A8\u66F4\u65B0\u3002";
 var UpdateService = class {
   mainWindow;
   onBeforeInstall;
   startupTimer = null;
+  checkInFlight = null;
+  downloadInFlight = false;
   state;
   constructor(mainWindow2, onBeforeInstall) {
     this.mainWindow = mainWindow2;
@@ -1898,7 +3033,7 @@ var UpdateService = class {
         this.emitState({
           status: "error",
           canAutoInstall: false,
-          errorMessage: SIGNATURE_FALLBACK,
+          errorMessage: signatureFallbackMessage(process.platform),
           releaseUrl: this.state.latestVersion ? `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/v${this.state.latestVersion}` : RELEASES_PAGE,
           checkedAt: Date.now()
         });
@@ -1921,6 +3056,13 @@ var UpdateService = class {
     if (this.state.status === "downloading" || this.state.status === "downloaded") {
       return this.state;
     }
+    if (this.checkInFlight) return this.checkInFlight;
+    this.checkInFlight = this.doCheckForUpdates(silentOnError).finally(() => {
+      this.checkInFlight = null;
+    });
+    return this.checkInFlight;
+  }
+  async doCheckForUpdates(silentOnError = false) {
     this.emitState({ status: "checking", errorMessage: void 0 });
     if (this.state.canAutoInstall) {
       try {
@@ -1930,15 +3072,18 @@ var UpdateService = class {
         if (silentOnError) {
           return this.emitState({ status: "idle", errorMessage: void 0 });
         }
+        if (this.state.status === "error" && !this.state.canAutoInstall) return this.state;
+        const raw = err instanceof Error ? err.message : "\u68C0\u67E5\u66F4\u65B0\u5931\u8D25";
         return this.emitState({
           status: "error",
-          errorMessage: err instanceof Error ? err.message : "\u68C0\u67E5\u66F4\u65B0\u5931\u8D25",
+          errorMessage: isReleaseIncompleteError(raw) ? "\u65B0\u7248\u672C\u53D1\u5E03\u5305\u5C1A\u672A\u4E0A\u4F20\u5B8C\u6574\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u68C0\u67E5\u66F4\u65B0\u3002" : raw,
           checkedAt: Date.now()
         });
       }
     }
     try {
       const res = await import_electron5.net.fetch(RELEASES_API, {
+        signal: AbortSignal.timeout(15e3),
         headers: {
           Accept: "application/vnd.github+json",
           "User-Agent": "AIPro-Updater"
@@ -1983,24 +3128,29 @@ var UpdateService = class {
       this.openReleasesPage(this.state.releaseUrl);
       return;
     }
-    if (this.state.status === "downloading" || this.state.status === "downloaded") {
+    if (this.downloadInFlight || this.state.status === "downloading" || this.state.status === "downloaded") {
       return;
     }
-    if (this.state.status !== "available") {
-      await this.checkForUpdates(false);
-      if (this.getState().status !== "available") return;
-    }
-    this.emitState({ status: "downloading", downloadPercent: 0, errorMessage: void 0 });
+    this.downloadInFlight = true;
     try {
-      await import_electron_updater.autoUpdater.downloadUpdate();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "\u4E0B\u8F7D\u66F4\u65B0\u5931\u8D25";
-      this.emitState(isSignatureError(msg) ? {
-        status: "error",
-        canAutoInstall: false,
-        errorMessage: SIGNATURE_FALLBACK,
-        releaseUrl: RELEASES_PAGE
-      } : { status: "error", errorMessage: msg });
+      if (this.state.status !== "available") {
+        await this.checkForUpdates(false);
+        if (this.getState().status !== "available") return;
+      }
+      this.emitState({ status: "downloading", downloadPercent: 0, errorMessage: void 0 });
+      try {
+        await import_electron_updater.autoUpdater.downloadUpdate();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "\u4E0B\u8F7D\u66F4\u65B0\u5931\u8D25";
+        this.emitState(isSignatureError(msg) ? {
+          status: "error",
+          canAutoInstall: false,
+          errorMessage: signatureFallbackMessage(process.platform),
+          releaseUrl: RELEASES_PAGE
+        } : { status: "error", errorMessage: isReleaseIncompleteError(msg) ? "\u65B0\u7248\u672C\u53D1\u5E03\u5305\u5C1A\u672A\u4E0A\u4F20\u5B8C\u6574\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002" : msg });
+      }
+    } finally {
+      this.downloadInFlight = false;
     }
   }
   installUpdate() {
@@ -2023,10 +3173,35 @@ var UpdateService = class {
 
 // electron/viewManager.ts
 var import_electron8 = require("electron");
-var import_node_crypto4 = __toESM(require("node:crypto"));
+var import_node_crypto5 = __toESM(require("node:crypto"));
 var import_node_fs3 = __toESM(require("node:fs"));
 var import_node_path3 = __toESM(require("node:path"));
 var import_node_os2 = __toESM(require("node:os"));
+
+// src/lib/urlNormalize.ts
+function normalizeAccountUrl(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "https://muse.ai";
+  if (/^https:\/\/gemini\.google\.com\/?$/i.test(trimmed)) {
+    return "https://gemini.google.com/app";
+  }
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("//")) return `https:${trimmed}`;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#].*)?$/i.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?([/?#].*)?$/.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+:\d+([/?#].*)?$/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)) return "https://muse.ai";
+  if (trimmed.includes(".") && !trimmed.includes(" ")) {
+    return `https://${trimmed}`;
+  }
+  return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
+}
 
 // src/lib/loginState.ts
 var EMPTY_LOGIN_SIGNALS = {
@@ -2676,11 +3851,14 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
       document.querySelectorAll('script[src]').forEach((s) => {
         if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
       });
-      let actionId = '';
-      const chunks = Array.from(chunkUrls).slice(0, 48);
+      // Cache the discovered action id on the page: rescanning up to
+      // 48 JS chunks (fetch + regex over ~400KB each) on every probe
+      // was the probe's dominant CPU/network cost.
+      let actionId = window.__aiproQuotaActionId || '';
+      const chunks = actionId ? [] : Array.from(chunkUrls).slice(0, 24);
       for (let i = 0; i < chunks.length && !actionId; i += 8) {
         const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
-          try { const r = await fetch(u); return r.ok ? (await r.text()).slice(0, 400000) : ''; }
+          try { const r = await fetch(u); return r.ok ? (await r.text()).slice(0, 262144) : ''; }
           catch (e) { return ''; }
         }));
         for (const txt of texts) {
@@ -2691,6 +3869,7 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
         }
       }
       if (actionId) {
+        window.__aiproQuotaActionId = actionId;
         const body = await fetchText(location.pathname, {
           method: 'POST',
           headers: { 'Next-Action': actionId, 'Content-Type': 'text/plain;charset=UTF-8' },
@@ -2702,6 +3881,87 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
   } catch (e) {}
   return out;
 })()`;
+
+// src/lib/userAgent.ts
+var CHROME_TOKEN = /Chrome\/(\d+(?:\.\d+){0,3})/;
+var PLATFORM_SEGMENT = /^Mozilla\/5\.0 \(([^)]*)\)/;
+function chromeVersionFromUa(rawUa) {
+  const m = CHROME_TOKEN.exec(rawUa || "");
+  return m ? m[1] : null;
+}
+function cleanUserAgent(rawUa) {
+  const raw = (rawUa || "").trim();
+  const version = chromeVersionFromUa(raw);
+  const platform = PLATFORM_SEGMENT.exec(raw)?.[1]?.trim();
+  if (version && platform) {
+    return `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version} Safari/537.36`;
+  }
+  return raw.replace(/\sElectron\/[^\s]+/g, "").replace(/\s(?:AIPro|AI\s?Pro|MuseDesk|muse-desk)\/[^\s]+/gi, "").replace(/\s{2,}/g, " ").trim();
+}
+function clientHintPlatform(cleanUa) {
+  const platform = PLATFORM_SEGMENT.exec(cleanUa || "")?.[1] || "";
+  if (/Windows/i.test(platform)) return "Windows";
+  if (/Macintosh|Mac OS X/i.test(platform)) return "macOS";
+  if (/CrOS/i.test(platform)) return "Chrome OS";
+  if (/Android/i.test(platform)) return "Android";
+  if (/Linux|X11/i.test(platform)) return "Linux";
+  return null;
+}
+var EMBEDDED_BRAND = /electron|aipro|ai\s?pro|musedesk|muse-desk|webview/i;
+function alignBrandList(value, major, fullVersion, full) {
+  const brands = [];
+  const re = /"([^"]+)"\s*;\s*v="([^"]*)"/g;
+  let m;
+  while ((m = re.exec(value)) !== null) {
+    const brand = m[1];
+    if (EMBEDDED_BRAND.test(brand)) continue;
+    const isEngine = /^(Chromium|Google Chrome)$/i.test(brand);
+    brands.push({
+      brand,
+      version: isEngine ? full ? fullVersion : major : m[2]
+    });
+  }
+  if (!brands.some((b) => /^Chromium$/i.test(b.brand))) {
+    brands.push({ brand: "Chromium", version: full ? fullVersion : major });
+  }
+  return brands.map((b) => `"${b.brand}";v="${b.version}"`).join(", ");
+}
+function alignClientHintHeaders(headers, cleanUa) {
+  const out = { ...headers };
+  const version = chromeVersionFromUa(cleanUa);
+  const platform = clientHintPlatform(cleanUa);
+  for (const key of Object.keys(out)) {
+    const lower = key.toLowerCase();
+    if (lower === "user-agent") {
+      out[key] = cleanUa;
+    } else if (version && lower === "sec-ch-ua") {
+      out[key] = alignBrandList(out[key], version.split(".")[0], version, false);
+    } else if (version && lower === "sec-ch-ua-full-version-list") {
+      out[key] = alignBrandList(out[key], version.split(".")[0], version, true);
+    } else if (version && lower === "sec-ch-ua-full-version") {
+      out[key] = `"${version}"`;
+    } else if (platform && lower === "sec-ch-ua-platform") {
+      out[key] = `"${platform}"`;
+    } else if (lower === "sec-ch-ua-mobile") {
+      out[key] = "?0";
+    }
+  }
+  if (!Object.keys(out).some((k) => k.toLowerCase() === "user-agent")) {
+    out["User-Agent"] = cleanUa;
+  }
+  return out;
+}
+var VERIFICATION_HOST = /(^|\.)(challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\.net|turnstile\.cloudflare\.com)$/i;
+function isVerificationHost(hostname) {
+  return VERIFICATION_HOST.test((hostname || "").trim());
+}
+function isVerificationUrl(url) {
+  try {
+    return isVerificationHost(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
 
 // electron/colorExtract.ts
 var import_electron6 = require("electron");
@@ -4127,21 +5387,14 @@ async function clickNewSideChat(wc) {
 }
 
 // electron/viewManager.ts
-function cleanUserAgent(rawUa) {
-  return rawUa.replace(/\sElectron\/[^\s]+/g, "").replace(/\sMuseDesk\/[^\s]+/g, "").replace(/\smuse-desk\/[^\s]+/gi, "");
-}
+var DARK_WEB_CSS = ":root { color-scheme: dark !important; } html, body { background-color: #111111 !important; }";
+var WEB_BG_DARK = "#111111";
+var WEB_BG_LIGHT = "#ffffff";
 function normalizeUrl(raw) {
-  const trimmed = raw.trim();
-  if (/^https:\/\/gemini\.google\.com\/?$/i.test(trimmed)) {
-    return "https://gemini.google.com/app";
-  }
-  if (!trimmed) return "https://muse.ai";
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)) return "https://muse.ai";
-  if (trimmed.includes(".") && !trimmed.includes(" ")) {
-    return `https://${trimmed}`;
-  }
-  return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
+  return normalizeAccountUrl(raw);
+}
+function accountQuotaChanged(account, label) {
+  return Boolean(account) && account.quotaLabel !== label;
 }
 function isPlaceholderAccountName(name) {
   const t = name.trim();
@@ -4173,6 +5426,22 @@ var ViewManager = class {
   prewarmTimers = [];
   prewarmTriggered = false;
   popoutWindows = /* @__PURE__ */ new Set();
+  popoutAccountByWindow = /* @__PURE__ */ new Map();
+  tabSpawnInFlight = /* @__PURE__ */ new Map();
+  /** Save paths of downloads this app actually started (download:open
+   *  must never open an arbitrary renderer-supplied path/executable). */
+  knownDownloadPaths = /* @__PURE__ */ new Set();
+  isKnownDownload(savePath) {
+    return Boolean(savePath) && this.knownDownloadPaths.has(savePath);
+  }
+  /** Every embedded webContents (account tabs, popouts, auth popups) that
+   *  must follow the app theme; darkCssKeys tracks its injected fallback. */
+  themedContents = /* @__PURE__ */ new Set();
+  darkCssKeys = /* @__PURE__ */ new Map();
+  darkCssPending = /* @__PURE__ */ new Set();
+  /** Bumped on every main-frame navigation: an insertCSS that resolves
+   *  after navigation belongs to the old document and must not be kept. */
+  darkCssGen = /* @__PURE__ */ new Map();
   stageBounds = { x: 0, y: 0, width: 0, height: 0 };
   overlayVisible = false;
   hibernateTimer = null;
@@ -4191,21 +5460,125 @@ var ViewManager = class {
     this.onStateChanged = onStateChanged;
     for (const acct of this.store.getAccounts()) {
       this.runtime.set(acct.id, this.createDefaultRuntime(acct));
-      if (acct.avatarUrl && (!acct.accentHexLight || !acct.accentHexDark)) {
-        const extracted = extractAccentFromDataUrl(acct.avatarUrl);
+    }
+    const accentQueue = this.store.getAccounts().filter(
+      (a) => a.avatarUrl && (!a.accentHexLight || !a.accentHexDark)
+    );
+    accentQueue.forEach((acct, idx) => {
+      const timer = setTimeout(() => {
+        if (this.mainWindow.isDestroyed()) return;
+        const cur = this.store.getAccount(acct.id);
+        if (!cur?.avatarUrl || cur.accentHexLight && cur.accentHexDark) return;
+        const extracted = extractAccentFromDataUrl(cur.avatarUrl);
         if (extracted) {
           this.store.updateAccount(acct.id, {
             accentHexLight: extracted.lightHex,
             accentHexDark: extracted.darkHex
           });
+          this.emitSnapshot();
+        }
+      }, 6e3 + idx * 120);
+      timer.unref?.();
+      this.prewarmTimers.push(timer);
+    });
+    this.hibernateTimer = setInterval(() => this.runAutoHibernate(), 6e4);
+    this.metricsTimer = setInterval(() => this.refreshMemoryMetrics(), 3e4);
+    this.cooldownTimer = setInterval(() => this.checkCooldowns(), 3e4);
+    this.profilePollTimer = setInterval(() => this.pollVisibleAccountProfiles(), 3e4);
+    this.applyNativeThemeSource();
+    import_electron8.nativeTheme.on("updated", () => {
+      this.applyThemeToAllViews();
+      this.emitSnapshot();
+    });
+  }
+  resolvedTheme() {
+    const theme = this.store.getSettings().theme;
+    if (theme === "system") return import_electron8.nativeTheme.shouldUseDarkColors ? "dark" : "light";
+    return theme;
+  }
+  webBackground() {
+    return this.resolvedTheme() === "dark" ? WEB_BG_DARK : WEB_BG_LIGHT;
+  }
+  applyNativeThemeSource() {
+    const theme = this.store.getSettings().theme;
+    if (import_electron8.nativeTheme.themeSource !== theme) import_electron8.nativeTheme.themeSource = theme;
+  }
+  /** Inject/remove the dark fallback CSS on one embedded page. Idempotent:
+   *  the stored key dedupes repeat calls (dom-ready + in-page nav + switch). */
+  applyThemeToContents(wc) {
+    if (wc.isDestroyed()) return;
+    if (isVerificationUrl(wc.getURL())) {
+      const key = this.darkCssKeys.get(wc.id);
+      if (key) {
+        this.darkCssKeys.delete(wc.id);
+        void wc.removeInsertedCSS(key).catch(() => void 0);
+      }
+      return;
+    }
+    if (this.resolvedTheme() === "dark") {
+      if (this.darkCssKeys.has(wc.id) || this.darkCssPending.has(wc.id)) return;
+      const gen = this.darkCssGen.get(wc.id) ?? 0;
+      this.darkCssPending.add(wc.id);
+      wc.insertCSS(DARK_WEB_CSS).then((key) => {
+        this.darkCssPending.delete(wc.id);
+        if (wc.isDestroyed() || this.resolvedTheme() !== "dark" || (this.darkCssGen.get(wc.id) ?? 0) !== gen) {
+          if (!wc.isDestroyed()) {
+            void wc.removeInsertedCSS(key).catch(() => void 0);
+            if (this.resolvedTheme() === "dark") this.applyThemeToContents(wc);
+          }
+          return;
+        }
+        this.darkCssKeys.set(wc.id, key);
+      }).catch(() => {
+        this.darkCssPending.delete(wc.id);
+      });
+    } else {
+      const key = this.darkCssKeys.get(wc.id);
+      if (!key) return;
+      this.darkCssKeys.delete(wc.id);
+      void wc.removeInsertedCSS(key).catch(() => void 0);
+    }
+  }
+  /** Track an embedded webContents so theme + fallback CSS stay applied
+   *  across navigations and live theme switches. */
+  registerThemedContents(wc) {
+    if (this.themedContents.has(wc)) return;
+    this.themedContents.add(wc);
+    wc.once("destroyed", () => {
+      this.themedContents.delete(wc);
+      this.darkCssKeys.delete(wc.id);
+      this.darkCssPending.delete(wc.id);
+      this.darkCssGen.delete(wc.id);
+    });
+    wc.on("did-navigate", () => {
+      this.darkCssKeys.delete(wc.id);
+      this.darkCssGen.set(wc.id, (this.darkCssGen.get(wc.id) ?? 0) + 1);
+    });
+    wc.on("dom-ready", () => this.applyThemeToContents(wc));
+    wc.on("did-navigate-in-page", () => this.applyThemeToContents(wc));
+    this.applyThemeToContents(wc);
+  }
+  /** Re-theme everything already open: view/window backgrounds (no white
+   *  flash behind a loading or switching page) + fallback CSS. */
+  applyThemeToAllViews() {
+    const bg = this.webBackground();
+    for (const group of this.accountTabs.values()) {
+      for (const tab of group.tabs) {
+        try {
+          tab.view.setBackgroundColor(bg);
+        } catch {
         }
       }
     }
-    this.hibernateTimer = setInterval(() => this.runAutoHibernate(), 6e4);
-    this.metricsTimer = setInterval(() => this.refreshMemoryMetrics(), 1e4);
-    this.cooldownTimer = setInterval(() => this.checkCooldowns(), 3e4);
-    this.profilePollTimer = setInterval(() => this.pollVisibleAccountProfiles(), 3e4);
-    import_electron8.nativeTheme.on("updated", () => this.emitSnapshot());
+    for (const win of this.popoutWindows) {
+      if (!win.isDestroyed()) win.setBackgroundColor(bg);
+    }
+    if (!this.mainWindow.isDestroyed() && !this.getWindowFlags().micaActive) {
+      this.mainWindow.setBackgroundColor(
+        this.resolvedTheme() === "dark" ? WEB_BG_DARK : "#EDEDED"
+      );
+    }
+    for (const wc of this.themedContents) this.applyThemeToContents(wc);
   }
   createDefaultRuntime(account) {
     return {
@@ -4382,7 +5755,7 @@ var ViewManager = class {
             this.emitSnapshot();
           });
         }
-      }, 1200 + idx * 1500);
+      }, 2500 + idx * 3e3);
       this.prewarmTimers.push(timer);
     });
     return session3.openAccountIds.length > 0;
@@ -4445,6 +5818,31 @@ var ViewManager = class {
     if (rt && (rt.hasUnread || (rt.unreadCount ?? 0) > 0)) {
       rt.hasUnread = false;
       rt.unreadCount = 0;
+      this.updateOsBadge();
+    }
+  }
+  /** Total unread across non-muted accounts (sidebar badge semantics). */
+  totalUnread() {
+    let total = 0;
+    for (const acct of this.store.getAccounts()) {
+      if (acct.muted) continue;
+      total += this.runtime.get(acct.id)?.unreadCount ?? 0;
+    }
+    return total;
+  }
+  /** macOS dock / Linux launcher badge; Windows uses tray tooltip+flash. */
+  updateOsBadge() {
+    try {
+      import_electron8.app.setBadgeCount(this.totalUnread());
+    } catch {
+    }
+  }
+  /** Lock: hide popout windows so account pages aren't visible unlocked. */
+  setPopoutsVisible(visible) {
+    for (const win of this.popoutWindows) {
+      if (win.isDestroyed()) continue;
+      if (visible) win.show();
+      else win.hide();
     }
   }
   /**
@@ -4469,9 +5867,14 @@ var ViewManager = class {
     if (now - (this.lastActivityCountAt.get(accountId) ?? 0) < 2e4) return;
     this.lastActivityCountAt.set(accountId, now);
     rt.hasUnread = true;
-    rt.unreadCount = Math.min(99, (rt.unreadCount ?? 0) + 1);
+    rt.unreadCount = Math.min(999, (rt.unreadCount ?? 0) + 1);
+    this.updateOsBadge();
+    if (process.platform === "win32" && !windowFocused && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.flashFrame(true);
+    }
     this.emitSnapshot();
     const settings = this.store.getSettings();
+    if (this.getWindowFlags().isLocked) return;
     if (settings.muteNotifications || account.muted) return;
     if (now - (this.lastNotifyAt.get(accountId) ?? 0) < 6e4) return;
     this.lastNotifyAt.set(accountId, now);
@@ -4505,8 +5908,9 @@ var ViewManager = class {
   }
   /** Quota/reset label from explicit in-page text; absent = unknown. */
   async refreshQuota(accountId, force = false) {
+    if (!force && !this.isAccountVisible(accountId)) return;
     const now = Date.now();
-    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 3e5) return;
+    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 9e5) return;
     const tab = this.getActiveTab(accountId);
     if (!tab || tab.loading || tab.view.webContents.isDestroyed()) return;
     this.lastQuotaAt.set(accountId, now);
@@ -4520,8 +5924,12 @@ var ViewManager = class {
       if (rt) {
         rt.quotaCheckedAt = now;
         if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
-        if (label) {
-          this.store.updateAccount(accountId, { quotaLabel: label, quotaCheckedAt: now });
+        if (label && accountQuotaChanged(this.store.getAccount(accountId), label)) {
+          this.store.updateAccount(
+            accountId,
+            { quotaLabel: label, quotaCheckedAt: now },
+            { touch: false }
+          );
         }
         this.emitSnapshot();
       }
@@ -4547,14 +5955,29 @@ var ViewManager = class {
     if (this.registeredSessions.has(partition)) return;
     this.registeredSessions.add(partition);
     const ses = import_electron8.session.fromPartition(partition);
+    const cleanUa = cleanUserAgent(ses.getUserAgent());
     try {
-      ses.setUserAgent(cleanUserAgent(ses.getUserAgent()), "zh-CN,zh,en-US,en");
+      ses.setUserAgent(cleanUa, "zh-CN,zh,en-US,en");
     } catch {
     }
+    try {
+      ses.webRequest.onBeforeSendHeaders((details, callback) => {
+        callback({
+          requestHeaders: alignClientHintHeaders(details.requestHeaders, cleanUa)
+        });
+      });
+    } catch {
+    }
+    const notificationsAllowed = () => {
+      const acct = this.store.getAccount(accountId);
+      return !this.store.getSettings().muteNotifications && !acct?.muted && !this.getWindowFlags().isLocked;
+    };
     ses.setPermissionRequestHandler((_wc, permission, callback) => {
-      callback(permission === "notifications");
+      callback(permission === "notifications" && notificationsAllowed());
     });
-    ses.setPermissionCheckHandler((_wc, permission) => permission === "notifications");
+    ses.setPermissionCheckHandler(
+      (_wc, permission) => permission === "notifications" && notificationsAllowed()
+    );
     ses.cookies.on("changed", () => {
       if (this.applyingSessions.has(accountId)) return;
       const acct = this.store.getAccount(accountId);
@@ -4568,8 +5991,10 @@ var ViewManager = class {
       }, 5e3));
     });
     ses.on("will-download", (_event, item) => {
-      const id = import_node_crypto4.default.randomUUID();
+      const id = import_node_crypto5.default.randomUUID();
       const sendUpdate = (state) => {
+        const sp = item.getSavePath();
+        if (sp) this.knownDownloadPaths.add(sp);
         if (this.mainWindow.isDestroyed()) return;
         const payload = {
           id,
@@ -4652,34 +6077,58 @@ var ViewManager = class {
     });
   }
   configurePopupRouting(wc, partition, ownerWindow, accountId) {
-    wc.setWindowOpenHandler(({ url }) => {
+    wc.setWindowOpenHandler(({ url, features }) => {
       if (url.startsWith("mailto:") || url.startsWith("tel:")) {
         void import_electron8.shell.openExternal(url);
         return { action: "deny" };
       }
-      const isAuthLike = /oauth|login|signin|auth|accounts\.google|facebook|appleid|weixin|dingtalk|feishu/i.test(
+      if (!/^https?:\/\//i.test(url) && url !== "about:blank") {
+        return { action: "deny" };
+      }
+      const isAuthLike = /oauth|login|signin|auth|accounts\.google|facebook|appleid|weixin|dingtalk|feishu|challenges\.cloudflare|hcaptcha|recaptcha/i.test(
         url
       );
+      const feat = (name) => {
+        const m = new RegExp(`(?:^|,)\\s*${name}=(\\d+)`).exec(features || "");
+        return m ? Number(m[1]) : void 0;
+      };
+      const clamp2 = (v, lo, hi, dflt) => Math.min(hi, Math.max(lo, v ?? dflt));
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
-          width: isAuthLike ? 540 : 1120,
-          height: isAuthLike ? 720 : 780,
+          width: clamp2(feat("width"), 360, 1400, isAuthLike ? 540 : 1120),
+          height: clamp2(feat("height"), 420, 1e3, isAuthLike ? 720 : 780),
+          show: true,
           autoHideMenuBar: true,
+          backgroundColor: this.webBackground(),
           parent: ownerWindow,
           webPreferences: {
+            // Same per-account partition: cookies/storage (incl. any
+            // verification clearance cookie) stay inside this account,
+            // and window.opener/postMessage keep working because this
+            // is a real child window, not a re-navigation. No identity
+            // hook in popups — auth/verification pages run untouched
+            // except the passkey-autofill guard preload, without which
+            // OAuth login popups pop the Windows passkey dialog on
+            // load/focus (conditional mediation; see passkeyGuard.ts).
             partition,
             contextIsolation: true,
             nodeIntegration: false,
-            sandbox: true
+            sandbox: true,
+            spellcheck: true,
+            ...import_node_fs3.default.existsSync(import_node_path3.default.join(__dirname, "passkeyGuardPreload.js")) ? { preload: import_node_path3.default.join(__dirname, "passkeyGuardPreload.js") } : {}
           }
         }
       };
     });
     wc.on("did-create-window", (popupWindow) => {
       popupWindow.setMenuBarVisibility(false);
+      popupWindow.setBackgroundColor(this.webBackground());
       const popWc = popupWindow.webContents;
       popWc.setUserAgent(cleanUserAgent(popWc.getUserAgent()));
+      this.registerThemedContents(popWc);
+      this.popoutWindows.add(popupWindow);
+      popupWindow.on("closed", () => this.popoutWindows.delete(popupWindow));
       this.configurePopupRouting(popWc, partition, popupWindow, accountId);
     });
   }
@@ -4699,7 +6148,7 @@ var ViewManager = class {
       }
     });
     const tab = {
-      id: import_node_crypto4.default.randomUUID(),
+      id: import_node_crypto5.default.randomUUID(),
       spawnedAt: Date.now(),
       view,
       title: account.name,
@@ -4708,10 +6157,12 @@ var ViewManager = class {
       hadAuthenticatedPage: false
     };
     const wc = view.webContents;
+    view.setBackgroundColor(this.webBackground());
+    this.registerThemedContents(wc);
     wc.setUserAgent(cleanUserAgent(wc.getUserAgent()));
     wc.setAudioMuted(account.muted);
     wc.setZoomFactor(account.zoomFactor || 1);
-    wc.setBackgroundThrottling(false);
+    wc.setBackgroundThrottling(!this.isAccountVisible(account.id));
     this.configurePopupRouting(wc, partition, this.mainWindow, account.id);
     this.attachInputShortcuts(wc, account.id);
     let crashReloads = 0;
@@ -4746,6 +6197,8 @@ var ViewManager = class {
     const syncNav = () => {
       if (wc.isDestroyed()) return;
       const currentUrl = wc.getURL() || tab.url;
+      if (currentUrl === tab.url && tab.navSynced) return;
+      tab.navSynced = true;
       tab.url = currentUrl;
       const rt = this.runtime.get(account.id);
       if (!rt) return;
@@ -4766,6 +6219,7 @@ var ViewManager = class {
     };
     wc.on("did-start-loading", () => {
       tab.loading = true;
+      tab.navSynced = false;
       const rt = this.runtime.get(account.id);
       if (rt && isActiveTab()) {
         rt.status = "loading";
@@ -4799,6 +6253,7 @@ var ViewManager = class {
         rt.errorMessage = `${errorDescription} (${errorCode}) \xB7 ${validatedURL}`;
       }
       this.syncTabListToRuntime(account.id);
+      this.syncLayout();
       this.emitSnapshot();
     });
     wc.on("did-navigate", () => syncNav());
@@ -4838,10 +6293,20 @@ var ViewManager = class {
     });
     view.setVisible(false);
     this.mainWindow.contentView.addChildView(view);
-    void wc.loadURL(tab.url);
+    void wc.loadURL(tab.url).catch(() => {
+    });
     return tab;
   }
   async ensureAccountHasTab(account) {
+    const inFlight = this.tabSpawnInFlight.get(account.id);
+    if (inFlight) return inFlight;
+    const promise = this.spawnAccountTabs(account).finally(() => {
+      this.tabSpawnInFlight.delete(account.id);
+    });
+    this.tabSpawnInFlight.set(account.id, promise);
+    return promise;
+  }
+  async spawnAccountTabs(account) {
     const existingGroup = this.accountTabs.get(account.id);
     if (existingGroup && existingGroup.tabs.length > 0) {
       return existingGroup.tabs.find((t) => t.id === existingGroup.activeTabId) ?? existingGroup.tabs[0];
@@ -4889,7 +6354,7 @@ var ViewManager = class {
         if (!this.accountTabs.has(acct.id)) {
           void this.ensureAccountHasTab(acct);
         }
-      }, 2e3 + idx * 2500);
+      }, 6e3 + idx * 4e3);
       this.prewarmTimers.push(timer);
     });
   }
@@ -5322,9 +6787,16 @@ var ViewManager = class {
       if (url) {
         const active = this.getActiveTab(account.id);
         if (active && !active.view.webContents.isDestroyed()) {
-          void active.view.webContents.loadURL(normalizeUrl(url));
+          void active.view.webContents.loadURL(normalizeUrl(url)).catch(() => {
+          });
         }
       }
+      return;
+    }
+    if (group.tabs.length >= 12) {
+      group.activeTabId = group.tabs[group.tabs.length - 1].id;
+      this.syncLayout();
+      this.emitSnapshot();
       return;
     }
     const tab = await this.spawnTabView(account, url || account.url);
@@ -5392,7 +6864,8 @@ var ViewManager = class {
     const { x, y, width, height } = this.stageBounds;
     const canShow = !this.overlayVisible && width > 40 && height > 40;
     for (const [acctId, group] of this.accountTabs.entries()) {
-      const acctVisible = canShow && visibleIds.has(acctId);
+      const rt = this.runtime.get(acctId);
+      const acctVisible = canShow && visibleIds.has(acctId) && rt?.status !== "error";
       for (const tab of group.tabs) {
         const isActiveTab = tab.id === group.activeTabId;
         if (!acctVisible || !isActiveTab) {
@@ -5415,8 +6888,16 @@ var ViewManager = class {
         }
         if (split.enabled && split.primaryId && split.secondaryId && split.primaryId !== split.secondaryId) {
           const dividerGap = 8;
-          const leftWidth = Math.max(160, Math.floor((width - dividerGap) * split.ratio));
-          const rightWidth = Math.max(160, width - dividerGap - leftWidth);
+          const ratio = Math.min(0.8, Math.max(
+            0.2,
+            Number.isFinite(split.ratio) ? split.ratio : 0.5
+          ));
+          const usable = Math.max(0, width - dividerGap);
+          const leftWidth = Math.min(
+            usable,
+            Math.max(Math.min(160, usable), Math.floor(usable * ratio))
+          );
+          const rightWidth = Math.max(0, usable - leftWidth);
           if (acctId === split.primaryId) {
             tab.view.setBounds({ x, y, width: leftWidth, height });
           } else {
@@ -5430,11 +6911,12 @@ var ViewManager = class {
     }
   }
   setStageBounds(bounds) {
+    const finite = (v, fallback) => Number.isFinite(v) ? Math.round(v) : fallback;
     this.stageBounds = {
-      x: Math.round(bounds.x),
-      y: Math.round(bounds.y),
-      width: Math.round(bounds.width),
-      height: Math.round(bounds.height)
+      x: finite(bounds.x, this.stageBounds.x),
+      y: finite(bounds.y, this.stageBounds.y),
+      width: Math.max(0, finite(bounds.width, this.stageBounds.width)),
+      height: Math.max(0, finite(bounds.height, this.stageBounds.height))
     };
     this.syncLayout();
   }
@@ -5545,6 +7027,7 @@ var ViewManager = class {
       height: 780,
       title: `AI Pro \xB7 ${account.note?.trim() || account.name}`,
       autoHideMenuBar: true,
+      backgroundColor: this.webBackground(),
       webPreferences: {
         partition,
         contextIsolation: true,
@@ -5555,6 +7038,7 @@ var ViewManager = class {
       }
     });
     const wc = win.webContents;
+    this.registerThemedContents(wc);
     wc.setUserAgent(cleanUserAgent(wc.getUserAgent()));
     wc.setAudioMuted(account.muted);
     wc.setZoomFactor(account.zoomFactor || 1);
@@ -5565,8 +7049,13 @@ var ViewManager = class {
       }
     });
     this.popoutWindows.add(win);
-    win.on("closed", () => this.popoutWindows.delete(win));
-    void win.loadURL(normalizeUrl(targetUrl));
+    this.popoutAccountByWindow.set(win, account.id);
+    win.on("closed", () => {
+      this.popoutWindows.delete(win);
+      this.popoutAccountByWindow.delete(win);
+    });
+    void win.loadURL(normalizeUrl(targetUrl)).catch(() => {
+    });
   }
   async activateAccount(id, pane) {
     const account = this.store.getAccount(id);
@@ -5575,12 +7064,17 @@ var ViewManager = class {
     const split = this.store.getSplit();
     if (pane === "secondary") {
       const primaryId = split.primaryId && split.primaryId !== id ? split.primaryId : this.store.getAll().activeAccountId;
-      this.store.updateSplit({
-        enabled: true,
-        primaryId: primaryId && primaryId !== id ? primaryId : id,
-        secondaryId: id,
-        focusedPane: "secondary"
-      });
+      if (!primaryId || primaryId === id) {
+        this.store.setActiveAccountId(id);
+        this.store.updateSplit({ enabled: false, primaryId: id, secondaryId: null });
+      } else {
+        this.store.updateSplit({
+          enabled: true,
+          primaryId,
+          secondaryId: id,
+          focusedPane: "secondary"
+        });
+      }
     } else if (split.enabled) {
       if (split.secondaryId === id) {
         this.store.updateSplit({ focusedPane: "secondary" });
@@ -5649,7 +7143,8 @@ var ViewManager = class {
     this.emitSnapshot();
   }
   async setSplitRatio(ratio) {
-    this.store.updateSplit({ ratio });
+    const clamped = Number.isFinite(ratio) ? Math.min(0.8, Math.max(0.2, ratio)) : 0.5;
+    this.store.updateSplit({ ratio: clamped });
     this.syncLayout();
     this.emitSnapshot();
   }
@@ -5736,7 +7231,7 @@ var ViewManager = class {
         }
       }
       const rt = this.runtime.get(acctId);
-      if (rt && totalMB > 0 && rt.memoryMB !== totalMB) {
+      if (rt && totalMB > 0 && Math.abs((rt.memoryMB ?? 0) - totalMB) >= 5) {
         rt.memoryMB = totalMB;
         changed = true;
       }
@@ -5750,7 +7245,7 @@ var ViewManager = class {
     let updated = false;
     for (const acct of this.store.getAccounts()) {
       if (acct.cooldownUntil && acct.cooldownUntil <= now) {
-        this.store.updateAccount(acct.id, { cooldownUntil: null, cooldownLabel: "" });
+        this.store.updateAccount(acct.id, { cooldownUntil: null, cooldownLabel: "" }, { touch: false });
         updated = true;
       }
     }
@@ -5799,10 +7294,13 @@ var ViewManager = class {
         profileNameConfidence: account.customName ? account.profileNameConfidence : void 0
       });
     }
-    const activeTab = this.getActiveTab(id);
-    if (activeTab && !activeTab.view.webContents.isDestroyed()) {
-      activeTab.hadAuthenticatedPage = false;
-      void activeTab.view.webContents.loadURL(normalizeUrl(account.url));
+    this.store.updateAccount(id, { profileSyncedAt: void 0 }, { touch: false });
+    const group = this.accountTabs.get(id);
+    for (const tab of group?.tabs ?? []) {
+      if (tab.view.webContents.isDestroyed()) continue;
+      tab.hadAuthenticatedPage = false;
+      void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => {
+      });
     }
     this.emitSnapshot();
   }
@@ -5836,7 +7334,7 @@ var ViewManager = class {
     }));
   }
   sessionHash(cookies) {
-    return import_node_crypto4.default.createHash("sha256").update(canonicalSessionCookies(cookies)).digest("hex");
+    return import_node_crypto5.default.createHash("sha256").update(canonicalSessionCookies(cookies)).digest("hex");
   }
   /** Cookie change -> bump session updatedAt + dirty flag if content
    *  really changed (drives auto-sync upload of the fresh login). */
@@ -5961,7 +7459,8 @@ var ViewManager = class {
               url: `https://${host}${cookie.path || "/"}`,
               name: cookie.name,
               value: cookie.value,
-              domain: cookie.domain,
+              // Leading dot = domain cookie; otherwise host-only.
+              ...cookie.domain.startsWith(".") ? { domain: cookie.domain } : {},
               path: cookie.path || "/",
               secure: cookie.secure,
               httpOnly: cookie.httpOnly,
@@ -5980,12 +7479,13 @@ var ViewManager = class {
           });
           this.store.updateAccount(account.id, {
             sessionLastSyncedAt: Date.now()
-          });
+          }, { touch: false });
           await this.applySyncedLocalStorage(account, syncSession);
           const tab = this.getActiveTab(account.id);
           if (tab && !tab.view.webContents.isDestroyed()) {
             tab.hadAuthenticatedPage = false;
-            void tab.view.webContents.loadURL(normalizeUrl(account.url));
+            void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => {
+            });
           }
           const rt = this.runtime.get(account.id);
           if (rt) {
@@ -6039,10 +7539,8 @@ var ViewManager = class {
     if (!account) return { ok: false, error: "\u8D26\u53F7\u4E0D\u5B58\u5728" };
     const platform = accountPlatform(account);
     const def = PLATFORM_REGISTRY.find((p) => p.id === platform);
-    let homeUrl;
     try {
-      const u = new URL(account.url);
-      homeUrl = `${u.protocol}//${u.hostname}/`;
+      new URL(account.url);
     } catch {
       return { ok: false, error: "\u8D26\u53F7\u7F51\u5740\u65E0\u6548\uFF0C\u65E0\u6CD5\u786E\u5B9A Cookie \u57DF\u540D" };
     }
@@ -6055,31 +7553,47 @@ var ViewManager = class {
         error: skipped > 0 ? `\u89E3\u6790\u5230\u7684 ${skipped} \u6761 Cookie \u57DF\u540D\u4E0D\u5C5E\u4E8E\u8BE5\u5E73\u53F0\uFF0C\u5DF2\u5168\u90E8\u8DF3\u8FC7` : "\u672A\u89E3\u6790\u5230 Cookie\uFF0C\u8BF7\u7C98\u8D34 Cookie \u8BF7\u6C42\u5934\u3001cookies.txt \u6216 JSON \u6570\u7EC4"
       };
     }
+    const count = await this.applyImportedCookies(accountId, cookies);
+    if (count === 0) return { ok: false, skipped, error: "Cookie \u5199\u5165\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u683C\u5F0F" };
+    return { ok: true, count, skipped };
+  }
+  /**
+   * Write already-parsed, domain-filtered cookies into ONLY this
+   * account's isolated partition (叠号 .maam import). Values are never
+   * persisted to config, logged, or exported. Reloads a live tab so
+   * the imported login state takes effect immediately.
+   */
+  async applyImportedCookies(accountId, cookies) {
+    const account = this.store.getAccount(accountId);
+    if (!account || cookies.length === 0) return 0;
     const ses = import_electron8.session.fromPartition(this.getPartition(accountId));
     let count = 0;
     for (const cookie of cookies) {
       try {
         const host = cookie.domain.replace(/^\./, "");
         await ses.cookies.set({
-          url: `https://${host}/`,
+          url: `https://${host}${cookie.path || "/"}`,
           name: cookie.name,
           value: cookie.value,
-          domain: cookie.domain,
+          ...cookie.domain.startsWith(".") ? { domain: cookie.domain } : {},
           path: cookie.path || "/",
-          secure: cookie.secure || homeUrl.startsWith("https:"),
+          secure: cookie.secure || account.url.startsWith("https:"),
           httpOnly: cookie.httpOnly,
+          ...cookie.sameSite ? { sameSite: cookie.sameSite } : {},
           expirationDate: cookie.expirationDate ?? Math.floor(Date.now() / 1e3) + 180 * 24 * 3600
         });
         count += 1;
       } catch {
       }
     }
-    if (count === 0) return { ok: false, skipped, error: "Cookie \u5199\u5165\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u683C\u5F0F" };
-    const tab = this.getActiveTab(accountId);
-    if (tab && !tab.view.webContents.isDestroyed()) {
-      void tab.view.webContents.loadURL(normalizeUrl(account.url));
+    if (count > 0) {
+      const tab = this.getActiveTab(accountId);
+      if (tab && !tab.view.webContents.isDestroyed()) {
+        void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => {
+        });
+      }
     }
-    return { ok: true, count, skipped };
+    return count;
   }
   /**
    * Manual health check: probe each live view's login state (URL+DOM),
@@ -6131,26 +7645,43 @@ var ViewManager = class {
     this.store.deleteNote(id);
     this.emitSnapshot();
   }
-  dirSizeBytes(dir) {
+  /** Async recursive size: the old sync walk of the whole userData
+   *  tree (every account partition's cache, thousands of files) ran
+   *  on the main thread at startup and froze the window for seconds. */
+  async dirSizeBytes(dir) {
     let total = 0;
-    let entries;
-    try {
-      entries = import_node_fs3.default.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return 0;
-    }
-    for (const entry of entries) {
-      const full = import_node_path3.default.join(dir, entry.name);
-      try {
-        if (entry.isDirectory()) total += this.dirSizeBytes(full);
-        else if (entry.isFile()) total += import_node_fs3.default.statSync(full).size;
-      } catch {
+    const stack = [dir];
+    while (stack.length > 0) {
+      const batch = stack.splice(0, 16);
+      const listings = await Promise.all(batch.map(async (d) => {
+        try {
+          return await import_node_fs3.default.promises.readdir(d, { withFileTypes: true });
+        } catch {
+          return [];
+        }
+      }));
+      const files = [];
+      listings.forEach((entries, i) => {
+        for (const entry of entries) {
+          const full = import_node_path3.default.join(batch[i], entry.name);
+          if (entry.isDirectory()) stack.push(full);
+          else if (entry.isFile()) files.push(full);
+        }
+      });
+      for (let i = 0; i < files.length; i += 64) {
+        const sizes = await Promise.all(files.slice(i, i + 64).map(async (f) => {
+          try {
+            return (await import_node_fs3.default.promises.stat(f)).size;
+          } catch {
+            return 0;
+          }
+        }));
+        total += sizes.reduce((a, b) => a + b, 0);
       }
     }
     return total;
   }
-  async getStorageUsage() {
-    const totalBytes = this.dirSizeBytes(import_electron8.app.getPath("userData"));
+  async cacheBytesOnly() {
     let cacheBytes = 0;
     try {
       cacheBytes += await import_electron8.session.defaultSession.getCacheSize();
@@ -6162,13 +7693,20 @@ var ViewManager = class {
       } catch {
       }
     }
+    return cacheBytes;
+  }
+  async getStorageUsage() {
+    const [totalBytes, cacheBytes] = await Promise.all([
+      this.dirSizeBytes(import_electron8.app.getPath("userData")),
+      this.cacheBytesOnly()
+    ]);
     return { totalBytes, cacheBytes };
   }
   /** Startup hygiene: per-account partitions duplicate each AI site's
    * JS/HTTP cache; auto-clear HTTP caches (login kept) past 500MB. */
   async autoCleanCacheIfHuge() {
     try {
-      const { cacheBytes } = await this.getStorageUsage();
+      const cacheBytes = await this.cacheBytesOnly();
       const cap = this.minimalCacheEnabled() ? 100 * 1024 * 1024 : 500 * 1024 * 1024;
       if (cacheBytes > cap) await this.clearAllCaches();
     } catch {
@@ -6177,12 +7715,12 @@ var ViewManager = class {
   /** Clear HTTP caches only; cookies / login state are kept. */
   async clearAllCaches() {
     try {
-      const before = (await this.getStorageUsage()).cacheBytes;
+      const before = await this.cacheBytesOnly();
       await import_electron8.session.defaultSession.clearCache();
       for (const acct of this.store.getAccounts()) {
         await this.clearSessionCache(acct.id);
       }
-      const after = (await this.getStorageUsage()).cacheBytes;
+      const after = await this.cacheBytesOnly();
       return { ok: true, freedBytes: Math.max(0, before - after) };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : "\u6E05\u7406\u7F13\u5B58\u5931\u8D25" };
@@ -6243,13 +7781,17 @@ var ViewManager = class {
       if (prev.url !== updated.url) {
         const active = this.getActiveTab(id);
         if (active && !active.view.webContents.isDestroyed()) {
-          void active.view.webContents.loadURL(updated.url);
+          void active.view.webContents.loadURL(updated.url).catch(() => {
+          });
         }
       }
     }
     this.emitSnapshot();
   }
   async deleteAccount(id) {
+    for (const [win, acctId] of [...this.popoutAccountByWindow.entries()]) {
+      if (acctId === id && !win.isDestroyed()) win.close();
+    }
     this.hibernateAccount(id);
     this.runtime.delete(id);
     this.store.deleteAccount(id);
@@ -6310,10 +7852,16 @@ var ViewManager = class {
     const normalized = normalizeUrl(url);
     const activeTab = this.getActiveTab(targetId);
     if (activeTab && !activeTab.view.webContents.isDestroyed()) {
-      void activeTab.view.webContents.loadURL(normalized);
+      void activeTab.view.webContents.loadURL(normalized).catch(() => {
+      });
     } else {
-      this.store.updateAccount(targetId, { url: normalized });
-      void this.activateAccount(targetId);
+      void this.activateAccount(targetId).then(() => {
+        const tab = this.getActiveTab(targetId);
+        if (tab && !tab.view.webContents.isDestroyed()) {
+          void tab.view.webContents.loadURL(normalized).catch(() => {
+          });
+        }
+      });
     }
   }
   setZoom(mode, accountId) {
@@ -6323,7 +7871,7 @@ var ViewManager = class {
     if (!account) return;
     const current = account.zoomFactor || 1;
     const next = mode === "reset" ? 1 : mode === "in" ? Math.min(2, Math.round((current + 0.1) * 10) / 10) : Math.max(0.5, Math.round((current - 0.1) * 10) / 10);
-    this.store.updateAccount(targetId, { zoomFactor: next });
+    this.store.updateAccount(targetId, { zoomFactor: next }, { touch: false });
     const group = this.accountTabs.get(targetId);
     if (group) {
       for (const tab of group.tabs) {
@@ -6340,7 +7888,7 @@ var ViewManager = class {
     const account = this.store.getAccount(targetId);
     if (!account) return;
     const nextMuted = !account.muted;
-    this.store.updateAccount(targetId, { muted: nextMuted });
+    this.store.updateAccount(targetId, { muted: nextMuted }, { touch: false });
     const group = this.accountTabs.get(targetId);
     if (group) {
       for (const tab of group.tabs) {
@@ -6379,6 +7927,10 @@ var ViewManager = class {
     }
   }
   async applyGlobalSettings(prevSettings, nextSettings) {
+    if (prevSettings.theme !== nextSettings.theme) {
+      this.applyNativeThemeSource();
+      this.applyThemeToAllViews();
+    }
     if (prevSettings.globalProxyUrl !== nextSettings.globalProxyUrl) {
       for (const acct of this.store.getAccounts()) {
         if (!acct.proxyUrl.trim() && this.accountTabs.has(acct.id)) {
@@ -6396,9 +7948,9 @@ var ViewManager = class {
     for (const acct of all.accounts) {
       runtimeObj[acct.id] = this.getOrInitRuntime(acct);
     }
-    const resolvedTheme = all.settings.theme === "system" ? import_electron8.nativeTheme.shouldUseDarkColors ? "dark" : "light" : all.settings.theme;
+    const resolvedTheme = this.resolvedTheme();
     const flags = this.getWindowFlags();
-    const { webdavPasswordEnc, syncPasswordEnc, nasTokenEnc, ...restSettings } = all.settings;
+    const { webdavPasswordEnc, syncPasswordEnc, nasTokenEnc, pinHash, ...restSettings } = all.settings;
     return {
       accounts: all.accounts,
       runtime: runtimeObj,
@@ -6410,7 +7962,10 @@ var ViewManager = class {
         nasTokenEnc: "",
         hasWebdavPassword: Boolean(webdavPasswordEnc || all.settings.webdavPassword),
         hasSyncPassword: Boolean(syncPasswordEnc),
-        hasNasToken: Boolean(nasTokenEnc)
+        hasNasToken: Boolean(nasTokenEnc),
+        // Renderer only needs to know a PIN exists, never its hash
+        // (a 4-digit PIN hash is trivially brute-forced offline).
+        pinHash: pinHash ? "set" : ""
       },
       extensions: all.extensions ?? [],
       notes: all.notes ?? [],
@@ -6461,11 +8016,13 @@ var ViewManager = class {
     const settings = this.store.getSettings();
     const visibleCount = Math.max(1, this.getVisibleIds().length);
     const MAX_LIVE_ACCOUNTS = settings.onlyKeepCurrentAlive ? visibleCount : Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
-    if (this.accountTabs.size < MAX_LIVE_ACCOUNTS) return;
+    const MAX_LIVE_TABS = Math.min(12, Math.max(6, MAX_LIVE_ACCOUNTS * 2));
+    const liveTabs = () => [...this.accountTabs.values()].reduce((n, g) => n + g.tabs.length, 0);
+    if (this.accountTabs.size < MAX_LIVE_ACCOUNTS && liveTabs() < MAX_LIVE_TABS) return;
     const visible = new Set(this.getVisibleIds());
     const candidates = this.store.getAccounts().filter((a) => a.id !== exceptId && !visible.has(a.id) && !a.pinned && this.accountTabs.has(a.id)).sort((a, b) => (this.runtime.get(a.id)?.lastActiveAt ?? 0) - (this.runtime.get(b.id)?.lastActiveAt ?? 0));
     for (const acct of candidates) {
-      if (this.accountTabs.size < MAX_LIVE_ACCOUNTS) break;
+      if (this.accountTabs.size < MAX_LIVE_ACCOUNTS && liveTabs() < MAX_LIVE_TABS) break;
       this.hibernateAccount(acct.id);
     }
   }
@@ -6510,6 +8067,12 @@ var ViewManager = class {
 
 // electron/main.ts
 import_electron9.app.setName("AI Pro");
+process.on("unhandledRejection", (reason) => {
+  console.error("[main] unhandledRejection:", reason);
+});
+process.on("uncaughtException", (err) => {
+  console.error("[main] uncaughtException:", err);
+});
 try {
   import_electron9.app.setPath("userData", import_node_path4.default.join(import_electron9.app.getPath("appData"), "MuseDesk"));
 } catch {
@@ -6533,6 +8096,8 @@ var updateService;
 var idleLockTimer = null;
 var isQuitting = false;
 var isLocked = false;
+var unlockFailures = 0;
+var unlockLockedUntil = 0;
 var micaActive = false;
 var isMiniMode = false;
 var preMiniState = null;
@@ -6606,7 +8171,18 @@ function lockMainApp() {
   if (!store?.getSettings().pinHash || isLocked) return;
   isLocked = true;
   viewManager?.setOverlayVisible(true);
+  viewManager?.setPopoutsVisible(false);
   viewManager?.emitSnapshot();
+  updateTray();
+}
+function unlockMainApp() {
+  isLocked = false;
+  unlockFailures = 0;
+  unlockLockedUntil = 0;
+  viewManager?.setOverlayVisible(false);
+  viewManager?.setPopoutsVisible(true);
+  viewManager?.emitSnapshot();
+  updateTray();
 }
 function applyMicaToWindow(win, enable) {
   if (process.platform !== "win32") return false;
@@ -6627,6 +8203,8 @@ function applyMicaToWindow(win, enable) {
 }
 function updateTray() {
   if (!tray || !mainWindow || mainWindow.isDestroyed()) return;
+  const unread = viewManager?.totalUnread() ?? 0;
+  tray.setToolTip(unread > 0 ? `AI Pro \u2014 ${unread > 99 ? "99+" : unread} \u6761\u65B0\u56DE\u590D` : "AI Pro \u2014 20+ AI \u5E73\u53F0\u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
   tray.setContextMenu(
     buildTrayMenu(
       mainWindow,
@@ -6641,7 +8219,8 @@ function updateTray() {
       () => {
         isQuitting = true;
         import_electron9.app.quit();
-      }
+      },
+      isLocked
     )
   );
 }
@@ -6650,14 +8229,39 @@ function createWindow() {
   migrateLegacySecret();
   const savedBounds = store.getWindowBounds();
   const settings = store.getSettings();
+  import_electron9.nativeTheme.themeSource = settings.theme;
   const isDark = settings.theme === "dark" || settings.theme === "system" && import_electron9.nativeTheme.shouldUseDarkColors;
   const iconPath = resolveAssetPath("icon.png");
   const appIcon = import_node_fs4.default.existsSync(iconPath) ? import_electron9.nativeImage.createFromPath(iconPath) : void 0;
+  const clampBounds = () => {
+    const width = Math.max(960, Math.min(3840, savedBounds.width || 1320));
+    const height = Math.max(620, Math.min(2160, savedBounds.height || 840));
+    if (typeof savedBounds.x !== "number" || typeof savedBounds.y !== "number") {
+      return { width, height, x: void 0, y: void 0 };
+    }
+    const display = import_electron9.screen.getDisplayMatching({
+      x: savedBounds.x,
+      y: savedBounds.y,
+      width,
+      height
+    });
+    const area = display.workArea;
+    const x = Math.min(
+      Math.max(savedBounds.x, area.x - width + 120),
+      area.x + area.width - 120
+    );
+    const y = Math.min(
+      Math.max(savedBounds.y, area.y),
+      area.y + area.height - 80
+    );
+    return { width, height, x, y };
+  };
+  const initialBounds = clampBounds();
   mainWindow = new import_electron9.BrowserWindow({
-    width: savedBounds.width || 1320,
-    height: savedBounds.height || 840,
-    x: savedBounds.x,
-    y: savedBounds.y,
+    width: initialBounds.width,
+    height: initialBounds.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
     minWidth: 960,
     minHeight: 620,
     // macOS: keep native traffic lights inset into our title bar;
@@ -6690,7 +8294,7 @@ function createWindow() {
     }),
     () => updateTray()
   );
-  void viewManager.autoCleanCacheIfHuge();
+  setTimeout(() => void viewManager?.autoCleanCacheIfHuge(), 25e3).unref?.();
   if (isLocked) {
     viewManager.setOverlayVisible(true);
   }
@@ -6732,7 +8336,10 @@ function createWindow() {
   mainWindow.webContents.on("did-finish-load", () => {
     rendererReloads = 0;
   });
-  mainWindow.on("focus", () => viewManager?.onWindowShown());
+  mainWindow.on("focus", () => {
+    mainWindow?.flashFrame(false);
+    viewManager?.onWindowShown();
+  });
   mainWindow.on("show", () => viewManager?.onWindowShown());
   mainWindow.on("restore", () => viewManager?.onWindowShown());
   mainWindow.on("close", (event) => {
@@ -6750,7 +8357,10 @@ function createWindow() {
   });
   mainWindow.on("hide", () => viewManager?.onWindowHidden());
   applyPowerSaveBlocker();
-  mainWindow.once("ready-to-show", () => {
+  let mainShown = false;
+  const showMainOnce = () => {
+    if (mainShown) return;
+    mainShown = true;
     mainWindow?.show();
     const activeId = store.getAll().activeAccountId;
     if (activeId) {
@@ -6765,6 +8375,11 @@ function createWindow() {
     }
     updateService.scheduleStartupCheck(settings.autoCheckUpdates);
     scheduleAutoSync();
+  };
+  mainWindow.once("ready-to-show", showMainOnce);
+  setTimeout(showMainOnce, 5e3).unref?.();
+  mainWindow.webContents.on("did-fail-load", (_e, _code, _desc, _url, isMainFrame) => {
+    if (isMainFrame) showMainOnce();
   });
   const isMac = process.platform === "darwin";
   const trayFile = isMac ? "tray-icon.png" : "tray-icon-win.png";
@@ -6824,7 +8439,8 @@ function createWindow() {
         { role: "zoom", label: "\u7F29\u653E" },
         { type: "separator" },
         { role: "front", label: "\u524D\u7F6E\u5168\u90E8\u7A97\u53E3" },
-        { role: "close", label: "\u5173\u95ED\u7A97\u53E3" }
+        // No Cmd+W accelerator: it closes the current sub-tab in-app.
+        { label: "\u5173\u95ED\u7A97\u53E3", click: () => mainWindow?.close() }
       ] }
     ]));
   }
@@ -6832,11 +8448,11 @@ function createWindow() {
   const devServerUrl = process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5173";
   const distIndex = import_node_path4.default.join(__dirname, "..", "dist", "index.html");
   if (!import_electron9.app.isPackaged && !import_node_fs4.default.existsSync(distIndex)) {
-    void mainWindow.loadURL(devServerUrl);
+    void mainWindow.loadURL(devServerUrl).catch((err) => console.error("[main] dev load failed", err));
   } else if (!import_electron9.app.isPackaged && process.argv.includes("--dev")) {
-    void mainWindow.loadURL(devServerUrl);
+    void mainWindow.loadURL(devServerUrl).catch((err) => console.error("[main] dev load failed", err));
   } else {
-    void mainWindow.loadFile(distIndex);
+    void mainWindow.loadFile(distIndex).catch((err) => console.error("[main] shell load failed", err));
   }
 }
 function encryptSecret(plain) {
@@ -6875,8 +8491,10 @@ function effectiveWebdavBase() {
   const settings = store.getSettings();
   const override = (settings.webdavUrl ?? "").trim();
   if (override) return override;
-  const host = (settings.webdavHost ?? "yuanyiwei.top").trim() || "yuanyiwei.top";
-  const port = settings.webdavPort || (settings.webdavHttps ? 5006 : 5005);
+  const host = (settings.webdavHost ?? "").trim().replace(/^https?:\/\//i, "").split("/")[0];
+  if (!host || /\s/.test(host)) return "";
+  const rawPort = Number(settings.webdavPort);
+  const port = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : settings.webdavHttps ? 5006 : 5005;
   const rawPath = (settings.webdavPath ?? "/").trim() || "/";
   const p = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
   return `${settings.webdavHttps ? "https" : "http"}://${host}:${port}${p}`;
@@ -6886,38 +8504,72 @@ function webdavFileUrl(fileName) {
   if (/\.json$/i.test(base)) return base;
   return `${base.replace(/\/+$/, "")}/${fileName}`;
 }
-async function syncHttp(url, method, headers, body) {
+var sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+async function syncHttp(url, method, headers, body, retries = 2) {
   if (!/^https?:\/\//i.test(url)) {
-    return { ok: false, status: 0, error: "\u540C\u6B65\u5730\u5740\u9700\u4EE5 http(s):// \u5F00\u5934" };
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2e4);
-  try {
-    const res = await fetch(url, {
-      method,
-      headers: {
-        ...headers,
-        ...body ? { "Content-Type": "application/json" } : {}
-      },
-      body,
-      signal: controller.signal
-    });
-    const text = method === "GET" ? await res.text() : void 0;
-    return {
-      ok: res.ok,
-      status: res.status,
-      text,
-      error: res.ok ? void 0 : `HTTP ${res.status}`
-    };
-  } catch (err) {
     return {
       ok: false,
       status: 0,
-      error: err instanceof Error ? err.message : "\u540C\u6B65\u8BF7\u6C42\u5931\u8D25"
+      error: friendlySyncError({
+        raw: "\u540C\u6B65\u5730\u5740\u9700\u4EE5 http(s):// \u5F00\u5934",
+        mode: isNasServiceMode() ? "nas-service" : "webdav"
+      })
     };
-  } finally {
-    clearTimeout(timer);
   }
+  let last = {
+    ok: false,
+    status: 0,
+    error: friendlySyncError({ mode: isNasServiceMode() ? "nas-service" : "webdav" })
+  };
+  let retryAfterSec;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (attempt > 0) {
+      await sleepMs(syncRetryDelayMs(attempt - 1, retryAfterSec) + Math.floor(Math.random() * 250));
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2e4);
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: {
+          ...headers,
+          ...body ? { "Content-Type": "application/json" } : {}
+        },
+        body,
+        signal: controller.signal
+      });
+      let text = method === "GET" ? await res.text() : void 0;
+      if (text && text.length > 32 * 1024 * 1024) {
+        return { ok: false, status: res.status, error: "\u540C\u6B65\u6587\u4EF6\u8FC7\u5927\uFF0C\u5DF2\u62D2\u7EDD\u5904\u7406" };
+      }
+      last = {
+        ok: res.ok,
+        status: res.status,
+        text,
+        etag: res.headers.get("etag") ?? void 0,
+        error: res.ok ? void 0 : friendlySyncError({
+          status: res.status,
+          mode: isNasServiceMode() ? "nas-service" : "webdav"
+        })
+      };
+      const retryAfter = Number(res.headers.get("retry-after"));
+      retryAfterSec = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : void 0;
+    } catch (err) {
+      last = {
+        ok: false,
+        status: 0,
+        error: friendlySyncError({
+          raw: err instanceof Error ? err.message : "",
+          mode: isNasServiceMode() ? "nas-service" : "webdav"
+        })
+      };
+      retryAfterSec = void 0;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (last.ok || !isRetryableSyncStatus(last.status)) return last;
+  }
+  return last;
 }
 function webdavHeaders() {
   const settings = store.getSettings();
@@ -6928,7 +8580,8 @@ function webdavHeaders() {
   return { Authorization: `Basic ${auth}`, Depth: "0" };
 }
 function nasServiceBase() {
-  return (store.getSettings().nasServiceUrl ?? "http://yuanyiwei.top:18787").trim().replace(/\/+$/, "");
+  const raw = (store.getSettings().nasServiceUrl ?? "").trim().replace(/\/+$/, "");
+  return normalizeNasAddress(raw) || raw;
 }
 function nasHeaders() {
   const token = decryptSecret(store.getSettings().nasTokenEnc);
@@ -6937,10 +8590,25 @@ function nasHeaders() {
 function isNasServiceMode() {
   return store.getSettings().syncMode === "nas-service";
 }
-async function syncTestConnection() {
+function syncEndpointError() {
   if (isNasServiceMode()) {
-    const res2 = await syncHttp(`${nasServiceBase()}/health`, "GET", nasHeaders());
-    return res2.ok ? { ok: true } : { ok: false, error: res2.error || "NAS \u670D\u52A1\u8FDE\u63A5\u5931\u8D25" };
+    return nasServiceBase() ? "" : "\u672A\u914D\u7F6E\u540C\u6B65\u5730\u5740\uFF1A\u8BF7\u5148\u5728\u8BBE\u7F6E\u91CC\u586B\u5199\u4F60\u7684 NAS \u5730\u5740\u3002";
+  }
+  return effectiveWebdavBase() ? "" : "\u672A\u914D\u7F6E\u540C\u6B65\u5730\u5740\uFF1A\u8BF7\u5148\u5728\u8BBE\u7F6E\u91CC\u586B\u5199 WebDAV \u4E3B\u673A\u6216\u5B8C\u6574 URL\u3002";
+}
+async function syncTestConnection() {
+  const endpointError = syncEndpointError();
+  if (endpointError) return { ok: false, error: endpointError };
+  if (isNasServiceMode()) {
+    const res2 = await syncHttp(`${nasServiceBase()}/sync/meta`, "GET", nasHeaders());
+    if (res2.ok) return { ok: true };
+    if (res2.status === 404) {
+      const health = await syncHttp(`${nasServiceBase()}/health`, "GET", {});
+      if (health.ok) {
+        return { ok: false, error: "\u8FDE\u4E0A\u4E86\uFF0C\u4F46 NAS \u4E0A\u662F\u65E7\u7248 AI Pro \u540C\u6B65\u670D\u52A1\u3002\u600E\u4E48\u529E\uFF1A\u5728\u98DE\u725B\u5E94\u7528\u4E2D\u5FC3\u628A AI Pro \u540C\u6B65\u66F4\u65B0\u5230\u6700\u65B0\u7248\uFF0C\u518D\u70B9\u4FDD\u5B58\u3002" };
+      }
+    }
+    return { ok: false, error: res2.error || friendlySyncError({ status: res2.status }) };
   }
   const res = await syncHttp(
     webdavFileUrl("ai-pro-sync.enc.json"),
@@ -6948,9 +8616,11 @@ async function syncTestConnection() {
     webdavHeaders()
   );
   if (res.ok || res.status === 404 || res.status === 207) return { ok: true };
-  return { ok: false, error: res.error || "\u8FDE\u63A5\u5931\u8D25" };
+  return { ok: false, error: res.error || friendlySyncError({ status: res.status, mode: "webdav" }) };
 }
 async function syncFetchRemote() {
+  const endpointError = syncEndpointError();
+  if (endpointError) return { ok: false, status: 0, error: endpointError };
   if (isNasServiceMode()) {
     return syncHttp(`${nasServiceBase()}/sync`, "GET", nasHeaders());
   }
@@ -6969,9 +8639,14 @@ async function syncFetchRemote() {
   }
   return res;
 }
-async function syncPutRemote(blob) {
+async function syncPutRemote(blob, ifMatchEtag) {
+  const endpointError = syncEndpointError();
+  if (endpointError) return { ok: false, status: 0, error: endpointError };
   if (isNasServiceMode()) {
-    return syncHttp(`${nasServiceBase()}/sync`, "PUT", nasHeaders(), blob);
+    return syncHttp(`${nasServiceBase()}/sync`, "PUT", {
+      ...nasHeaders(),
+      ...ifMatchEtag ? { "If-Match": ifMatchEtag } : {}
+    }, blob);
   }
   return syncHttp(
     webdavFileUrl("ai-pro-sync.enc.json"),
@@ -6980,73 +8655,184 @@ async function syncPutRemote(blob) {
     blob
   );
 }
+function thisDevice() {
+  return process.platform === "darwin" ? "macos" : "windows";
+}
+function thisDeviceName() {
+  try {
+    return import_node_os3.default.hostname().slice(0, 64);
+  } catch {
+    return "";
+  }
+}
+function writeSyncStatus(patch) {
+  const prev = parseSyncStatus(store.getSettings().lastSyncNotice);
+  const { lastSyncAt, lastSyncError, ...info } = patch;
+  store.updateSettings({
+    ...lastSyncAt !== void 0 ? { lastSyncAt } : {},
+    ...lastSyncError !== void 0 ? { lastSyncError } : {},
+    lastSyncNotice: encodeSyncStatus({ ...prev, ...info })
+  });
+}
 function resolveSyncPassword(input) {
   const provided = (input ?? "").trim();
   if (provided) {
-    if (provided.length < 8) return { password: "", error: "\u540C\u6B65\u5BC6\u7801\u81F3\u5C11 8 \u4F4D" };
+    if (provided.length < 8) return {
+      password: "",
+      error: "\u540C\u6B65\u5BC6\u7801\u81F3\u5C11 8 \u4F4D\u3002\u600E\u4E48\u529E\uFF1A\u81EA\u5DF1\u5B9A\u4E00\u4E32 8 \u4F4D\u4EE5\u4E0A\u7684\u5BC6\u7801\uFF0C\u4E09\u7AEF\u586B\u540C\u4E00\u4E2A\u3002"
+    };
     const enc = encryptSecret(provided);
     if (enc) store.updateSettings({ syncPasswordEnc: enc });
     return { password: provided };
   }
   const stored = storedSyncPassword();
-  if (!stored) return { password: "", error: "\u8BF7\u586B\u5199\u540C\u6B65\u5BC6\u7801\uFF08\u81F3\u5C11 8 \u4F4D\uFF09" };
+  if (!stored) return {
+    password: "",
+    error: "\u8FD8\u6CA1\u586B\u540C\u6B65\u5BC6\u7801\u3002\u600E\u4E48\u529E\uFF1A\u81EA\u5DF1\u5B9A\u4E00\u4E32 8 \u4F4D\u4EE5\u4E0A\u7684\u5BC6\u7801\uFF0C\u4E09\u7AEF\u586B\u540C\u4E00\u4E2A\uFF0C\u518D\u70B9\u4FDD\u5B58\u3002"
+  };
   return { password: stored };
 }
-function parseRemotePayload(text, password, legacy) {
+async function parseRemotePayload(text, password, legacy) {
   if (!legacy && isSyncEnvelope(text)) {
-    return parseSyncPayload(decryptSyncJson(text, password));
+    return parseSyncPayload(await decryptSyncJsonAsync(text, password));
   }
-  return legacyConfigToSyncPayload(decryptConfigJson(text, password));
+  return legacyConfigToSyncPayload(await decryptConfigJsonAsync(text, password));
 }
-async function syncUp(passwordInput, force) {
+var syncQueue = Promise.resolve();
+var syncQueueDepth = 0;
+function enqueueSync(job) {
+  syncQueueDepth += 1;
+  const run = syncQueue.then(job, job);
+  syncQueue = run.then(
+    () => {
+      syncQueueDepth -= 1;
+    },
+    () => {
+      syncQueueDepth -= 1;
+    }
+  );
+  return run;
+}
+async function applyRemotePayload(payload, opts) {
+  let added = 0;
+  let count = store.getAccounts().length;
+  if (!opts.stale) {
+    const merged = store.applySyncPayload(payload);
+    added = merged.added;
+    count = merged.count;
+  }
+  const sessionResult = viewManager ? await viewManager.applySyncedSessions(payload.sessions) : { applied: [], skipped: 0, cookies: 0 };
+  return {
+    added,
+    count,
+    applied: sessionResult.applied,
+    skipped: sessionResult.skipped
+  };
+}
+function sessionNotice(applied) {
+  return applied.length > 0 ? `\u5DF2\u540C\u6B65\u767B\u5F55\u72B6\u6001\uFF1A${applied.join("\u3001")}\uFF08${(/* @__PURE__ */ new Date()).toLocaleString("zh-CN")}\uFF0C\u6253\u5F00\u5373\u5DF2\u767B\u5F55\uFF09` : "";
+}
+function notifySessionsApplied(notice) {
+  if (notice && !isLocked && mainWindow && !mainWindow.isFocused() && import_electron9.Notification.isSupported()) {
+    new import_electron9.Notification({ title: "AI Pro \u767B\u5F55\u72B6\u6001\u5DF2\u540C\u6B65", body: notice }).show();
+  }
+}
+async function syncUpInner(passwordInput, force, attempt = 0) {
   const { password, error } = resolveSyncPassword(passwordInput);
   if (error) return { ok: false, error };
   try {
-    if (!force) {
-      const remote = await syncFetchRemote();
-      if (remote.ok && remote.text) {
-        let remotePayload = null;
-        try {
-          remotePayload = parseRemotePayload(remote.text, password, remote.legacy);
-        } catch {
+    const lastSyncAt = store.getSettings().lastSyncAt ?? 0;
+    const remote = await syncFetchRemote();
+    let remotePayload = null;
+    let mergedRemote = false;
+    let mergedAdded = 0;
+    if (remote.ok && remote.text) {
+      try {
+        remotePayload = await parseRemotePayload(remote.text, password, remote.legacy);
+      } catch {
+        if (!force) {
           return {
             ok: false,
             conflict: true,
-            error: "\u8FDC\u7AEF\u5DF2\u6709\u540C\u6B65\u6587\u4EF6\u4F46\u65E0\u6CD5\u7528\u5F53\u524D\u540C\u6B65\u5BC6\u7801\u89E3\u5BC6\uFF0C\u8986\u76D6\u5C06\u4E22\u5931\u8FDC\u7AEF\u6570\u636E"
-          };
-        }
-        const lastSyncAt = store.getSettings().lastSyncAt ?? 0;
-        if (remotePayload.updatedAt > lastSyncAt) {
-          return {
-            ok: false,
-            conflict: true,
-            remoteUpdatedAt: remotePayload.updatedAt,
-            localUpdatedAt: store.getDataUpdatedAt(),
-            remoteDevice: remotePayload.device,
-            error: "\u8FDC\u7AEF\u540C\u6B65\u6570\u636E\u6BD4\u672C\u673A\u4E0A\u6B21\u540C\u6B65\u66F4\u65B0\uFF0C\u8986\u76D6\u4E0A\u4F20\u5C06\u4EE5\u672C\u673A\u4E3A\u51C6"
+            error: "\u540C\u6B65\u5BC6\u7801\u548C NAS \u4E0A\u5DF2\u6709\u6587\u4EF6\u5BF9\u4E0D\u4E0A\uFF0C\u89E3\u4E0D\u5F00\u3002\u600E\u4E48\u529E\uFF1A\u4E09\u7AEF\u586B\u540C\u4E00\u4E2A\u540C\u6B65\u5BC6\u7801\uFF1B\u5FD8\u4E86\u5C31\u4E09\u7AEF\u4E00\u8D77\u6539\u65B0\u5BC6\u7801\uFF0C\u518D\u5230\u9AD8\u7EA7\u8BBE\u7F6E\u624B\u52A8\u4E0A\u4F20\u8986\u76D6\u3002"
           };
         }
       }
+    } else if (remote.status !== 404 && !force) {
+      return {
+        ok: false,
+        retryable: isRetryableSyncStatus(remote.status),
+        error: remote.error || "\u8BFB\u53D6\u8FDC\u7AEF\u540C\u6B65\u6587\u4EF6\u5931\u8D25\uFF0C\u672A\u4E0A\u4F20\u4EE5\u514D\u8986\u76D6"
+      };
     }
-    const sessions = viewManager ? await viewManager.collectSyncedSessions() : [];
+    if (remotePayload && remotePayload.updatedAt > lastSyncAt && !force) {
+      if (lastSyncAt <= 0) {
+        return {
+          ok: false,
+          conflict: true,
+          remoteUpdatedAt: remotePayload.updatedAt,
+          localUpdatedAt: store.getDataUpdatedAt(),
+          remoteDevice: remotePayload.deviceName || remotePayload.device,
+          error: "\u8FDC\u7AEF\u5DF2\u6709\u540C\u6B65\u6570\u636E\uFF0C\u672C\u673A\u5C1A\u672A\u540C\u6B65\u8FC7\uFF0C\u5EFA\u8BAE\u5148\u4E0B\u8F7D\u5408\u5E76"
+        };
+      }
+      const applied = await applyRemotePayload(remotePayload, { stale: false });
+      mergedRemote = true;
+      mergedAdded = applied.added;
+      notifySessionsApplied(sessionNotice(applied.applied));
+    }
+    const collected = viewManager ? await viewManager.collectSyncedSessions() : [];
+    const optedIn = new Set(
+      store.getAccounts().filter((a) => a.syncLoginState).map((a) => a.id)
+    );
+    const sessions = mergeSyncSessions(
+      collected,
+      (remotePayload?.sessions ?? []).filter((s) => optedIn.has(s.accountId))
+    );
     const payload = buildSyncPayload({
       accounts: store.getAccounts(),
       prompts: store.getPrompts(),
       notes: store.getNotes(),
       settings: store.getSettings(),
-      device: process.platform === "darwin" ? "macos" : "windows",
+      device: thisDevice(),
+      deviceName: thisDeviceName(),
       updatedAt: Math.max(Date.now(), store.getDataUpdatedAt()),
       sessions
     });
-    const blob = encryptSyncJson(JSON.stringify(payload), password);
-    const res = await syncPutRemote(blob);
-    if (!res.ok) return { ok: false, error: res.error || "\u4E0A\u4F20\u5931\u8D25" };
-    store.updateSettings({ lastSyncAt: payload.updatedAt, lastSyncError: "" });
-    viewManager?.markSessionsSynced(sessions.map((x) => x.accountId));
+    const blob = await encryptSyncJsonAsync(JSON.stringify(payload), password);
+    const res = await syncPutRemote(
+      blob,
+      !force && remote.ok ? remote.etag : void 0
+    );
+    if (res.status === 412 && attempt === 0) {
+      return syncUpInner(passwordInput, false, attempt + 1);
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        retryable: isRetryableSyncStatus(res.status),
+        error: res.error || "\u4E0A\u4F20\u5931\u8D25"
+      };
+    }
+    const beforeMark = store.getDataUpdatedAt();
+    viewManager?.markSessionsSynced(collected.map((x) => x.accountId));
+    if (beforeMark <= payload.updatedAt && store.getDataUpdatedAt() > beforeMark) {
+      store.getAll().dataUpdatedAt = beforeMark;
+    }
+    writeSyncStatus({
+      lastSyncAt: payload.updatedAt,
+      lastSyncError: "",
+      device: payload.device,
+      deviceName: payload.deviceName,
+      direction: mergedRemote ? "merge" : "up",
+      nextRetryAt: 0,
+      notice: mergedRemote ? `\u5DF2\u5148\u5408\u5E76\u8FDC\u7AEF\uFF08${remotePayload?.deviceName || remotePayload?.device}\uFF09\u518D\u4E0A\u4F20` : void 0
+    });
     viewManager?.emitSnapshot();
     return {
       ok: true,
       count: payload.accounts.length,
+      added: mergedAdded,
       sessionsExported: sessions.length,
       sessionNames: sessions.map(
         (x) => store.getAccount(x.accountId)?.name ?? x.accountId
@@ -7056,101 +8842,259 @@ async function syncUp(passwordInput, force) {
     return { ok: false, error: err instanceof Error ? err.message : "\u540C\u6B65\u4E0A\u4F20\u5931\u8D25" };
   }
 }
-async function syncDown(passwordInput, force) {
+function syncUp(passwordInput, force) {
+  return enqueueSync(() => syncUpInner(passwordInput, force));
+}
+async function syncDownInner(passwordInput) {
   const { password, error } = resolveSyncPassword(passwordInput);
   if (error) return { ok: false, error };
   const remote = await syncFetchRemote();
   if (!remote.ok || !remote.text) {
     return {
       ok: false,
-      error: remote.status === 404 ? "\u8FDC\u7AEF\u8FD8\u6CA1\u6709\u540C\u6B65\u6587\u4EF6\uFF0C\u8BF7\u5148\u5728\u53E6\u4E00\u53F0\u8BBE\u5907\u4E0A\u4F20" : remote.error || "\u4E0B\u8F7D\u5931\u8D25"
+      retryable: remote.status !== 404 && isRetryableSyncStatus(remote.status),
+      error: remote.status === 404 ? "NAS \u4E0A\u8FD8\u6CA1\u6709\u540C\u6B65\u6587\u4EF6\u3002\u600E\u4E48\u529E\uFF1A\u5148\u5728\u4EFB\u4E00\u53F0\u8BBE\u5907\u586B\u597D\u4E09\u9879\u5E76\u4FDD\u5B58\u540C\u6B65\uFF0C\u518D\u56DE\u6765\u8FD9\u53F0\u4FDD\u5B58\u3002" : remote.error || friendlySyncError({ status: remote.status })
     };
   }
   let payload;
   try {
-    payload = parseRemotePayload(remote.text, password, remote.legacy);
+    payload = await parseRemotePayload(remote.text, password, remote.legacy);
   } catch {
-    return { ok: false, error: "\u89E3\u5BC6\u5931\u8D25\uFF1A\u540C\u6B65\u5BC6\u7801\u9519\u8BEF\u6216\u8FDC\u7AEF\u6587\u4EF6\u5DF2\u635F\u574F" };
+    return { ok: false, error: friendlySyncError({ raw: "decrypt" }) };
   }
   const localUpdatedAt = store.getDataUpdatedAt();
   const lastSyncAt = store.getSettings().lastSyncAt ?? 0;
-  if (!force && localUpdatedAt > payload.updatedAt && localUpdatedAt > lastSyncAt) {
-    return {
-      ok: false,
-      conflict: true,
-      remoteUpdatedAt: payload.updatedAt,
-      localUpdatedAt,
-      remoteDevice: payload.device,
-      error: "\u672C\u673A\u6570\u636E\u6BD4\u8FDC\u7AEF\u66F4\u65B0\uFF0C\u4E0B\u8F7D\u5408\u5E76\u524D\u8BF7\u786E\u8BA4"
-    };
+  const wasDirty = lastSyncAt > 0 && localUpdatedAt > lastSyncAt;
+  const stale = lastSyncAt > 0 && payload.updatedAt <= lastSyncAt;
+  const applied = await applyRemotePayload(payload, { stale });
+  const notice = sessionNotice(applied.applied);
+  if (!wasDirty) {
+    store.getAll().dataUpdatedAt = Math.max(payload.updatedAt, lastSyncAt);
+  } else {
+    store.getAll().dataUpdatedAt = Math.max(
+      store.getDataUpdatedAt(),
+      payload.updatedAt + 1,
+      lastSyncAt + 1
+    );
   }
-  const merged = store.applySyncPayload(payload);
-  const sessionResult = viewManager ? await viewManager.applySyncedSessions(payload.sessions) : { applied: [], skipped: 0, cookies: 0 };
-  const notice = sessionResult.applied.length > 0 ? `\u5DF2\u540C\u6B65\u767B\u5F55\u72B6\u6001\uFF1A${sessionResult.applied.join("\u3001")}\uFF08${(/* @__PURE__ */ new Date()).toLocaleString("zh-CN")}\uFF0C\u6253\u5F00\u5373\u5DF2\u767B\u5F55\uFF09` : "";
-  store.updateSettings({
+  writeSyncStatus({
     lastSyncAt: Math.max(payload.updatedAt, lastSyncAt),
     lastSyncError: "",
-    ...notice ? { lastSyncNotice: notice } : {}
+    device: payload.device,
+    deviceName: payload.deviceName,
+    direction: wasDirty ? "merge" : "down",
+    nextRetryAt: 0,
+    ...notice ? { notice } : {}
   });
-  if (notice && mainWindow && !mainWindow.isFocused() && import_electron9.Notification.isSupported()) {
-    new import_electron9.Notification({ title: "AI Pro \u767B\u5F55\u72B6\u6001\u5DF2\u540C\u6B65", body: notice }).show();
-  }
+  notifySessionsApplied(notice);
   const nextActive = store.getAll().activeAccountId;
   if (nextActive) void viewManager.activateAccount(nextActive);
   else viewManager.emitSnapshot();
+  if (wasDirty && store.getSettings().webdavAutoSync) {
+    scheduleAutoSyncSoon(2e3);
+  }
   return {
     ok: true,
-    count: merged.count,
-    added: merged.added,
-    sessionsApplied: sessionResult.applied.length,
-    sessionsSkipped: sessionResult.skipped,
-    sessionNames: sessionResult.applied
+    count: applied.count,
+    added: applied.added,
+    sessionsApplied: applied.applied.length,
+    sessionsSkipped: applied.skipped,
+    sessionNames: applied.applied
   };
 }
+function syncDown(passwordInput, _force) {
+  return enqueueSync(() => syncDownInner(passwordInput));
+}
 var autoSyncTimer = null;
+var autoSyncWatchTimer = null;
+var autoSyncSoonTimer = null;
+var autoSyncRetryTimer = null;
 var autoSyncRunning = false;
-async function runAutoSync() {
+var autoSyncFailures = 0;
+var lastAutoSyncAttemptAt = 0;
+var autoSyncListenersReady = false;
+var watchLastDataUpdatedAt = 0;
+var watchDirtySince = 0;
+var watchWasEnabled = false;
+function autoSyncEnabled() {
   const settings = store.getSettings();
-  if (!settings.webdavAutoSync || autoSyncRunning) return;
-  if (!storedSyncPassword()) return;
-  if (!isNasServiceMode() && !storedWebdavPassword() && !settings.webdavUser) return;
-  autoSyncRunning = true;
-  try {
-    const remote = await syncFetchRemote();
-    const lastSyncAt = settings.lastSyncAt ?? 0;
-    let remoteUpdatedAt = 0;
-    if (remote.ok && remote.text) {
-      try {
-        remoteUpdatedAt = parseRemotePayload(
-          remote.text,
-          storedSyncPassword(),
-          remote.legacy
-        ).updatedAt;
-      } catch {
-        store.updateSettings({ lastSyncError: "\u81EA\u52A8\u540C\u6B65\uFF1A\u8FDC\u7AEF\u6587\u4EF6\u89E3\u5BC6\u5931\u8D25" });
-        return;
-      }
+  if (settings.webdavAutoSync === false || !storedSyncPassword()) return false;
+  if (syncEndpointError()) return false;
+  if (!isNasServiceMode() && !storedWebdavPassword() && !settings.webdavUser) {
+    return false;
+  }
+  return true;
+}
+function scheduleAutoSyncSoon(delayMs = 15e3) {
+  if (autoSyncSoonTimer) clearTimeout(autoSyncSoonTimer);
+  autoSyncSoonTimer = setTimeout(() => {
+    autoSyncSoonTimer = null;
+    void runAutoSync();
+  }, delayMs);
+}
+function scheduleAutoSyncRetry() {
+  autoSyncFailures += 1;
+  const delay = Math.min(6e4 * 2 ** (autoSyncFailures - 1), 15 * 6e4);
+  writeSyncStatus({ nextRetryAt: Date.now() + delay });
+  viewManager?.emitSnapshot();
+  if (autoSyncRetryTimer) clearTimeout(autoSyncRetryTimer);
+  autoSyncRetryTimer = setTimeout(() => {
+    autoSyncRetryTimer = null;
+    void runAutoSync();
+  }, delay);
+}
+function clearAutoSyncRetry() {
+  autoSyncFailures = 0;
+  if (autoSyncRetryTimer) {
+    clearTimeout(autoSyncRetryTimer);
+    autoSyncRetryTimer = null;
+  }
+}
+async function syncRoundInner() {
+  const settings = store.getSettings();
+  const lastSyncAt = settings.lastSyncAt ?? 0;
+  const remote = await syncFetchRemote();
+  if (!remote.ok && remote.status !== 404) {
+    return {
+      ok: false,
+      retryable: isRetryableSyncStatus(remote.status),
+      error: remote.error || friendlySyncError({ status: remote.status })
+    };
+  }
+  let remoteUpdatedAt = 0;
+  if (remote.ok && remote.text) {
+    try {
+      remoteUpdatedAt = (await parseRemotePayload(
+        remote.text,
+        storedSyncPassword(),
+        remote.legacy
+      )).updatedAt;
+    } catch {
+      return { ok: false, error: friendlySyncError({ raw: "decrypt" }) };
     }
-    if (remoteUpdatedAt > lastSyncAt && remoteUpdatedAt > store.getDataUpdatedAt()) {
-      const res = await syncDown("", true);
-      if (!res.ok) store.updateSettings({ lastSyncError: `\u81EA\u52A8\u540C\u6B65\u4E0B\u8F7D\u5931\u8D25\uFF1A${res.error ?? ""}` });
-    } else if (store.getDataUpdatedAt() > lastSyncAt) {
-      const res = await syncUp("", true);
-      if (!res.ok) store.updateSettings({ lastSyncError: `\u81EA\u52A8\u540C\u6B65\u4E0A\u4F20\u5931\u8D25\uFF1A${res.error ?? ""}` });
+  }
+  let sessionUpdatedAt = 0;
+  if (viewManager) {
+    const sessions = await viewManager.collectSyncedSessions().catch(() => []);
+    sessionUpdatedAt = sessions.reduce(
+      (max, x) => Math.max(max, x.updatedAt),
+      0
+    );
+  }
+  const plan = planAutoSync({
+    remoteExists: Boolean(remote.ok && remote.text),
+    remoteUpdatedAt,
+    lastSyncAt,
+    dataUpdatedAt: store.getDataUpdatedAt(),
+    sessionUpdatedAt
+  });
+  if (plan === "download") {
+    return { ...await syncDownInner(""), direction: "down" };
+  }
+  if (plan === "upload" || plan === "merge-upload") {
+    const res = await syncUpInner("", false);
+    return { ...res, direction: plan === "merge-upload" ? "merge" : "up" };
+  }
+  return { ok: true, direction: "none" };
+}
+async function syncNow(passwordInput) {
+  const { error } = resolveSyncPassword(passwordInput);
+  if (error) return { ok: false, error };
+  const test = await syncTestConnection();
+  if (!test.ok) {
+    writeSyncStatus({ lastSyncError: test.error ?? "", nextRetryAt: 0 });
+    viewManager?.emitSnapshot();
+    return { ok: false, error: test.error };
+  }
+  const outcome = await enqueueSync(() => syncRoundInner());
+  if (outcome.ok) {
+    clearAutoSyncRetry();
+    writeSyncStatus({ lastSyncError: "", nextRetryAt: 0 });
+  } else {
+    writeSyncStatus({
+      lastSyncError: outcome.error ?? friendlySyncError({}),
+      ...outcome.retryable ? {} : { nextRetryAt: 0 }
+    });
+    if (outcome.retryable) scheduleAutoSyncRetry();
+  }
+  viewManager?.emitSnapshot();
+  return { ...outcome, syncedAt: Date.now() };
+}
+async function runAutoSync() {
+  if (!autoSyncEnabled() || autoSyncRunning || syncQueueDepth > 0) return;
+  autoSyncRunning = true;
+  lastAutoSyncAttemptAt = Date.now();
+  try {
+    const outcome = await enqueueSync(() => syncRoundInner());
+    if (outcome.ok) {
+      clearAutoSyncRetry();
+      if (store.getSettings().lastSyncError) {
+        writeSyncStatus({ lastSyncError: "", nextRetryAt: 0 });
+      }
+    } else {
+      writeSyncStatus({
+        lastSyncError: outcome.error ?? friendlySyncError({}),
+        ...outcome.retryable ? {} : { nextRetryAt: 0 }
+      });
+      if (outcome.retryable) scheduleAutoSyncRetry();
+      else clearAutoSyncRetry();
     }
   } catch (err) {
-    store.updateSettings({
-      lastSyncError: `\u81EA\u52A8\u540C\u6B65\u5931\u8D25\uFF1A${err instanceof Error ? err.message : "\u672A\u77E5\u9519\u8BEF"}`
+    writeSyncStatus({
+      lastSyncError: friendlySyncError({
+        raw: err instanceof Error ? err.message : ""
+      })
     });
+    scheduleAutoSyncRetry();
   } finally {
     autoSyncRunning = false;
     viewManager?.emitSnapshot();
   }
 }
+function autoSyncWatchTick() {
+  const enabled = autoSyncEnabled();
+  if (enabled && !watchWasEnabled) scheduleAutoSyncSoon(1e3);
+  watchWasEnabled = enabled;
+  if (!enabled) {
+    watchDirtySince = 0;
+    return;
+  }
+  const dataUpdatedAt = store.getDataUpdatedAt();
+  const lastSyncAt = store.getSettings().lastSyncAt ?? 0;
+  if (dataUpdatedAt <= lastSyncAt) {
+    watchDirtySince = 0;
+    watchLastDataUpdatedAt = dataUpdatedAt;
+    return;
+  }
+  const now = Date.now();
+  if (!watchDirtySince) watchDirtySince = now;
+  const quietFor = now - Math.max(dataUpdatedAt, watchLastDataUpdatedAt);
+  if (dataUpdatedAt !== watchLastDataUpdatedAt) {
+    watchLastDataUpdatedAt = dataUpdatedAt;
+  }
+  if (quietFor >= 15e3 || now - watchDirtySince >= 9e4) {
+    watchDirtySince = 0;
+    void runAutoSync();
+  }
+}
 function scheduleAutoSync() {
   if (autoSyncTimer) clearInterval(autoSyncTimer);
-  setTimeout(() => void runAutoSync(), 2e4);
-  autoSyncTimer = setInterval(() => void runAutoSync(), 30 * 6e4);
+  if (autoSyncWatchTimer) clearInterval(autoSyncWatchTimer);
+  setTimeout(() => void runAutoSync(), 15e3);
+  autoSyncTimer = setInterval(() => void runAutoSync(), 5 * 6e4);
+  watchLastDataUpdatedAt = store.getDataUpdatedAt();
+  autoSyncWatchTimer = setInterval(autoSyncWatchTick, 1e4);
+  if (!autoSyncListenersReady) {
+    autoSyncListenersReady = true;
+    const onWake = () => {
+      if (Date.now() - lastAutoSyncAttemptAt >= 6e4) {
+        scheduleAutoSyncSoon(1500);
+      }
+    };
+    import_electron9.app.on("browser-window-focus", onWake);
+    import_electron9.powerMonitor.on("resume", onWake);
+    import_electron9.powerMonitor.on("unlock-screen", onWake);
+  }
 }
 function registerIpcHandlers() {
   import_electron9.ipcMain.handle("app:get-snapshot", () => viewManager.getSnapshot());
@@ -7324,13 +9268,13 @@ function registerIpcHandlers() {
   );
   import_electron9.ipcMain.handle(
     "account:popout",
-    (_e, accountId) => viewManager.popOutAccount(accountId)
+    (_e, accountId) => isLocked ? void 0 : viewManager.popOutAccount(accountId)
   );
   import_electron9.ipcMain.handle(
     "account:set-cooldown",
     (_e, accountId, minutes, label) => viewManager.setAccountCooldown(accountId, minutes, label)
   );
-  import_electron9.ipcMain.handle("proxy:test", (_e, proxyUrl) => testProxy(proxyUrl));
+  import_electron9.ipcMain.handle("proxy:test", (_e, proxyUrl2) => testProxy(proxyUrl2));
   import_electron9.ipcMain.handle("account:check-login-status", () => viewManager.checkAllLoginStatus());
   import_electron9.ipcMain.handle("notes:add", (_e, draft) => viewManager.addNote(draft));
   import_electron9.ipcMain.handle(
@@ -7353,6 +9297,10 @@ function registerIpcHandlers() {
         signal: controller.signal
       });
       if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const declared = Number(res.headers.get("content-length"));
+      if (Number.isFinite(declared) && declared > 2e6) {
+        return { ok: false, error: "\u8BA2\u9605\u5185\u5BB9\u8FC7\u5927\uFF08>2MB\uFF09" };
+      }
       const text = await res.text();
       if (text.length > 2e6) return { ok: false, error: "\u8BA2\u9605\u5185\u5BB9\u8FC7\u5927\uFF08>2MB\uFF09" };
       return { ok: true, text };
@@ -7363,6 +9311,10 @@ function registerIpcHandlers() {
     }
   });
   import_electron9.ipcMain.handle("webdav:test", () => syncTestConnection());
+  import_electron9.ipcMain.handle(
+    "sync:now",
+    (_e, syncPassword) => syncNow(syncPassword ?? "")
+  );
   import_electron9.ipcMain.handle(
     "webdav:sync-up",
     (_e, syncPassword, force) => syncUp(syncPassword ?? "", Boolean(force))
@@ -7378,32 +9330,48 @@ function registerIpcHandlers() {
   import_electron9.ipcMain.on("account:page-activity", (event) => {
     viewManager?.handlePageActivity(event.sender.id);
   });
-  import_electron9.ipcMain.handle("privacy:set-pin", (_e, pin) => {
-    const clean = pin.trim();
-    if (!clean) return;
+  import_electron9.ipcMain.handle("privacy:set-pin", (_e, pin, currentPin) => {
+    if (isLocked) return { ok: false, error: "\u5E94\u7528\u5DF2\u9501\u5B9A\uFF0C\u8BF7\u5148\u89E3\u9501" };
+    const clean = String(pin ?? "").trim();
+    if (clean.length < 4) return { ok: false, error: "PIN \u81F3\u5C11 4 \u4F4D" };
+    const existing = store.getSettings().pinHash;
+    if (existing && !verifyPin(String(currentPin ?? "").trim(), existing)) {
+      return { ok: false, error: "\u5F53\u524D PIN \u4E0D\u6B63\u786E\uFF0C\u672A\u4FEE\u6539" };
+    }
     store.updateSettings({ pinHash: hashPin(clean) });
     viewManager.emitSnapshot();
+    return { ok: true };
   });
-  import_electron9.ipcMain.handle("privacy:clear-pin", () => {
-    isLocked = false;
+  import_electron9.ipcMain.handle("privacy:clear-pin", (_e, currentPin) => {
+    if (isLocked) return { ok: false, error: "\u5E94\u7528\u5DF2\u9501\u5B9A\uFF0C\u8BF7\u5148\u89E3\u9501" };
+    const existing = store.getSettings().pinHash;
+    if (existing && !verifyPin(String(currentPin ?? "").trim(), existing)) {
+      return { ok: false, error: "\u5F53\u524D PIN \u4E0D\u6B63\u786E\uFF0C\u672A\u5173\u95ED\u9690\u79C1\u9501" };
+    }
     store.updateSettings({ pinHash: "" });
-    viewManager.setOverlayVisible(false);
-    viewManager.emitSnapshot();
+    unlockMainApp();
+    return { ok: true };
   });
   import_electron9.ipcMain.on("privacy:lock", () => lockMainApp());
-  import_electron9.ipcMain.handle("privacy:unlock", (_e, pin) => {
-    const ok = verifyPin(pin.trim(), store.getSettings().pinHash);
+  import_electron9.ipcMain.handle("privacy:unlock", async (_e, pin) => {
+    if (Date.now() < unlockLockedUntil) return false;
+    const ok = verifyPin(String(pin ?? "").trim(), store.getSettings().pinHash);
     if (ok) {
-      isLocked = false;
-      viewManager.setOverlayVisible(false);
-      viewManager.emitSnapshot();
+      unlockMainApp();
+      return true;
     }
-    return ok;
+    unlockFailures += 1;
+    if (unlockFailures >= 5) {
+      const delay = Math.min(3e4, 1e3 * 2 ** (unlockFailures - 5));
+      unlockLockedUntil = Date.now() + delay;
+    }
+    await sleepMs(350);
+    return false;
   });
-  import_electron9.ipcMain.handle(
-    "env:backup",
-    () => mainWindow ? backupEnvironment(mainWindow) : { ok: false, error: "\u7A97\u53E3\u672A\u5C31\u7EEA" }
-  );
+  import_electron9.ipcMain.handle("env:backup", () => {
+    store.flushPersist();
+    return mainWindow ? backupEnvironment(mainWindow) : { ok: false, error: "\u7A97\u53E3\u672A\u5C31\u7EEA" };
+  });
   import_electron9.ipcMain.handle(
     "env:restore",
     () => mainWindow ? restoreEnvironment(mainWindow) : { ok: false, error: "\u7A97\u53E3\u672A\u5C31\u7EEA" }
@@ -7437,6 +9405,7 @@ function registerIpcHandlers() {
   import_electron9.ipcMain.on("view:stop-find", () => viewManager.stopFindInPage());
   import_electron9.ipcMain.handle("settings:update", async (_e, rawPatch) => {
     const patch = { ...rawPatch };
+    delete patch.pinHash;
     if (typeof patch.webdavPassword === "string") {
       if (patch.webdavPassword) {
         const enc = encryptSecret(patch.webdavPassword);
@@ -7446,6 +9415,7 @@ function registerIpcHandlers() {
       patch.webdavPassword = "";
     }
     if (typeof patch.nasToken === "string") {
+      patch.nasToken = patch.nasToken.replace(/\s+/g, "");
       if (patch.nasToken) {
         const enc = encryptSecret(patch.nasToken);
         if (!enc) return { ok: false, error: "\u7CFB\u7EDF\u5B89\u5168\u5B58\u50A8\u4E0D\u53EF\u7528\uFF0C\u672A\u4FDD\u5B58 NAS \u4EE4\u724C" };
@@ -7455,7 +9425,14 @@ function registerIpcHandlers() {
     }
     if (!rawPatch.webdavPassword) delete patch.webdavPasswordEnc;
     delete patch.syncPasswordEnc;
-    if (!rawPatch.nasToken) delete patch.nasTokenEnc;
+    if (!rawPatch.nasToken?.trim()) delete patch.nasTokenEnc;
+    if (typeof patch.nasServiceUrl === "string" && (patch.syncMode ?? store.getSettings().syncMode) === "nas-service") {
+      const normalized = normalizeNasAddress(patch.nasServiceUrl);
+      if (!normalized) {
+        return { ok: false, error: "NAS \u5730\u5740\u683C\u5F0F\u4E0D\u5BF9\u3002\u600E\u4E48\u529E\uFF1A\u586B NAS \u72B6\u6001\u9875\u4E0A\u590D\u5236\u7684\u5730\u5740\uFF0C\u5F62\u5982 http://192.168.1.10:18787\u3002" };
+      }
+      patch.nasServiceUrl = normalized;
+    }
     const prev = store.getSettings();
     const next = store.updateSettings(patch);
     if (patch.webdavAutoSync) void runAutoSync();
@@ -7497,6 +9474,70 @@ function registerIpcHandlers() {
       }
     }
   );
+  import_electron9.ipcMain.handle(
+    "config:import-maam",
+    async (_e, fileText, password) => {
+      const empty = {
+        ok: false,
+        addedAccounts: 0,
+        updatedAccounts: 0,
+        skippedAccounts: 0,
+        cookieAccounts: 0,
+        cookieCount: 0,
+        skippedCookies: 0,
+        proxiesApplied: 0,
+        unsupportedProxies: 0,
+        groupsImported: 0,
+        notesImported: 0,
+        promptsImported: 0,
+        warnings: []
+      };
+      try {
+        const payload = isMaamEnvelope(fileText) ? await decryptMaamBundle(fileText, password ?? "") : parseMaamPlain(fileText);
+        const mapped = mapMaamPayload(payload);
+        if (mapped.accounts.length === 0 && mapped.notes.length === 0 && mapped.prompts.length === 0) {
+          return {
+            ...empty,
+            skippedAccounts: mapped.skippedAccounts,
+            warnings: mapped.warnings,
+            error: "\u53E0\u53F7\u5907\u4EFD\u4E2D\u6CA1\u6709\u53EF\u5BFC\u5165\u7684\u8D26\u53F7/\u7B14\u8BB0/\u6A21\u677F"
+          };
+        }
+        const applied = store.applyMaamImport(mapped);
+        let cookieAccounts = 0;
+        let cookieCount = 0;
+        for (const [accountId, cookies] of Object.entries(mapped.cookiesByAccountId)) {
+          const count = await viewManager.applyImportedCookies(
+            accountId,
+            cookies
+          );
+          if (count > 0) cookieAccounts += 1;
+          cookieCount += count;
+        }
+        viewManager.emitSnapshot();
+        return {
+          ok: true,
+          addedAccounts: applied.addedAccounts,
+          updatedAccounts: applied.updatedAccounts,
+          skippedAccounts: mapped.skippedAccounts,
+          cookieAccounts,
+          cookieCount,
+          skippedCookies: mapped.skippedCookies,
+          proxiesApplied: mapped.proxiesApplied,
+          unsupportedProxies: mapped.unsupportedProxies,
+          groupsImported: mapped.groupsImported,
+          notesImported: applied.notesImported,
+          promptsImported: applied.promptsImported,
+          warnings: mapped.warnings
+        };
+      } catch (err) {
+        return {
+          ...empty,
+          error: err instanceof Error ? err.message : "\u53E0\u53F7\u5BFC\u5165\u5931\u8D25"
+        };
+      }
+    }
+  );
   import_electron9.ipcMain.handle("config:import", (_e, jsonText) => {
     const res = store.importConfig(jsonText);
     if (res.ok) {
@@ -7523,16 +9564,17 @@ function registerIpcHandlers() {
     }
   });
   import_electron9.ipcMain.on("download:open", (_e, savePath) => {
-    if (savePath) void import_electron9.shell.openPath(savePath);
+    if (viewManager?.isKnownDownload(savePath)) void import_electron9.shell.openPath(savePath);
   });
   import_electron9.ipcMain.on("download:show", (_e, savePath) => {
-    if (savePath) import_electron9.shell.showItemInFolder(savePath);
+    if (viewManager?.isKnownDownload(savePath)) import_electron9.shell.showItemInFolder(savePath);
   });
   import_electron9.ipcMain.handle(
     "toolbox:extract-page",
-    (_e, accountId) => viewManager.extractPage(accountId)
+    (_e, accountId) => isLocked ? null : viewManager.extractPage(accountId)
   );
   import_electron9.ipcMain.handle("toolbox:capture-png", async (_e, accountId) => {
+    if (isLocked) return { ok: false, error: "\u5E94\u7528\u5DF2\u9501\u5B9A" };
     const png = await viewManager.captureAccountPng(accountId);
     if (!png || !mainWindow) return { ok: false, error: "\u622A\u56FE\u5931\u8D25\uFF1A\u9875\u9762\u672A\u5C31\u7EEA" };
     const stamp = (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace(/[:T]/g, "-");
@@ -7541,18 +9583,31 @@ function registerIpcHandlers() {
       filters: [{ name: "PNG \u56FE\u7247", extensions: ["png"] }]
     });
     if (res.canceled || !res.filePath) return { ok: false, error: "\u5DF2\u53D6\u6D88" };
-    import_node_fs4.default.writeFileSync(res.filePath, png);
+    try {
+      import_node_fs4.default.writeFileSync(res.filePath, png);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "\u622A\u56FE\u4FDD\u5B58\u5931\u8D25" };
+    }
     return { ok: true, path: res.filePath };
   });
   import_electron9.ipcMain.handle("toolbox:save-text", async (_e, defaultName, content) => {
     if (!mainWindow) return { ok: false, error: "\u7A97\u53E3\u672A\u5C31\u7EEA" };
-    const ext = defaultName.split(".").pop() || "txt";
+    if (typeof content !== "string" || content.length > 32 * 1024 * 1024) {
+      return { ok: false, error: "\u5BFC\u51FA\u5185\u5BB9\u8FC7\u5927" };
+    }
+    const safeName = import_node_path4.default.basename(String(defaultName || "ai-pro-export.txt")).replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").trim() || "ai-pro-export.txt";
+    const rawExt = safeName.split(".").pop() || "txt";
+    const ext = /^[a-z0-9]{1,10}$/i.test(rawExt) ? rawExt : "txt";
     const res = await import_electron9.dialog.showSaveDialog(mainWindow, {
-      defaultPath: defaultName,
+      defaultPath: safeName,
       filters: [{ name: ext.toUpperCase(), extensions: [ext] }]
     });
     if (res.canceled || !res.filePath) return { ok: false, error: "\u5DF2\u53D6\u6D88" };
-    import_node_fs4.default.writeFileSync(res.filePath, content, "utf-8");
+    try {
+      import_node_fs4.default.writeFileSync(res.filePath, content, "utf-8");
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "\u4FDD\u5B58\u5931\u8D25" };
+    }
     return { ok: true, path: res.filePath };
   });
   import_electron9.ipcMain.handle("toolbox:ping-hosts", async (_e, hosts) => {
@@ -7675,6 +9730,7 @@ if (!gotSingleInstanceLock) {
   let cacheClearedOnQuit = false;
   import_electron9.app.on("before-quit", (event) => {
     viewManager?.flushSession();
+    store?.flushPersist();
     if (!cacheClearedOnQuit && store?.getSettings().minimalCache !== false && viewManager) {
       event.preventDefault();
       cacheClearedOnQuit = true;

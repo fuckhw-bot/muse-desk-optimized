@@ -95,6 +95,15 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const [overflowOpen, setOverflowOpen] = useState(false);
 
   useEffect(() => {
+    if (!overflowOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setOverflowOpen(false); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [overflowOpen]);
+
+  useEffect(() => {
     if (!isEditingUrl) {
       setUrlInput(focusedRuntime?.currentUrl || focusedAccount?.url || '');
     }
@@ -166,7 +175,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 }`}
               >
                 {acct.avatarUrl ? (
-                  <img src={acct.avatarUrl} alt={acct.name} className="w-6 h-6 rounded-[6px] object-cover" />
+                  <img src={acct.avatarUrl} alt={acct.name} className="w-6 h-6 rounded-[6px] object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                 ) : (
                   <DefaultMuseAvatar color={acct.color} size={24} className="rounded-[6px]" />
                 )}
@@ -247,7 +256,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       {/* Center: persistent current-account identity pill (anti mix-up) */}
-      <div className="absolute left-1/2 -translate-x-1/2 w-[min(480px,38vw)] flex items-center justify-center px-2">
+      <div className="absolute left-1/2 -translate-x-1/2 w-[min(480px,34vw)] max-[1100px]:hidden flex items-center justify-center px-2">
         {isEditingUrl ? (
           <form
             onSubmit={handleUrlSubmit}
@@ -282,7 +291,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               <>
                 {focusedAccount.avatarUrl ? (
                   <img src={focusedAccount.avatarUrl} alt={focusedAccount.name}
-                    className="w-6 h-6 rounded-[6px] object-cover border border-[var(--wf-hairline)] shrink-0" />
+                    className="w-6 h-6 rounded-[6px] object-cover border border-[var(--wf-hairline)] shrink-0" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                 ) : (
                   <DefaultMuseAvatar color={focusedAccount.color} size={24} className="rounded-[6px]" />
                 )}

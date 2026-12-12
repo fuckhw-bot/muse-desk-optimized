@@ -25,7 +25,11 @@ final class TimeFormat {
         startThen.set(Calendar.SECOND, 0);
         startThen.set(Calendar.MILLISECOND, 0);
         long dayMs = 24L * 60 * 60 * 1000;
-        long diffDays = (startNow.getTimeInMillis() - startThen.getTimeInMillis()) / dayMs;
+        // Round, not truncate: DST days are 23/25h, so truncation
+        // labelled yesterday as today (spring) / 前天 as 昨天 (autumn).
+        long diffDays = Math.round(
+                (startNow.getTimeInMillis() - startThen.getTimeInMillis())
+                        / (double) dayMs);
         if (diffDays <= 0) return new SimpleDateFormat("HH:mm", Locale.CHINA).format(new Date(ts));
         if (diffDays == 1) return "昨天";
         if (diffDays == 2) return "前天";

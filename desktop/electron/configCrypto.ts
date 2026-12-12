@@ -91,3 +91,81 @@ export function isSyncEnvelope(jsonText: string): boolean {
     return false;
   }
 }
+
+/**
+ * Async KDF variants for the auto-sync path: pbkdf2Sync(120k) blocks
+ * the Electron main thread ~90ms and scryptSync ~200ms; a sync round
+ * decrypts + encrypts, freezing the window twice every 5 minutes and
+ * once shortly after launch. crypto.pbkdf2/scrypt run on the libuv
+ * threadpool instead. Envelope format is identical.
+ */
+function pbkdf2Async(password: string, salt: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.pbkdf2(password, salt, 120_000, 32, 'sha256', (err, key) =>
+      err ? reject(err) : resolve(key));
+  });
+}
+
+function scryptAsync(password: string, salt: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 32, (err, key) =>
+      err ? reject(err) : resolve(key));
+  });
+}
+
+export async function encryptSyncJsonAsync(
+  plainJson: string, password: string
+): Promise<string> {
+  if (!password || password.length < 8) throw new Error('同步密码至少 8 位');
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = await pbkdf2Async(password, salt);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([
+    cipher.update(plainJson, 'utf-8'),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]);
+  return JSON.stringify({
+    format: SYNC_FORMAT,
+    version: 1,
+    kdf: 'pbkdf2-sha256-120k',
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    data: data.toString('base64'),
+  }, null, 2);
+}
+
+export async function decryptSyncJsonAsync(
+  envelopeJson: string, password: string
+): Promise<string> {
+  const parsed = JSON.parse(envelopeJson) as Record<string, string>;
+  if (parsed.format !== SYNC_FORMAT) throw new Error('不是 AI Pro 同步文件');
+  if (!password) throw new Error('请输入同步密码');
+  const key = await pbkdf2Async(password, Buffer.from(parsed.salt, 'base64'));
+  const raw = Buffer.from(parsed.data, 'base64');
+  if (raw.length <= 16) throw new Error('同步文件已损坏');
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm', key, Buffer.from(parsed.iv, 'base64')
+  );
+  decipher.setAuthTag(raw.subarray(raw.length - 16));
+  return Buffer.concat([
+    decipher.update(raw.subarray(0, raw.length - 16)),
+    decipher.final(),
+  ]).toString('utf-8');
+}
+
+export async function decryptConfigJsonAsync(
+  envelopeJson: string, password: string
+): Promise<string> {
+  const parsed = JSON.parse(envelopeJson) as Record<string, string>;
+  if (parsed.format !== ENCRYPTED_CONFIG_FORMAT) throw new Error('不是 AI Pro加密配置文件');
+  if (!password) throw new Error('请输入加密备份密码');
+  const key = await scryptAsync(password, Buffer.from(parsed.salt, 'base64'));
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(parsed.iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(parsed.tag, 'base64'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(parsed.data, 'base64')),
+    decipher.final(),
+  ]).toString('utf-8');
+}

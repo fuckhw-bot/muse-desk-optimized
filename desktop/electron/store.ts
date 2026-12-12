@@ -11,6 +11,11 @@ import {
   type SessionState,
 } from '../src/lib/keepAlive';
 import { mergeSyncPayload, type SyncAccount, type SyncPayload } from '../src/lib/syncPayload';
+import {
+  IMPORT_CAPS, capString, clampZoom, dedupeById, sanitizeAccountUrl,
+  sanitizeColor, stripForbiddenImportedSettings,
+} from '../src/lib/sanitize.ts';
+import type { MaamMappedImport } from './maamImport';
 import type {
   Account,
   AccountDraft,
@@ -67,7 +72,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hideDiscoverTheater: false,
   hideDiscoverSkills: false,
   webdavUrl: '',
-  webdavHost: 'yuanyiwei.top',
+  // No preset sync endpoint: a public build must never default to
+  // anyone's personal NAS. Users fill in their own address once;
+  // existing installs keep their saved value (merged over defaults).
+  webdavHost: '',
   webdavPort: 5005,
   webdavHttps: false,
   webdavPath: '/',
@@ -75,9 +83,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   webdavPassword: '',
   webdavPasswordEnc: '',
   syncPasswordEnc: '',
-  webdavAutoSync: false,
-  syncMode: 'webdav',
-  nasServiceUrl: 'http://yuanyiwei.top:18787',
+  // Simple-form defaults: NAS service + auto-sync on (no-op until a
+  // sync password is saved). WebDAV stays an advanced alternative.
+  webdavAutoSync: true,
+  syncMode: 'nas-service',
+  nasServiceUrl: '',
   nasTokenEnc: '',
   lastSyncAt: 0,
   lastSyncError: '',
@@ -130,6 +140,15 @@ function createStarterAccounts(): Account[] {
 export class ConfigStore {
   private filePath: string;
   private data: PersistedConfig;
+  // Persist coalescing: mutations (window resize/move, session flush,
+  // quota/session stamps, split-ratio drags) used to JSON.stringify +
+  // writeFileSync the WHOLE config (avatar data URLs included) on the
+  // Electron main thread per event — a visible freeze while dragging.
+  // Now bursts collapse into one async write 200ms after the last
+  // mutation; flushPersist() forces a sync write before quit/backup.
+  private persistTimer: NodeJS.Timeout | null = null;
+  private persistDirty = false;
+  private persistGen = 0;
 
   constructor() {
     this.filePath = path.join(app.getPath('userData'), 'musedesk-config.json');
@@ -143,16 +162,53 @@ export class ConfigStore {
         const check = checkPersistedConfig(raw);
         if (!check.ok) throw new Error(`config corrupt: ${check.reason}`);
         const parsed = check.parsed as Partial<PersistedConfig>;
-        const accounts = (Array.isArray(parsed.accounts) ? parsed.accounts : []).map(
-          (a) => ({ ...a, platform: accountPlatform(a) })
+        const accounts = dedupeById(
+          (Array.isArray(parsed.accounts) ? parsed.accounts : [])
+            .filter((a) => a && typeof a.id === 'string' && a.id)
+            .map((a) => ({
+              ...a,
+              platform: accountPlatform(a),
+              // A corrupt/hand-edited config must not crash the
+              // renderer (unknown accent) or load a non-web URL.
+              color: sanitizeColor(a.color),
+              url: sanitizeAccountUrl(a.url, DEFAULT_SETTINGS.defaultUrl),
+              zoomFactor: clampZoom(a.zoomFactor),
+              name: capString(a.name, IMPORT_CAPS.name) || '未命名账号',
+            })),
+          IMPORT_CAPS.accounts
         );
         const settings: AppSettings = {
           ...DEFAULT_SETTINGS,
           ...(parsed.settings ?? {}),
+          theme: (['light', 'dark', 'system'] as const).includes(
+            parsed.settings?.theme as 'light'
+          ) ? parsed.settings!.theme : DEFAULT_SETTINGS.theme,
+          uiFontScale: Number.isFinite(parsed.settings?.uiFontScale)
+            ? Math.min(1.5, Math.max(0.8, parsed.settings!.uiFontScale as number))
+            : DEFAULT_SETTINGS.uiFontScale,
+          maxActiveAccounts: Number.isFinite(parsed.settings?.maxActiveAccounts)
+            ? Math.min(50, Math.max(1, Math.round(parsed.settings!.maxActiveAccounts as number)))
+            : DEFAULT_SETTINGS.maxActiveAccounts,
+          defaultUrl: sanitizeAccountUrl(
+            parsed.settings?.defaultUrl, DEFAULT_SETTINGS.defaultUrl
+          ),
           keepAliveLevel: normalizeKeepAliveLevel(
             parsed.settings?.keepAliveLevel
           ),
         };
+        // One-time UX migration: a device that never finished sync
+        // setup (no credentials, never synced) still carries the old
+        // persisted defaults (WebDAV + auto-sync off) even though the
+        // user never chose them. Move it to the simple NAS-service
+        // form; anyone who actually configured WebDAV keeps it.
+        const syncNeverConfigured = !settings.syncPasswordEnc
+          && !settings.nasTokenEnc && !settings.webdavUser
+          && !settings.webdavPasswordEnc && !settings.webdavPassword
+          && !(settings.lastSyncAt ?? 0);
+        if (syncNeverConfigured) {
+          settings.syncMode = 'nas-service';
+          settings.webdavAutoSync = true;
+        }
         const extensions: SharedExtension[] = Array.isArray(parsed.extensions)
           ? parsed.extensions
           : [];
@@ -223,14 +279,65 @@ export class ConfigStore {
     this.data.dataUpdatedAt = Date.now();
   }
 
+  private writeConfigSync(target: PersistedConfig): void {
+    const dir = path.dirname(this.filePath);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = `${this.filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(target, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, this.filePath);
+  }
+
   private persist(target: PersistedConfig = this.data): void {
+    if (target !== this.data) {
+      // Initial config creation in load(): write immediately.
+      try { this.writeConfigSync(target); } catch (err) {
+        console.error('Failed to persist MuseDesk config:', err);
+      }
+      return;
+    }
+    this.persistDirty = true;
+    this.persistGen += 1;
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      void this.writeConfigAsync();
+    }, 200);
+    this.persistTimer.unref?.();
+  }
+
+  private async writeConfigAsync(): Promise<void> {
+    if (!this.persistDirty) return;
+    const gen = this.persistGen;
+    const snapshot = JSON.stringify(this.data, null, 2);
+    this.persistDirty = false;
+    const tmpPath = `${this.filePath}.tmp-${gen}`;
     try {
-      const dir = path.dirname(this.filePath);
-      fs.mkdirSync(dir, { recursive: true });
-      const tmpPath = `${this.filePath}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(target, null, 2), 'utf-8');
+      await fs.promises.mkdir(path.dirname(this.filePath), { recursive: true });
+      await fs.promises.writeFile(tmpPath, snapshot, 'utf-8');
+      // A newer mutation (or a sync flush) superseded this snapshot:
+      // never rename stale data over fresher data.
+      if (gen !== this.persistGen) {
+        await fs.promises.unlink(tmpPath).catch(() => undefined);
+        if (this.persistDirty && !this.persistTimer) this.persist();
+        return;
+      }
       fs.renameSync(tmpPath, this.filePath);
     } catch (err) {
+      console.error('Failed to persist MuseDesk config:', err);
+      this.persistDirty = true;
+    }
+  }
+
+  /** Force any debounced config write to disk now (quit / backup). */
+  flushPersist(): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (!this.persistDirty) return;
+    this.persistGen += 1; // invalidate any in-flight async write
+    this.persistDirty = false;
+    try { this.writeConfigSync(this.data); } catch (err) {
       console.error('Failed to persist MuseDesk config:', err);
     }
   }
@@ -260,8 +367,14 @@ export class ConfigStore {
     return account;
   }
 
-  updateAccount(id: string, patch: Partial<Account>): Account | undefined {
-    this.touchData();
+  updateAccount(
+    id: string,
+    patch: Partial<Account>,
+    opts?: { touch?: boolean }
+  ): Account | undefined {
+    // Local-only fields (quota label, zoom, mute cooldown…) must not
+    // mark syncable data dirty, or every probe triggers an upload.
+    if (opts?.touch !== false) this.touchData();
     let updated: Account | undefined;
     this.data.accounts = this.data.accounts.map((a) => {
       if (a.id !== id) return a;
@@ -383,7 +496,11 @@ export class ConfigStore {
   exportConfig(): string {
     const {
       webdavPassword: _s1, webdavPasswordEnc: _s2, syncPasswordEnc: _s3, nasTokenEnc: _s6,
-      hasWebdavPassword: _s4, hasSyncPassword: _s5, hasNasToken: _s7, ...safeSettings
+      hasWebdavPassword: _s4, hasSyncPassword: _s5, hasNasToken: _s7,
+      // Never export the PIN hash: plaintext export/auto-backup would
+      // let anyone brute-force a short PIN offline. Import strips it
+      // too, so round-trips are unaffected.
+      pinHash: _s8, ...safeSettings
     } = this.data.settings;
     return JSON.stringify(
       {
@@ -566,7 +683,7 @@ export class ConfigStore {
         platform: accountPlatform({ platform: sync.platform as Account['platform'], url: sync.url }),
         name: sync.name,
         url: sync.url,
-        color: colors[this.data.accounts.length % colors.length],
+        color: colors[(this.data.accounts.length + Math.floor(Math.random() * colors.length)) % colors.length],
         avatarText: sync.name.slice(0, 1).toUpperCase() || '?',
         note: sync.note,
         pinned: sync.pinned,
@@ -603,6 +720,80 @@ export class ConfigStore {
     this.persist();
   }
 
+  /**
+   * Incremental merge of a mapped 叠号 (.maam) import: deterministic
+   * maam-* ids update in place, local accounts/notes/prompts are never
+   * deleted, and local custom name/avatar/pinned/tags survive re-import.
+   */
+  applyMaamImport(mapped: MaamMappedImport): {
+    addedAccounts: number;
+    updatedAccounts: number;
+    notesImported: number;
+    promptsImported: number;
+  } {
+    let addedAccounts = 0;
+    let updatedAccounts = 0;
+    const byId = new Map(this.data.accounts.map((a) => [a.id, a]));
+    for (const incoming of mapped.accounts) {
+      const existing = byId.get(incoming.id);
+      if (!existing) {
+        this.data.accounts = [...this.data.accounts, incoming];
+        byId.set(incoming.id, incoming);
+        addedAccounts += 1;
+        continue;
+      }
+      const merged: Account = {
+        ...existing,
+        platform: incoming.platform,
+        url: incoming.url,
+        name: existing.customName ? existing.name : incoming.name,
+        avatarText: existing.customName
+          ? existing.avatarText : incoming.avatarText,
+        avatarUrl: existing.customAvatar
+          ? existing.avatarUrl : (incoming.avatarUrl ?? existing.avatarUrl),
+        proxyUrl: incoming.proxyUrl || existing.proxyUrl,
+        quotaLabel: incoming.quotaLabel ?? existing.quotaLabel,
+        memo: existing.memo || incoming.memo,
+      };
+      this.data.accounts = this.data.accounts.map((a) =>
+        a.id === merged.id ? merged : a);
+      byId.set(merged.id, merged);
+      updatedAccounts += 1;
+    }
+    let notesImported = 0;
+    const noteIds = new Set((this.data.notes ?? []).map((n) => n.id));
+    for (const note of mapped.notes) {
+      if (noteIds.has(note.id)) {
+        this.data.notes = (this.data.notes ?? []).map((n) =>
+          n.id === note.id ? { ...note, pinned: n.pinned } : n);
+      } else {
+        this.data.notes = [note, ...(this.data.notes ?? [])];
+        noteIds.add(note.id);
+      }
+      notesImported += 1;
+    }
+    let promptsImported = 0;
+    const promptIds = new Set((this.data.prompts ?? []).map((p) => p.id));
+    for (const prompt of mapped.prompts) {
+      if (promptIds.has(prompt.id)) {
+        this.data.prompts = (this.data.prompts ?? []).map((p) =>
+          p.id === prompt.id
+            ? { ...prompt, pinned: p.pinned, useCount: p.useCount } : p);
+      } else {
+        this.data.prompts = [...(this.data.prompts ?? []), prompt];
+        promptIds.add(prompt.id);
+      }
+      promptsImported += 1;
+    }
+    if (!this.data.activeAccountId
+      || !this.data.accounts.some((a) => a.id === this.data.activeAccountId)) {
+      this.data.activeAccountId = this.data.accounts[0]?.id ?? null;
+    }
+    this.touchData();
+    this.persist();
+    return { addedAccounts, updatedAccounts, notesImported, promptsImported };
+  }
+
   importConfig(jsonText: string): { ok: boolean; count?: number; error?: string } {
     try {
       const parsed = JSON.parse(jsonText) as {
@@ -614,15 +805,15 @@ export class ConfigStore {
       if (!Array.isArray(parsed.accounts)) {
         return { ok: false, error: '配置文件中缺少 accounts 数组' };
       }
-      const imported: Account[] = parsed.accounts.map((item, idx) => ({
+      const imported: Account[] = dedupeById(parsed.accounts.slice(0, IMPORT_CAPS.accounts).map((item, idx) => ({
         id: typeof item.id === 'string' && item.id ? item.id : crypto.randomUUID(),
         platform: accountPlatform({
           platform: item.platform,
           url: typeof item.url === 'string' ? item.url : '',
         }),
-        name: typeof item.name === 'string' && item.name ? item.name : `Muse ${idx + 1}`,
-        url: typeof item.url === 'string' && item.url ? item.url : DEFAULT_SETTINGS.defaultUrl,
-        color: (item.color as Account['color']) ?? 'sage',
+        name: capString(item.name, IMPORT_CAPS.name) || `Muse ${idx + 1}`,
+        url: sanitizeAccountUrl(item.url, DEFAULT_SETTINGS.defaultUrl),
+        color: sanitizeColor(item.color),
         avatarText:
           typeof item.avatarText === 'string' && item.avatarText
             ? item.avatarText.slice(0, 2)
@@ -647,44 +838,57 @@ export class ConfigStore {
           Number.isFinite(item.profileAvatarConfidence)
             ? Math.max(0, Math.min(100, item.profileAvatarConfidence))
             : undefined,
-        note: typeof item.note === 'string' ? item.note : '',
+        note: capString(item.note, IMPORT_CAPS.note),
         pinned: Boolean(item.pinned),
         proxyUrl: typeof item.proxyUrl === 'string' ? item.proxyUrl : '',
-        zoomFactor: typeof item.zoomFactor === 'number' ? item.zoomFactor : 1,
+        zoomFactor: clampZoom(item.zoomFactor),
         muted: Boolean(item.muted),
         tags: Array.isArray(item.tags)
           ? item.tags.filter((t): t is string => typeof t === 'string').slice(0, 12)
           : undefined,
         group: typeof item.group === 'string' ? item.group : undefined,
-        memo: typeof item.memo === 'string' ? item.memo : undefined,
+        memo: typeof item.memo === 'string' ? item.memo.slice(0, IMPORT_CAPS.memo) : undefined,
         syncLoginState: Boolean(item.syncLoginState),
         createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now() + idx,
-      }));
+      })), IMPORT_CAPS.accounts);
       this.data.accounts = imported;
       if (parsed.settings && typeof parsed.settings === 'object') {
-        const {
-          webdavPassword: _i1, webdavPasswordEnc: _i2, syncPasswordEnc: _i3, nasTokenEnc: _i7,
-          hasWebdavPassword: _i4, hasSyncPassword: _i5, hasNasToken: _i8, pinHash: _i6,
-          ...safeImported
-        } = parsed.settings as AppSettings;
-        this.data.settings = { ...this.data.settings, ...safeImported };
+        // An imported file must not redirect sync endpoints/credentials
+        // or replace the PIN/shortcut (see sanitize.ts). Current local
+        // endpoint settings survive, incl. auto-backup restores.
+        const safeImported = stripForbiddenImportedSettings(
+          parsed.settings as unknown as Record<string, unknown>
+        );
+        this.data.settings = {
+          ...this.data.settings,
+          ...(safeImported as Partial<AppSettings>),
+          theme: (['light', 'dark', 'system'] as const).includes(
+            safeImported.theme as 'light'
+          ) ? (safeImported.theme as AppSettings['theme']) : this.data.settings.theme,
+          defaultUrl: sanitizeAccountUrl(
+            safeImported.defaultUrl, this.data.settings.defaultUrl
+          ),
+        };
       }
       const importedPrompts = (parsed as { prompts?: unknown }).prompts;
       if (Array.isArray(importedPrompts)) {
-        this.data.prompts = importedPrompts.filter(
+        this.data.prompts = dedupeById(importedPrompts.filter(
           (x): x is PromptTemplate =>
             Boolean(x) && typeof x === 'object' &&
             typeof (x as PromptTemplate).id === 'string' &&
             typeof (x as PromptTemplate).title === 'string' &&
             typeof (x as PromptTemplate).body === 'string'
-        );
+        ), IMPORT_CAPS.prompts);
       }
       this.touchData();
       if (Array.isArray(parsed.extensions)) {
-        this.data.extensions = parsed.extensions;
+        this.data.extensions = dedupeById(
+          parsed.extensions.filter((e) => e && typeof e.id === 'string'),
+          IMPORT_CAPS.extensions
+        );
       }
       if (Array.isArray(parsed.notes)) {
-        this.data.notes = parsed.notes.filter(
+        this.data.notes = dedupeById(parsed.notes.filter(
           (n) => n && typeof n.title === 'string' && typeof n.body === 'string'
         ).map((n) => ({
           id: typeof n.id === 'string' && n.id ? n.id : crypto.randomUUID(),
@@ -694,7 +898,7 @@ export class ConfigStore {
           pinned: Boolean(n.pinned),
           createdAt: typeof n.createdAt === 'number' ? n.createdAt : Date.now(),
           updatedAt: typeof n.updatedAt === 'number' ? n.updatedAt : Date.now(),
-        }));
+        })), IMPORT_CAPS.notes);
       }
       this.data.session = { openAccountIds: [], tabs: {}, savedAt: 0 };
       this.data.activeAccountId = imported[0]?.id ?? null;

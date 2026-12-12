@@ -13,6 +13,8 @@ export interface ParsedCookie {
   httpOnly: boolean;
   /** Unix seconds; undefined = session-ish (caller applies a default). */
   expirationDate?: number;
+  /** Electron cookies.set sameSite value, when the source carried one. */
+  sameSite?: 'lax' | 'strict' | 'no_restriction';
 }
 
 export interface CookieParseResult {

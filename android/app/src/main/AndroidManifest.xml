@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.musedesk.android" android:versionCode="10808" android:versionName="1.8.8">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.musedesk.android" android:versionCode="10809" android:versionName="1.8.9">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -15,8 +15,14 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- Camera capture delegates to the system camera app; no CAMERA permission. -->
+    <!-- Camera capture delegates to the system camera app. CAMERA /
+         RECORD_AUDIO are only for in-page voice/video (WebView
+         permission requests), requested at runtime after the user
+         approves the in-app dialog; never at startup. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Cleartext allowed only so user-configured LAN NAS WebDAV/service (http://host:5005/18787) works; WebView mixed content stays blocked except Gemini compat mode. -->
     <application
         android:label="AI Pro"
@@ -24,11 +30,17 @@
         android:theme="@style/Theme.MuseDesk"
         android:allowBackup="false"
         android:usesCleartextTraffic="true">
+        <!-- windowSoftInputMode=adjustResize: pre-API-30 keyboard
+             handling. On API 30+ MainActivity is edge-to-edge
+             (decorFitsSystemWindows=false) and pads the root by the
+             IME inset instead; the nav-bar inset goes to the bottom
+             bars. Do not switch to adjustPan: the WebView composer
+             must shrink above the keyboard, not be panned under it. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden|keyboard"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

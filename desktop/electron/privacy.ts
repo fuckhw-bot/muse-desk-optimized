@@ -41,9 +41,14 @@ export function verifyPin(pin: string, storedHash: string): boolean {
 }
 
 function copyFilteredDir(src: string, dest: string): void {
-  if (!fs.existsSync(src)) return;
+  // Never follow symlinks: a crafted backup zip could otherwise make
+  // restore read/write outside the extracted tree (zip-slip via link).
+  try {
+    if (fs.lstatSync(src).isSymbolicLink()) return;
+  } catch { return; }
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory() && SKIPPED_PARTITION_DIRS.has(entry.name)) {
       continue;
     }
@@ -153,7 +158,8 @@ export async function restoreEnvironment(
     await unzipToDirectory(zipPath, tempRoot);
 
     const cfgExtracted = path.join(tempRoot, 'musedesk-config.json');
-    if (!fs.existsSync(cfgExtracted)) {
+    if (!fs.existsSync(cfgExtracted)
+        || fs.lstatSync(cfgExtracted).isSymbolicLink()) {
       return { ok: false, error: '无效的备份包：缺少 musedesk-config.json' };
     }
     try {
@@ -185,10 +191,22 @@ export async function restoreEnvironment(
     fs.copyFileSync(cfgExtracted, currentCfg);
 
     const partExtracted = path.join(tempRoot, 'Partitions');
-    if (fs.existsSync(partExtracted)) {
+    if (fs.existsSync(partExtracted)
+        && !fs.lstatSync(partExtracted).isSymbolicLink()) {
       const partDest = path.join(userData, 'Partitions');
-      fs.rmSync(partDest, { recursive: true, force: true });
-      copyFilteredDir(partExtracted, partDest);
+      // Keep the current partitions until the copy succeeds: deleting
+      // first meant a failed/locked copy destroyed all login state.
+      const partBackup = path.join(userData, `Partitions.pre-restore-${Date.now()}`);
+      const hadCurrent = fs.existsSync(partDest);
+      if (hadCurrent) fs.renameSync(partDest, partBackup);
+      try {
+        copyFilteredDir(partExtracted, partDest);
+        if (hadCurrent) fs.rmSync(partBackup, { recursive: true, force: true });
+      } catch (err) {
+        fs.rmSync(partDest, { recursive: true, force: true });
+        if (hadCurrent) fs.renameSync(partBackup, partDest);
+        throw err;
+      }
     }
 
     app.relaunch();

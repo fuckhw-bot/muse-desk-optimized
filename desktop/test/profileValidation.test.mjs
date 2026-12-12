@@ -320,7 +320,7 @@ test('extractor script: context guards present, no generic-label names', () => {
 
 test('identity hook only collects from identity endpoints', () => {
   const hook = readFileSync(
-    new URL('../electron/profileHookPreload.ts', import.meta.url), 'utf8'
+    new URL('../src/lib/identityHook.ts', import.meta.url), 'utf8'
   );
   assert.ok(hook.includes('IDENTITY_URL'));
   assert.ok(hook.includes('BAD_AVATAR'));

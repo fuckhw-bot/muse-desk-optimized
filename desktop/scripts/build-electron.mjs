@@ -23,6 +23,16 @@ async function main() {
       sourcemap: true,
     }),
     esbuild.build({
+      entryPoints: ['electron/passkeyGuardPreload.ts'],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node20',
+      outfile: 'dist-electron/passkeyGuardPreload.js',
+      external: ['electron'],
+      sourcemap: true,
+    }),
+    esbuild.build({
       entryPoints: ['electron/preload.ts'],
       bundle: true,
       platform: 'node',

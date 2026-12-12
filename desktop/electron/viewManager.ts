@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { accountPlatform, PLATFORM_REGISTRY } from '../src/types';
+import { normalizeAccountUrl } from '../src/lib/urlNormalize.ts';
 import type {
   AcceleratorCommand,
   Account,
@@ -33,6 +34,7 @@ import {
   cookieDomainAllowed,
   parseCookies,
   platformCookieDomains,
+  type ParsedCookie,
 } from '../src/lib/parsers';
 import {
   canonicalSessionCookies,
@@ -59,6 +61,11 @@ import {
   type KeepAliveLevel,
   type SessionState,
 } from '../src/lib/keepAlive';
+import {
+  alignClientHintHeaders,
+  cleanUserAgent,
+  isVerificationUrl,
+} from '../src/lib/userAgent';
 import { extractAccentFromDataUrl } from './colorExtract';
 import {
   AUDIT_EXTENSIONS_PROMPT,
@@ -83,6 +90,7 @@ interface TabInstance {
   url: string;
   loading: boolean;
   hadAuthenticatedPage: boolean;
+  navSynced?: boolean;
 }
 
 interface AccountTabGroup {
@@ -90,27 +98,24 @@ interface AccountTabGroup {
   activeTabId: string;
 }
 
-function cleanUserAgent(rawUa: string): string {
-  return rawUa
-    .replace(/\sElectron\/[^\s]+/g, '')
-    .replace(/\sMuseDesk\/[^\s]+/g, '')
-    .replace(/\smuse-desk\/[^\s]+/gi, '');
-}
+/** Embedded-page dark fallback: sites with their own dark mode get it via
+ *  prefers-color-scheme (nativeTheme.themeSource); sites without one at
+ *  least paint the page shell #111 instead of flashing white. Removed
+ *  again in light mode so it never leaks into a light page. */
+const DARK_WEB_CSS =
+  ':root { color-scheme: dark !important; } ' +
+  'html, body { background-color: #111111 !important; }';
+const WEB_BG_DARK = '#111111';
+const WEB_BG_LIGHT = '#ffffff';
 
 function normalizeUrl(raw: string): string {
-  const trimmed = raw.trim();
-  // Gemini: bare host redirects through consent/app hops that can stall in
-  // an embedded view; go straight to the app entry (cookies .google.com).
-  if (/^https:\/\/gemini\.google\.com\/?$/i.test(trimmed)) {
-    return 'https://gemini.google.com/app';
-  }
-  if (!trimmed) return 'https://muse.ai';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)) return 'https://muse.ai';
-  if (trimmed.includes('.') && !trimmed.includes(' ')) {
-    return `https://${trimmed}`;
-  }
-  return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
+  return normalizeAccountUrl(raw);
+}
+
+function accountQuotaChanged(
+  account: Account | undefined, label: string
+): boolean {
+  return Boolean(account) && account!.quotaLabel !== label;
 }
 
 function isPlaceholderAccountName(name: string): boolean {
@@ -148,6 +153,23 @@ export class ViewManager {
   private prewarmTimers: NodeJS.Timeout[] = [];
   private prewarmTriggered = false;
   private popoutWindows = new Set<BrowserWindow>();
+  private popoutAccountByWindow = new Map<BrowserWindow, string>();
+  private tabSpawnInFlight = new Map<string, Promise<TabInstance>>();
+  /** Save paths of downloads this app actually started (download:open
+   *  must never open an arbitrary renderer-supplied path/executable). */
+  private knownDownloadPaths = new Set<string>();
+
+  public isKnownDownload(savePath: string): boolean {
+    return Boolean(savePath) && this.knownDownloadPaths.has(savePath);
+  }
+  /** Every embedded webContents (account tabs, popouts, auth popups) that
+   *  must follow the app theme; darkCssKeys tracks its injected fallback. */
+  private themedContents = new Set<Electron.WebContents>();
+  private darkCssKeys = new Map<number, string>();
+  private darkCssPending = new Set<number>();
+  /** Bumped on every main-frame navigation: an insertCSS that resolves
+   *  after navigation belongs to the old document and must not be kept. */
+  private darkCssGen = new Map<number, number>();
   private stageBounds: StageBounds = { x: 0, y: 0, width: 0, height: 0 };
   private overlayVisible = false;
   private hibernateTimer: NodeJS.Timeout | null = null;
@@ -183,22 +205,148 @@ export class ViewManager {
 
     for (const acct of this.store.getAccounts()) {
       this.runtime.set(acct.id, this.createDefaultRuntime(acct));
-      if (acct.avatarUrl && (!acct.accentHexLight || !acct.accentHexDark)) {
-        const extracted = extractAccentFromDataUrl(acct.avatarUrl);
+    }
+    // Accent extraction decodes each avatar data URL on the main
+    // thread; doing every account in the constructor froze first
+    // paint. Defer past startup, one account per tick.
+    const accentQueue = this.store.getAccounts().filter(
+      (a) => a.avatarUrl && (!a.accentHexLight || !a.accentHexDark)
+    );
+    accentQueue.forEach((acct, idx) => {
+      const timer = setTimeout(() => {
+        if (this.mainWindow.isDestroyed()) return;
+        const cur = this.store.getAccount(acct.id);
+        if (!cur?.avatarUrl || (cur.accentHexLight && cur.accentHexDark)) return;
+        const extracted = extractAccentFromDataUrl(cur.avatarUrl);
         if (extracted) {
           this.store.updateAccount(acct.id, {
             accentHexLight: extracted.lightHex,
             accentHexDark: extracted.darkHex,
           });
+          this.emitSnapshot();
         }
-      }
-    }
+      }, 6_000 + idx * 120);
+      timer.unref?.();
+      this.prewarmTimers.push(timer);
+    });
 
     this.hibernateTimer = setInterval(() => this.runAutoHibernate(), 60_000);
-    this.metricsTimer = setInterval(() => this.refreshMemoryMetrics(), 10_000);
+    this.metricsTimer = setInterval(() => this.refreshMemoryMetrics(), 30_000);
     this.cooldownTimer = setInterval(() => this.checkCooldowns(), 30_000);
     this.profilePollTimer = setInterval(() => this.pollVisibleAccountProfiles(), 30_000);
-    nativeTheme.on('updated', () => this.emitSnapshot());
+    // Embedded pages follow the app theme from the first load: themeSource
+    // drives prefers-color-scheme inside every WebContentsView.
+    this.applyNativeThemeSource();
+    nativeTheme.on('updated', () => {
+      // App theme switch, or OS flip while theme === 'system': re-theme
+      // every open view live (background + injected fallback CSS).
+      this.applyThemeToAllViews();
+      this.emitSnapshot();
+    });
+  }
+
+  private resolvedTheme(): 'light' | 'dark' {
+    const theme = this.store.getSettings().theme;
+    if (theme === 'system') return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+    return theme;
+  }
+
+  private webBackground(): string {
+    return this.resolvedTheme() === 'dark' ? WEB_BG_DARK : WEB_BG_LIGHT;
+  }
+
+  private applyNativeThemeSource(): void {
+    const theme = this.store.getSettings().theme;
+    if (nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme;
+  }
+
+  /** Inject/remove the dark fallback CSS on one embedded page. Idempotent:
+   *  the stored key dedupes repeat calls (dom-ready + in-page nav + switch). */
+  private applyThemeToContents(wc: Electron.WebContents): void {
+    if (wc.isDestroyed()) return;
+    // Never restyle a human-verification page (Cloudflare/hCaptcha):
+    // injected CSS there can break the widget and looks like tampering.
+    if (isVerificationUrl(wc.getURL())) {
+      const key = this.darkCssKeys.get(wc.id);
+      if (key) {
+        this.darkCssKeys.delete(wc.id);
+        void wc.removeInsertedCSS(key).catch(() => undefined);
+      }
+      return;
+    }
+    if (this.resolvedTheme() === 'dark') {
+      if (this.darkCssKeys.has(wc.id) || this.darkCssPending.has(wc.id)) return;
+      const gen = this.darkCssGen.get(wc.id) ?? 0;
+      this.darkCssPending.add(wc.id);
+      wc.insertCSS(DARK_WEB_CSS)
+        .then((key) => {
+          this.darkCssPending.delete(wc.id);
+          if (
+            wc.isDestroyed() ||
+            this.resolvedTheme() !== 'dark' ||
+            (this.darkCssGen.get(wc.id) ?? 0) !== gen
+          ) {
+            // Theme flipped / navigated / view died while injecting: undo,
+            // and let dom-ready re-inject into the current document.
+            if (!wc.isDestroyed()) {
+              void wc.removeInsertedCSS(key).catch(() => undefined);
+              if (this.resolvedTheme() === 'dark') this.applyThemeToContents(wc);
+            }
+            return;
+          }
+          this.darkCssKeys.set(wc.id, key);
+        })
+        .catch(() => {
+          this.darkCssPending.delete(wc.id); // mid-navigation; dom-ready retries
+        });
+    } else {
+      const key = this.darkCssKeys.get(wc.id);
+      if (!key) return;
+      this.darkCssKeys.delete(wc.id);
+      void wc.removeInsertedCSS(key).catch(() => undefined);
+    }
+  }
+
+  /** Track an embedded webContents so theme + fallback CSS stay applied
+   *  across navigations and live theme switches. */
+  private registerThemedContents(wc: Electron.WebContents): void {
+    if (this.themedContents.has(wc)) return;
+    this.themedContents.add(wc);
+    wc.once('destroyed', () => {
+      this.themedContents.delete(wc);
+      this.darkCssKeys.delete(wc.id);
+      this.darkCssPending.delete(wc.id);
+      this.darkCssGen.delete(wc.id);
+    });
+    // New document: the old document's inserted CSS is gone with it, so
+    // forget the key; dom-ready re-injects into the fresh page.
+    wc.on('did-navigate', () => {
+      this.darkCssKeys.delete(wc.id);
+      this.darkCssGen.set(wc.id, (this.darkCssGen.get(wc.id) ?? 0) + 1);
+    });
+    wc.on('dom-ready', () => this.applyThemeToContents(wc));
+    wc.on('did-navigate-in-page', () => this.applyThemeToContents(wc));
+    this.applyThemeToContents(wc);
+  }
+
+  /** Re-theme everything already open: view/window backgrounds (no white
+   *  flash behind a loading or switching page) + fallback CSS. */
+  private applyThemeToAllViews(): void {
+    const bg = this.webBackground();
+    for (const group of this.accountTabs.values()) {
+      for (const tab of group.tabs) {
+        try { tab.view.setBackgroundColor(bg); } catch { /* view gone */ }
+      }
+    }
+    for (const win of this.popoutWindows) {
+      if (!win.isDestroyed()) win.setBackgroundColor(bg);
+    }
+    if (!this.mainWindow.isDestroyed() && !this.getWindowFlags().micaActive) {
+      this.mainWindow.setBackgroundColor(
+        this.resolvedTheme() === 'dark' ? WEB_BG_DARK : '#EDEDED'
+      );
+    }
+    for (const wc of this.themedContents) this.applyThemeToContents(wc);
   }
 
   private createDefaultRuntime(account: Account): AccountRuntimeState {
@@ -403,7 +551,7 @@ export class ViewManager {
             this.emitSnapshot();
           });
         }
-      }, 1200 + idx * 1500);
+      }, 2500 + idx * 3000);
       this.prewarmTimers.push(timer);
     });
     return session.openAccountIds.length > 0;
@@ -464,6 +612,33 @@ export class ViewManager {
     if (rt && (rt.hasUnread || (rt.unreadCount ?? 0) > 0)) {
       rt.hasUnread = false;
       rt.unreadCount = 0;
+      this.updateOsBadge();
+    }
+  }
+
+  /** Total unread across non-muted accounts (sidebar badge semantics). */
+  public totalUnread(): number {
+    let total = 0;
+    for (const acct of this.store.getAccounts()) {
+      if (acct.muted) continue;
+      total += this.runtime.get(acct.id)?.unreadCount ?? 0;
+    }
+    return total;
+  }
+
+  /** macOS dock / Linux launcher badge; Windows uses tray tooltip+flash. */
+  private updateOsBadge(): void {
+    try {
+      app.setBadgeCount(this.totalUnread());
+    } catch { /* unsupported platform */ }
+  }
+
+  /** Lock: hide popout windows so account pages aren't visible unlocked. */
+  public setPopoutsVisible(visible: boolean): void {
+    for (const win of this.popoutWindows) {
+      if (win.isDestroyed()) continue;
+      if (visible) win.show();
+      else win.hide();
     }
   }
 
@@ -493,10 +668,19 @@ export class ViewManager {
     if (now - (this.lastActivityCountAt.get(accountId) ?? 0) < 20_000) return;
     this.lastActivityCountAt.set(accountId, now);
     rt.hasUnread = true;
-    rt.unreadCount = Math.min(99, (rt.unreadCount ?? 0) + 1);
+    // Cap well above 99 so the badge can actually reach its '99+' state.
+    rt.unreadCount = Math.min(999, (rt.unreadCount ?? 0) + 1);
+    this.updateOsBadge();
+    if (process.platform === 'win32' && !windowFocused
+        && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.flashFrame(true);
+    }
     this.emitSnapshot();
 
     const settings = this.store.getSettings();
+    // Locked: badge counts still accrue, but no notification may leak
+    // account names onto the lock screen / notification centre.
+    if (this.getWindowFlags().isLocked) return;
     if (settings.muteNotifications || account.muted) return;
     if (now - (this.lastNotifyAt.get(accountId) ?? 0) < 60_000) return;
     this.lastNotifyAt.set(accountId, now);
@@ -532,8 +716,12 @@ export class ViewManager {
 
   /** Quota/reset label from explicit in-page text; absent = unknown. */
   public async refreshQuota(accountId: string, force = false): Promise<void> {
+    // The probe is heavy in-page (innerText layout + endpoint fetches
+    // + Muse chunk scan): never run it for hidden/restored accounts,
+    // and at most every 15 minutes per account.
+    if (!force && !this.isAccountVisible(accountId)) return;
     const now = Date.now();
-    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 300_000) return;
+    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 900_000) return;
     const tab = this.getActiveTab(accountId);
     if (!tab || tab.loading || tab.view.webContents.isDestroyed()) return;
     this.lastQuotaAt.set(accountId, now);
@@ -548,8 +736,11 @@ export class ViewManager {
         // Keep last good reading if this probe found nothing (page may
         // not expose quota until Settings>Usage data loads).
         if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
-        if (label) {
-          this.store.updateAccount(accountId, { quotaLabel: label, quotaCheckedAt: now });
+        if (label && accountQuotaChanged(this.store.getAccount(accountId), label)) {
+          // Local-only display field: never mark sync data dirty.
+          this.store.updateAccount(
+            accountId, { quotaLabel: label, quotaCheckedAt: now }, { touch: false }
+          );
         }
         this.emitSnapshot();
       }
@@ -578,16 +769,45 @@ export class ViewManager {
     this.registeredSessions.add(partition);
 
     const ses = session.fromPartition(partition);
-    // Clean Chrome UA session-wide (Gemini/Google sign-in rejects
-    // Electron-flavoured UAs); popups in this partition inherit it.
+    // Clean Chrome UA session-wide, BEFORE any view in this partition
+    // loads (callers register the session first): the raw Electron UA
+    // carries an "AIPro/<version>" app token that verification checks
+    // (Hark/Cloudflare, Google sign-in) reject as an embedded client.
+    // Popups in this partition inherit the session UA.
+    const cleanUa = cleanUserAgent(ses.getUserAgent());
     try {
-      ses.setUserAgent(cleanUserAgent(ses.getUserAgent()), 'zh-CN,zh,en-US,en');
+      ses.setUserAgent(cleanUa, 'zh-CN,zh,en-US,en');
     } catch { /* keep default UA */ }
-    // Deny device permissions by default; Muse only needs notifications.
+    // Pin User-Agent + align Sec-CH-UA* with it on every request in
+    // this account's partition (main frame, subresources, verification
+    // iframes, popups), so no request can leak the raw Electron UA or
+    // a client-hint version/platform that disagrees with the UA.
+    // Referer and all other headers pass through untouched.
+    try {
+      ses.webRequest.onBeforeSendHeaders((details, callback) => {
+        callback({
+          requestHeaders: alignClientHintHeaders(details.requestHeaders, cleanUa),
+        });
+      });
+    } catch { /* session UA above still applies */ }
+    // Deny device permissions by default; only notifications are
+    // allowed. Note: WebAuthn/passkey is NOT in Electron 33's
+    // permission union, so this cannot stop passkey-autofill dialogs
+    // — that is suppressed in-page by src/lib/passkeyGuard.ts
+    // (injected via the account-view and popup preloads). If a future
+    // Electron adds a 'publickey-credentials-get' permission, it is
+    // denied here by default like everything else.
+    const notificationsAllowed = () => {
+      const acct = this.store.getAccount(accountId);
+      return !this.store.getSettings().muteNotifications && !acct?.muted
+        && !this.getWindowFlags().isLocked;
+    };
     ses.setPermissionRequestHandler((_wc, permission, callback) => {
-      callback(permission === 'notifications');
+      callback(permission === 'notifications' && notificationsAllowed());
     });
-    ses.setPermissionCheckHandler((_wc, permission) => permission === 'notifications');
+    ses.setPermissionCheckHandler(
+      (_wc, permission) => permission === 'notifications' && notificationsAllowed()
+    );
     // Login-state sync: a real cookie change on an opted-in account
     // marks syncable data dirty so auto-sync uploads the fresh session.
     // Hash comparison in refreshSessionMeta ignores tracker churn and
@@ -607,6 +827,8 @@ export class ViewManager {
     ses.on('will-download', (_event, item) => {
       const id = crypto.randomUUID();
       const sendUpdate = (state: DownloadItem['state']) => {
+        const sp = item.getSavePath();
+        if (sp) this.knownDownloadPaths.add(sp);
         if (this.mainWindow.isDestroyed()) return;
         const payload: DownloadItem = {
           id,
@@ -705,27 +927,56 @@ export class ViewManager {
     ownerWindow: BrowserWindow,
     accountId: string
   ): void {
-    wc.setWindowOpenHandler(({ url }) => {
+    wc.setWindowOpenHandler(({ url, features }) => {
       if (url.startsWith('mailto:') || url.startsWith('tel:')) {
         void shell.openExternal(url);
         return { action: 'deny' };
       }
+      // Only web popups (plus about:blank, which OAuth/verification
+      // flows open first and navigate afterwards). javascript:/data:
+      // window.open targets are never legitimate here.
+      if (!/^https?:\/\//i.test(url) && url !== 'about:blank') {
+        return { action: 'deny' };
+      }
       const isAuthLike =
-        /oauth|login|signin|auth|accounts\.google|facebook|appleid|weixin|dingtalk|feishu/i.test(
+        /oauth|login|signin|auth|accounts\.google|facebook|appleid|weixin|dingtalk|feishu|challenges\.cloudflare|hcaptcha|recaptcha/i.test(
           url
         );
+      // Respect the size the page asked for (verification widgets are
+      // sized deliberately); clamp to something usable. Ignoring
+      // `features` entirely used to open every popup at a fixed size.
+      const feat = (name: string): number | undefined => {
+        const m = new RegExp(`(?:^|,)\\s*${name}=(\\d+)`).exec(features || '');
+        return m ? Number(m[1]) : undefined;
+      };
+      const clamp = (v: number | undefined, lo: number, hi: number, dflt: number) =>
+        Math.min(hi, Math.max(lo, v ?? dflt));
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
-          width: isAuthLike ? 540 : 1120,
-          height: isAuthLike ? 720 : 780,
+          width: clamp(feat('width'), 360, 1400, isAuthLike ? 540 : 1120),
+          height: clamp(feat('height'), 420, 1000, isAuthLike ? 720 : 780),
+          show: true,
           autoHideMenuBar: true,
+          backgroundColor: this.webBackground(),
           parent: ownerWindow,
           webPreferences: {
+            // Same per-account partition: cookies/storage (incl. any
+            // verification clearance cookie) stay inside this account,
+            // and window.opener/postMessage keep working because this
+            // is a real child window, not a re-navigation. No identity
+            // hook in popups — auth/verification pages run untouched
+            // except the passkey-autofill guard preload, without which
+            // OAuth login popups pop the Windows passkey dialog on
+            // load/focus (conditional mediation; see passkeyGuard.ts).
             partition,
             contextIsolation: true,
             nodeIntegration: false,
             sandbox: true,
+            spellcheck: true,
+            ...(fs.existsSync(path.join(__dirname, 'passkeyGuardPreload.js'))
+              ? { preload: path.join(__dirname, 'passkeyGuardPreload.js') }
+              : {}),
           },
         },
       };
@@ -733,8 +984,12 @@ export class ViewManager {
 
     wc.on('did-create-window', (popupWindow) => {
       popupWindow.setMenuBarVisibility(false);
+      popupWindow.setBackgroundColor(this.webBackground());
       const popWc = popupWindow.webContents;
       popWc.setUserAgent(cleanUserAgent(popWc.getUserAgent()));
+      this.registerThemedContents(popWc);
+      this.popoutWindows.add(popupWindow);
+      popupWindow.on('closed', () => this.popoutWindows.delete(popupWindow));
       this.configurePopupRouting(popWc, partition, popupWindow, accountId);
     });
   }
@@ -768,11 +1023,18 @@ export class ViewManager {
     };
 
     const wc = view.webContents;
+    // Paint the stage in the app theme before first load / on switch, so a
+    // dark app never flashes a white page area while the site loads.
+    view.setBackgroundColor(this.webBackground());
+    this.registerThemedContents(wc);
     wc.setUserAgent(cleanUserAgent(wc.getUserAgent()));
     wc.setAudioMuted(account.muted);
     wc.setZoomFactor(account.zoomFactor || 1);
-    // Keep background prewarmed views unthrottled until first load completes
-    wc.setBackgroundThrottling(false);
+    // Visible views load unthrottled; hidden restore/prewarm views
+    // stay throttled during first load so a restore burst cannot
+    // starve the account the user is looking at. did-stop-loading
+    // then applies the keepalive policy.
+    wc.setBackgroundThrottling(!this.isAccountVisible(account.id));
 
     this.configurePopupRouting(wc, partition, this.mainWindow, account.id);
     this.attachInputShortcuts(wc, account.id);
@@ -810,6 +1072,11 @@ export class ViewManager {
     const syncNav = () => {
       if (wc.isDestroyed()) return;
       const currentUrl = wc.getURL() || tab.url;
+      // SPA in-page navigations fire repeatedly with the same URL
+      // (streaming/history churn): no state change, no snapshot push,
+      // no profile-check reschedule.
+      if (currentUrl === tab.url && tab.navSynced) return;
+      tab.navSynced = true;
       tab.url = currentUrl;
 
       const rt = this.runtime.get(account.id);
@@ -839,6 +1106,7 @@ export class ViewManager {
 
     wc.on('did-start-loading', () => {
       tab.loading = true;
+      tab.navSynced = false; // a real (re)load re-runs nav sync once
       const rt = this.runtime.get(account.id);
       if (rt && isActiveTab()) {
         rt.status = 'loading';
@@ -874,6 +1142,9 @@ export class ViewManager {
         rt.errorMessage = `${errorDescription} (${errorCode}) · ${validatedURL}`;
       }
       this.syncTabListToRuntime(account.id);
+      // Hide the native view so the renderer's error/retry
+      // placeholder is actually visible (not covered by a blank page).
+      this.syncLayout();
       this.emitSnapshot();
     });
 
@@ -918,11 +1189,23 @@ export class ViewManager {
 
     view.setVisible(false);
     this.mainWindow.contentView.addChildView(view);
-    void wc.loadURL(tab.url);
+    void wc.loadURL(tab.url).catch(() => { /* did-fail-load shows error UI */ });
     return tab;
   }
 
   private async ensureAccountHasTab(account: Account): Promise<TabInstance> {
+    // Concurrent callers (activate + prewarm + split) must share one
+    // spawn; two spawns leak the first group's views in contentView.
+    const inFlight = this.tabSpawnInFlight.get(account.id);
+    if (inFlight) return inFlight;
+    const promise = this.spawnAccountTabs(account).finally(() => {
+      this.tabSpawnInFlight.delete(account.id);
+    });
+    this.tabSpawnInFlight.set(account.id, promise);
+    return promise;
+  }
+
+  private async spawnAccountTabs(account: Account): Promise<TabInstance> {
     const existingGroup = this.accountTabs.get(account.id);
     if (existingGroup && existingGroup.tabs.length > 0) {
       return (
@@ -986,7 +1269,7 @@ export class ViewManager {
         if (!this.accountTabs.has(acct.id)) {
           void this.ensureAccountHasTab(acct);
         }
-      }, 2000 + idx * 2500);
+      }, 6000 + idx * 4000);
       this.prewarmTimers.push(timer);
     });
   }
@@ -1508,12 +1791,19 @@ export class ViewManager {
       if (url) {
         const active = this.getActiveTab(account.id);
         if (active && !active.view.webContents.isDestroyed()) {
-          void active.view.webContents.loadURL(normalizeUrl(url));
+          void active.view.webContents.loadURL(normalizeUrl(url)).catch(() => { /* did-fail-load shows error UI */ });
         }
       }
       return;
     }
 
+    if (group.tabs.length >= 12) {
+      // Cap: each tab is a full Chromium view; unbounded tabs OOM.
+      group.activeTabId = group.tabs[group.tabs.length - 1].id;
+      this.syncLayout();
+      this.emitSnapshot();
+      return;
+    }
     const tab = await this.spawnTabView(account, url || account.url);
     group.tabs.push(tab);
     group.activeTabId = tab.id;
@@ -1591,7 +1881,9 @@ export class ViewManager {
     const canShow = !this.overlayVisible && width > 40 && height > 40;
 
     for (const [acctId, group] of this.accountTabs.entries()) {
-      const acctVisible = canShow && visibleIds.has(acctId);
+      const rt = this.runtime.get(acctId);
+      const acctVisible = canShow && visibleIds.has(acctId)
+        && rt?.status !== 'error';
       for (const tab of group.tabs) {
         const isActiveTab = tab.id === group.activeTabId;
         if (!acctVisible || !isActiveTab) {
@@ -1616,8 +1908,12 @@ export class ViewManager {
           split.primaryId !== split.secondaryId
         ) {
           const dividerGap = 8;
-          const leftWidth = Math.max(160, Math.floor((width - dividerGap) * split.ratio));
-          const rightWidth = Math.max(160, width - dividerGap - leftWidth);
+          const ratio = Math.min(0.8, Math.max(0.2,
+            Number.isFinite(split.ratio) ? split.ratio : 0.5));
+          const usable = Math.max(0, width - dividerGap);
+          const leftWidth = Math.min(usable,
+            Math.max(Math.min(160, usable), Math.floor(usable * ratio)));
+          const rightWidth = Math.max(0, usable - leftWidth);
           if (acctId === split.primaryId) {
             tab.view.setBounds({ x, y, width: leftWidth, height });
           } else {
@@ -1632,11 +1928,13 @@ export class ViewManager {
   }
 
   public setStageBounds(bounds: StageBounds): void {
+    const finite = (v: number, fallback: number) =>
+      Number.isFinite(v) ? Math.round(v) : fallback;
     this.stageBounds = {
-      x: Math.round(bounds.x),
-      y: Math.round(bounds.y),
-      width: Math.round(bounds.width),
-      height: Math.round(bounds.height),
+      x: finite(bounds.x, this.stageBounds.x),
+      y: finite(bounds.y, this.stageBounds.y),
+      width: Math.max(0, finite(bounds.width, this.stageBounds.width)),
+      height: Math.max(0, finite(bounds.height, this.stageBounds.height)),
     };
     this.syncLayout();
   }
@@ -1762,6 +2060,7 @@ export class ViewManager {
       height: 780,
       title: `AI Pro · ${account.note?.trim() || account.name}`,
       autoHideMenuBar: true,
+      backgroundColor: this.webBackground(),
       webPreferences: {
         partition,
         contextIsolation: true,
@@ -1775,6 +2074,7 @@ export class ViewManager {
     });
 
     const wc = win.webContents;
+    this.registerThemedContents(wc);
     wc.setUserAgent(cleanUserAgent(wc.getUserAgent()));
     wc.setAudioMuted(account.muted);
     wc.setZoomFactor(account.zoomFactor || 1);
@@ -1787,8 +2087,12 @@ export class ViewManager {
     });
 
     this.popoutWindows.add(win);
-    win.on('closed', () => this.popoutWindows.delete(win));
-    void win.loadURL(normalizeUrl(targetUrl));
+    this.popoutAccountByWindow.set(win, account.id);
+    win.on('closed', () => {
+      this.popoutWindows.delete(win);
+      this.popoutAccountByWindow.delete(win);
+    });
+    void win.loadURL(normalizeUrl(targetUrl)).catch(() => { /* error UI in window */ });
   }
 
   public async activateAccount(id: string, pane?: 'primary' | 'secondary'): Promise<void> {
@@ -1802,12 +2106,18 @@ export class ViewManager {
         split.primaryId && split.primaryId !== id
           ? split.primaryId
           : this.store.getAll().activeAccountId;
-      this.store.updateSplit({
-        enabled: true,
-        primaryId: primaryId && primaryId !== id ? primaryId : id,
-        secondaryId: id,
-        focusedPane: 'secondary',
-      });
+      if (!primaryId || primaryId === id) {
+        // Only one account: split with itself is meaningless.
+        this.store.setActiveAccountId(id);
+        this.store.updateSplit({ enabled: false, primaryId: id, secondaryId: null });
+      } else {
+        this.store.updateSplit({
+          enabled: true,
+          primaryId,
+          secondaryId: id,
+          focusedPane: 'secondary',
+        });
+      }
     } else if (split.enabled) {
       if (split.secondaryId === id) {
         this.store.updateSplit({ focusedPane: 'secondary' });
@@ -1893,7 +2203,9 @@ export class ViewManager {
   }
 
   public async setSplitRatio(ratio: number): Promise<void> {
-    this.store.updateSplit({ ratio });
+    const clamped = Number.isFinite(ratio)
+      ? Math.min(0.8, Math.max(0.2, ratio)) : 0.5;
+    this.store.updateSplit({ ratio: clamped });
     this.syncLayout();
     this.emitSnapshot();
   }
@@ -1991,7 +2303,9 @@ export class ViewManager {
         }
       }
       const rt = this.runtime.get(acctId);
-      if (rt && totalMB > 0 && rt.memoryMB !== totalMB) {
+      // Working-set jitter of a few MB is not worth a full snapshot
+      // IPC + renderer re-render every tick.
+      if (rt && totalMB > 0 && Math.abs((rt.memoryMB ?? 0) - totalMB) >= 5) {
         rt.memoryMB = totalMB;
         changed = true;
       }
@@ -2007,7 +2321,7 @@ export class ViewManager {
     let updated = false;
     for (const acct of this.store.getAccounts()) {
       if (acct.cooldownUntil && acct.cooldownUntil <= now) {
-        this.store.updateAccount(acct.id, { cooldownUntil: null, cooldownLabel: '' });
+        this.store.updateAccount(acct.id, { cooldownUntil: null, cooldownLabel: '' }, { touch: false });
         updated = true;
 
       }
@@ -2067,10 +2381,14 @@ export class ViewManager {
           : undefined,
       });
     }
-    const activeTab = this.getActiveTab(id);
-    if (activeTab && !activeTab.view.webContents.isDestroyed()) {
-      activeTab.hadAuthenticatedPage = false;
-      void activeTab.view.webContents.loadURL(normalizeUrl(account.url));
+    this.store.updateAccount(id, { profileSyncedAt: undefined }, { touch: false });
+    // Reload every tab, not just the active one: background tabs would
+    // otherwise keep showing the old logged-in page.
+    const group = this.accountTabs.get(id);
+    for (const tab of group?.tabs ?? []) {
+      if (tab.view.webContents.isDestroyed()) continue;
+      tab.hadAuthenticatedPage = false;
+      void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => {});
     }
     this.emitSnapshot();
   }
@@ -2244,7 +2562,8 @@ export class ViewManager {
               url: `https://${host}${cookie.path || '/'}`,
               name: cookie.name,
               value: cookie.value,
-              domain: cookie.domain,
+              // Leading dot = domain cookie; otherwise host-only.
+              ...(cookie.domain.startsWith('.') ? { domain: cookie.domain } : {}),
               path: cookie.path || '/',
               secure: cookie.secure,
               httpOnly: cookie.httpOnly,
@@ -2263,12 +2582,12 @@ export class ViewManager {
           });
           this.store.updateAccount(account.id, {
             sessionLastSyncedAt: Date.now(),
-          });
+          }, { touch: false });
           await this.applySyncedLocalStorage(account, syncSession);
           const tab = this.getActiveTab(account.id);
           if (tab && !tab.view.webContents.isDestroyed()) {
             tab.hadAuthenticatedPage = false;
-            void tab.view.webContents.loadURL(normalizeUrl(account.url));
+            void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => { /* did-fail-load shows error UI */ });
           }
           const rt = this.runtime.get(account.id);
           if (rt) { rt.needsLogin = false; rt.authExpired = false; }
@@ -2325,10 +2644,8 @@ export class ViewManager {
     if (!account) return { ok: false, error: '账号不存在' };
     const platform = accountPlatform(account);
     const def = PLATFORM_REGISTRY.find((p) => p.id === platform);
-    let homeUrl: string;
     try {
-      const u = new URL(account.url);
-      homeUrl = `${u.protocol}//${u.hostname}/`;
+      new URL(account.url);
     } catch {
       return { ok: false, error: '账号网址无效，无法确定 Cookie 域名' };
     }
@@ -2343,19 +2660,37 @@ export class ViewManager {
           : '未解析到 Cookie，请粘贴 Cookie 请求头、cookies.txt 或 JSON 数组',
       };
     }
+    const count = await this.applyImportedCookies(accountId, cookies);
+    if (count === 0) return { ok: false, skipped, error: 'Cookie 写入失败，请检查格式' };
+    return { ok: true, count, skipped };
+  }
+
+  /**
+   * Write already-parsed, domain-filtered cookies into ONLY this
+   * account's isolated partition (叠号 .maam import). Values are never
+   * persisted to config, logged, or exported. Reloads a live tab so
+   * the imported login state takes effect immediately.
+   */
+  public async applyImportedCookies(
+    accountId: string,
+    cookies: ParsedCookie[]
+  ): Promise<number> {
+    const account = this.store.getAccount(accountId);
+    if (!account || cookies.length === 0) return 0;
     const ses = session.fromPartition(this.getPartition(accountId));
     let count = 0;
     for (const cookie of cookies) {
       try {
         const host = cookie.domain.replace(/^\./, '');
         await ses.cookies.set({
-          url: `https://${host}/`,
+          url: `https://${host}${cookie.path || '/'}`,
           name: cookie.name,
           value: cookie.value,
-          domain: cookie.domain,
+          ...(cookie.domain.startsWith('.') ? { domain: cookie.domain } : {}),
           path: cookie.path || '/',
-          secure: cookie.secure || homeUrl.startsWith('https:'),
+          secure: cookie.secure || account.url.startsWith('https:'),
           httpOnly: cookie.httpOnly,
+          ...(cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
           expirationDate:
             cookie.expirationDate ??
             Math.floor(Date.now() / 1000) + 180 * 24 * 3600,
@@ -2363,12 +2698,13 @@ export class ViewManager {
         count += 1;
       } catch { /* skip malformed cookie */ }
     }
-    if (count === 0) return { ok: false, skipped, error: 'Cookie 写入失败，请检查格式' };
-    const tab = this.getActiveTab(accountId);
-    if (tab && !tab.view.webContents.isDestroyed()) {
-      void tab.view.webContents.loadURL(normalizeUrl(account.url));
+    if (count > 0) {
+      const tab = this.getActiveTab(accountId);
+      if (tab && !tab.view.webContents.isDestroyed()) {
+        void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => { /* did-fail-load shows error UI */ });
+      }
     }
-    return { ok: true, count, skipped };
+    return count;
   }
 
   /**
@@ -2425,26 +2761,38 @@ export class ViewManager {
     this.emitSnapshot();
   }
 
-  private dirSizeBytes(dir: string): number {
+  /** Async recursive size: the old sync walk of the whole userData
+   *  tree (every account partition's cache, thousands of files) ran
+   *  on the main thread at startup and froze the window for seconds. */
+  private async dirSizeBytes(dir: string): Promise<number> {
     let total = 0;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return 0;
-    }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      try {
-        if (entry.isDirectory()) total += this.dirSizeBytes(full);
-        else if (entry.isFile()) total += fs.statSync(full).size;
-      } catch { /* file vanished mid-scan */ }
+    const stack = [dir];
+    while (stack.length > 0) {
+      const batch = stack.splice(0, 16);
+      const listings = await Promise.all(batch.map(async (d) => {
+        try {
+          return await fs.promises.readdir(d, { withFileTypes: true });
+        } catch { return [] as fs.Dirent[]; }
+      }));
+      const files: string[] = [];
+      listings.forEach((entries, i) => {
+        for (const entry of entries) {
+          const full = path.join(batch[i], entry.name);
+          if (entry.isDirectory()) stack.push(full);
+          else if (entry.isFile()) files.push(full);
+        }
+      });
+      for (let i = 0; i < files.length; i += 64) {
+        const sizes = await Promise.all(files.slice(i, i + 64).map(async (f) => {
+          try { return (await fs.promises.stat(f)).size; } catch { return 0; }
+        }));
+        total += sizes.reduce((a, b) => a + b, 0);
+      }
     }
     return total;
   }
 
-  public async getStorageUsage(): Promise<StorageUsage> {
-    const totalBytes = this.dirSizeBytes(app.getPath('userData'));
+  private async cacheBytesOnly(): Promise<number> {
     let cacheBytes = 0;
     try {
       cacheBytes += await session.defaultSession.getCacheSize();
@@ -2454,6 +2802,14 @@ export class ViewManager {
         cacheBytes += await session.fromPartition(this.getPartition(acct.id)).getCacheSize();
       } catch { /* ignore */ }
     }
+    return cacheBytes;
+  }
+
+  public async getStorageUsage(): Promise<StorageUsage> {
+    const [totalBytes, cacheBytes] = await Promise.all([
+      this.dirSizeBytes(app.getPath('userData')),
+      this.cacheBytesOnly(),
+    ]);
     return { totalBytes, cacheBytes };
   }
 
@@ -2461,7 +2817,7 @@ export class ViewManager {
    * JS/HTTP cache; auto-clear HTTP caches (login kept) past 500MB. */
   public async autoCleanCacheIfHuge(): Promise<void> {
     try {
-      const { cacheBytes } = await this.getStorageUsage();
+      const cacheBytes = await this.cacheBytesOnly();
       const cap = this.minimalCacheEnabled() ? 100 * 1024 * 1024 : 500 * 1024 * 1024;
       if (cacheBytes > cap) await this.clearAllCaches();
     } catch { /* best effort */ }
@@ -2470,12 +2826,12 @@ export class ViewManager {
   /** Clear HTTP caches only; cookies / login state are kept. */
   public async clearAllCaches(): Promise<{ ok: boolean; freedBytes?: number; error?: string }> {
     try {
-      const before = (await this.getStorageUsage()).cacheBytes;
+      const before = await this.cacheBytesOnly();
       await session.defaultSession.clearCache();
       for (const acct of this.store.getAccounts()) {
         await this.clearSessionCache(acct.id);
       }
-      const after = (await this.getStorageUsage()).cacheBytes;
+      const after = await this.cacheBytesOnly();
       return { ok: true, freedBytes: Math.max(0, before - after) };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : '清理缓存失败' };
@@ -2554,7 +2910,7 @@ export class ViewManager {
       if (prev.url !== updated.url) {
         const active = this.getActiveTab(id);
         if (active && !active.view.webContents.isDestroyed()) {
-          void active.view.webContents.loadURL(updated.url);
+          void active.view.webContents.loadURL(updated.url).catch(() => { /* did-fail-load shows error UI */ });
         }
       }
     }
@@ -2562,6 +2918,10 @@ export class ViewManager {
   }
 
   public async deleteAccount(id: string): Promise<void> {
+    // Popouts use the account partition: close them before clearing it.
+    for (const [win, acctId] of [...this.popoutAccountByWindow.entries()]) {
+      if (acctId === id && !win.isDestroyed()) win.close();
+    }
     this.hibernateAccount(id);
     this.runtime.delete(id);
     this.store.deleteAccount(id);
@@ -2631,10 +2991,16 @@ export class ViewManager {
     const normalized = normalizeUrl(url);
     const activeTab = this.getActiveTab(targetId);
     if (activeTab && !activeTab.view.webContents.isDestroyed()) {
-      void activeTab.view.webContents.loadURL(normalized);
+      void activeTab.view.webContents.loadURL(normalized).catch(() => { /* did-fail-load shows error UI */ });
     } else {
-      this.store.updateAccount(targetId, { url: normalized });
-      void this.activateAccount(targetId);
+      // Sleeping account: wake it, then load the typed URL in the tab.
+      // Never overwrite the account's saved home URL with a search.
+      void this.activateAccount(targetId).then(() => {
+        const tab = this.getActiveTab(targetId);
+        if (tab && !tab.view.webContents.isDestroyed()) {
+          void tab.view.webContents.loadURL(normalized).catch(() => {});
+        }
+      });
     }
   }
 
@@ -2652,7 +3018,7 @@ export class ViewManager {
           ? Math.min(2.0, Math.round((current + 0.1) * 10) / 10)
           : Math.max(0.5, Math.round((current - 0.1) * 10) / 10);
 
-    this.store.updateAccount(targetId, { zoomFactor: next });
+    this.store.updateAccount(targetId, { zoomFactor: next }, { touch: false });
     const group = this.accountTabs.get(targetId);
     if (group) {
       for (const tab of group.tabs) {
@@ -2670,7 +3036,7 @@ export class ViewManager {
     const account = this.store.getAccount(targetId);
     if (!account) return;
     const nextMuted = !account.muted;
-    this.store.updateAccount(targetId, { muted: nextMuted });
+    this.store.updateAccount(targetId, { muted: nextMuted }, { touch: false });
     const group = this.accountTabs.get(targetId);
     if (group) {
       for (const tab of group.tabs) {
@@ -2716,6 +3082,12 @@ export class ViewManager {
     prevSettings: AppSettings,
     nextSettings: AppSettings
   ): Promise<void> {
+    if (prevSettings.theme !== nextSettings.theme) {
+      // Live-apply to open views; nativeTheme 'updated' also fires and
+      // re-applies (idempotent), this covers themeSource already matching.
+      this.applyNativeThemeSource();
+      this.applyThemeToAllViews();
+    }
     if (prevSettings.globalProxyUrl !== nextSettings.globalProxyUrl) {
       for (const acct of this.store.getAccounts()) {
         if (!acct.proxyUrl.trim() && this.accountTabs.has(acct.id)) {
@@ -2734,16 +3106,11 @@ export class ViewManager {
     for (const acct of all.accounts) {
       runtimeObj[acct.id] = this.getOrInitRuntime(acct);
     }
-    const resolvedTheme: 'light' | 'dark' =
-      all.settings.theme === 'system'
-        ? nativeTheme.shouldUseDarkColors
-          ? 'dark'
-          : 'light'
-        : all.settings.theme;
+    const resolvedTheme = this.resolvedTheme();
 
     const flags = this.getWindowFlags();
 
-    const { webdavPasswordEnc, syncPasswordEnc, nasTokenEnc, ...restSettings } = all.settings;
+    const { webdavPasswordEnc, syncPasswordEnc, nasTokenEnc, pinHash, ...restSettings } = all.settings;
     return {
       accounts: all.accounts,
       runtime: runtimeObj,
@@ -2756,6 +3123,9 @@ export class ViewManager {
         hasWebdavPassword: Boolean(webdavPasswordEnc || all.settings.webdavPassword),
         hasSyncPassword: Boolean(syncPasswordEnc),
         hasNasToken: Boolean(nasTokenEnc),
+        // Renderer only needs to know a PIN exists, never its hash
+        // (a 4-digit PIN hash is trivially brute-forced offline).
+        pinHash: pinHash ? 'set' : '',
       },
       extensions: all.extensions ?? [],
       notes: all.notes ?? [],
@@ -2814,14 +3184,22 @@ export class ViewManager {
     const MAX_LIVE_ACCOUNTS = settings.onlyKeepCurrentAlive
       ? visibleCount
       : Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
-    if (this.accountTabs.size < MAX_LIVE_ACCOUNTS) return;
+    // Cap live TABS too, not just accounts: 6 accounts x 6 saved tabs
+    // restored 36 heavy AI-SPA renderers at launch. Visible/pinned
+    // accounts are exempt; LRU hidden accounts hibernate first.
+    const MAX_LIVE_TABS = Math.min(12, Math.max(6, MAX_LIVE_ACCOUNTS * 2));
+    const liveTabs = () => [...this.accountTabs.values()]
+      .reduce((n, g) => n + g.tabs.length, 0);
+    if (this.accountTabs.size < MAX_LIVE_ACCOUNTS
+        && liveTabs() < MAX_LIVE_TABS) return;
     const visible = new Set(this.getVisibleIds());
     const candidates = this.store
       .getAccounts()
       .filter((a) => a.id !== exceptId && !visible.has(a.id) && !a.pinned && this.accountTabs.has(a.id))
       .sort((a, b) => (this.runtime.get(a.id)?.lastActiveAt ?? 0) - (this.runtime.get(b.id)?.lastActiveAt ?? 0));
     for (const acct of candidates) {
-      if (this.accountTabs.size < MAX_LIVE_ACCOUNTS) break;
+      if (this.accountTabs.size < MAX_LIVE_ACCOUNTS
+          && liveTabs() < MAX_LIVE_TABS) break;
       this.hibernateAccount(acct.id);
     }
   }

@@ -16,6 +16,13 @@ import { DefaultMuseAvatar } from './DefaultMuseAvatar';
 import { PlatformIcon } from './PlatformIcon';
 import { useModalA11y } from '../lib/useModalA11y';
 
+const PLACEHOLDER_NAME_RE = new RegExp(
+  `^(${[...Object.values(PLATFORM_LABEL), '自定义']
+    .map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|')})\\s+\\d+$`,
+  'i'
+);
+
 interface AccountModalProps {
   open: boolean;
   editingAccount: Account | null;
@@ -80,6 +87,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
   const [formError, setFormError] = useState('');
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  // After a partial-success save (account created, cookie import
+  // failed), re-submit must update that account, not create a twin.
+  const savedIdRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     if (!open) return;
@@ -88,6 +98,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     setFormError('');
     setCookieHeader('');
     setCookieFeedback('');
+    savedIdRef.current = undefined;
     if (editingAccount) {
       setPlatform(accountPlatform(editingAccount));
       setName(editingAccount.name);
@@ -116,7 +127,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     }
   }, [open, editingAccount, defaultUrl, nextIndex]);
 
-  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
+  const requestClose = () => { if (!saving) onClose(); };
+  const dialogRef = useModalA11y<HTMLDivElement>(open, requestClose);
 
   if (!open) return null;
 
@@ -124,6 +136,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024 || !file.type.startsWith('image/')) {
+      setFormError('头像图片需为 5MB 以内的图片文件');
+      return;
+    }
     try {
       const dataUrl = await resizeImageFileToDataUrl(file);
       setAvatarUrl(dataUrl);
@@ -136,7 +152,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const choosePlatform = (next: AccountPlatform) => {
     setPlatform(next);
     setUrl(next === 'custom' ? '' : PLATFORM_HOME_URL[next]);
-    if (!editingAccount && /^(Muse|Hark|自定义)\s+\d+$/i.test(name.trim())) {
+    if (!editingAccount && PLACEHOLDER_NAME_RE.test(name.trim())) {
       setName(`${PLATFORM_LABEL[next]} ${Math.max(1, nextIndex)}`);
       setCustomName(false);
     }
@@ -160,7 +176,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setFormError('自定义站点请填写访问网址');
       return;
     }
-    const isAutoPlaceholder = /^(Muse|Hark|自定义)\s+\d+$/i.test(finalName);
+    const isAutoPlaceholder = PLACEHOLDER_NAME_RE.test(finalName);
     setSaving(true);
     try {
       const saved = await onSave(
@@ -185,10 +201,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           syncLoginState,
           sessionLastSyncedAt: editingAccount?.sessionLastSyncedAt,
         },
-        editingAccount?.id
+        editingAccount?.id ?? savedIdRef.current
       );
+      if (saved?.id) savedIdRef.current = saved.id;
       if (cookieHeader.trim()) {
-        const targetId = editingAccount?.id ?? saved?.id;
+        const targetId = editingAccount?.id ?? savedIdRef.current ?? saved?.id;
         if (!targetId) {
           setCookieFeedback('账号已保存，但未拿到账号 ID，Cookie 未导入');
           return;
@@ -218,10 +235,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={editingAccount ? '编辑朋友' : '添加朋友'} tabIndex={-1} className="w-full max-w-[560px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={editingAccount ? '编辑朋友' : '添加朋友'} tabIndex={-1} className="w-full max-w-[560px] max-h-[92vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
         <div className="px-7 pt-6 pb-5 border-b border-[var(--wf-hairline)] flex items-center justify-between">
           <div>
             <h2 className="wf-dialog-title">
@@ -233,17 +250,17 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose} aria-label="关闭"
+            onClick={requestClose} disabled={saving} aria-label="关闭"
             className="wf-press w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="px-7 py-6 space-y-5 max-h-[76vh] overflow-y-auto wf-scroll">
+        <form onSubmit={(e) => void handleSubmit(e)} className="px-7 py-6 space-y-5 flex-1 min-h-0 overflow-y-auto wf-scroll">
           <div>
-            <label className="wf-label">平台</label>
-            <input type="text" value={platformQuery} onChange={(e) => setPlatformQuery(e.target.value)}
+            <label className="wf-label" htmlFor="acct-platform-search">平台</label>
+            <input id="acct-platform-search" type="text" value={platformQuery} onChange={(e) => setPlatformQuery(e.target.value)}
               placeholder="搜索平台（ChatGPT / 豆包 / Kimi…）" aria-label="搜索平台"
               className="wf-field mb-3" style={{height:36,fontSize:13}} />
             <div className="max-h-[220px] overflow-y-auto pr-1 space-y-2">
@@ -294,7 +311,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   src={avatarUrl}
                   alt={name}
                   className="w-14 h-14 mt-[26px] rounded-[14px] object-cover border border-[var(--wf-hairline)] bg-[var(--wf-well)]"
-                />
+                onError={(e) => { e.currentTarget.style.display = 'none'; }} />
               ) : (
                 <div className="mt-[26px]"><DefaultMuseAvatar color={color} size={56} className="rounded-[14px]" /></div>
               )}
@@ -316,8 +333,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             </div>
 
             <div className="flex-1 min-w-0">
-              <div className="flex items-center justify-between min-h-[20px] mb-1.5">
-                <label className="text-[13px] font-medium leading-5 text-[var(--wf-ink)]">
+              <div className="wf-field-label-row">
+                <label htmlFor="acct-name" title="留默认则登录后自动同步，可自定义">
                   {platform === 'muse' ? 'Muse 名称' : '账号名称'}
                   <span className="ml-2 text-[12px] font-normal text-[var(--wf-tertiary)]">留默认则登录后自动同步，可自定义</span>
                 </label>
@@ -348,7 +365,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 )}
               </div>
               <input
-                type="text" aria-label="账号名称"
+                id="acct-name" type="text" aria-label="账号名称"
                 autoFocus
                 value={name}
                 onChange={(e) => {
@@ -363,8 +380,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
           {/* URL & Presets */}
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 mb-1.5">
-              <label className="text-[13px] font-medium leading-5 text-[var(--wf-ink)]">访问网址</label>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 min-h-[24px] mb-1.5">
+              <label htmlFor="acct-url" className="text-[13px] font-medium leading-5 text-[var(--wf-ink)] whitespace-nowrap">访问网址</label>
               <div className="flex items-center gap-1">
                 {URL_PRESETS.map((preset) => (
                   <button
@@ -383,7 +400,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               </div>
             </div>
             <input
-              type="text" aria-label="访问网址"
+              id="acct-url" type="text" aria-label="访问网址"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder={platform === 'custom' ? 'https://你的站点地址' : PLATFORM_HOME_URL[platform]}
@@ -418,12 +435,14 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             </div>
           </div>
 
-          {/* Note & Optional Proxy */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-5">
-            <div>
-              <label className="wf-label">备注名 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选，填了优先显示</span></label>
+          {/* Note & Optional Proxy: fixed-height single-line label rows on
+              both sides, so the two inputs share one baseline in any theme
+              or dialog width (hints truncate instead of wrapping). */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-5 items-start">
+            <div className="min-w-0">
+              <label className="wf-label" htmlFor="acct-note" title="可选，填了优先显示">备注名 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选，填了优先显示</span></label>
               <input
-                type="text" aria-label="备注"
+                id="acct-note" type="text" aria-label="备注"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="例如：工作号 / 个人号"
@@ -431,9 +450,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               />
             </div>
 
-            <div>
-              <div className="flex items-center justify-between min-h-[20px] mb-1.5">
-                <label className="text-[13px] font-medium leading-5 text-[var(--wf-ink)]">独立代理 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选</span></label>
+            <div className="min-w-0">
+              <div className="wf-field-label-row">
+                <label htmlFor="acct-proxy">独立代理 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选</span></label>
                 <button
                   type="button"
                   disabled={testingProxy}
@@ -453,7 +472,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 </button>
               </div>
               <input
-                type="text" aria-label="独立代理"
+                id="acct-proxy" type="text" aria-label="独立代理"
                 value={proxyUrl}
                 onChange={(e) => {
                   setProxyUrl(e.target.value);
@@ -477,9 +496,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </div>
 
           <div>
-            <label className="wf-label">Cookie 登录 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选 · 请求头 / cookies.txt / JSON</span></label>
+            <label className="wf-label" htmlFor="acct-cookie">Cookie 登录 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选 · 请求头 / cookies.txt / JSON</span></label>
             <p className="wf-helper mb-2">内嵌登录被拦截时使用；仅写入该账号隔离分区，不保存到配置、不导出。</p>
-            <textarea aria-label="Cookie 登录"
+            <textarea id="acct-cookie" aria-label="Cookie 登录"
               value={cookieHeader}
               onChange={(e) => setCookieHeader(e.target.value)}
               rows={2}
@@ -507,7 +526,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 </div>
               </div>
             </div>
-            <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} className="sr-only" aria-label="置顶防休眠" />
+            <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} className="sr-only peer" aria-label="置顶防休眠" />
             <span className="wf-switch" data-on={pinned} aria-hidden="true" />
           </label>
 
@@ -525,7 +544,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   : ''}
               </div>
             </div>
-            <input type="checkbox" checked={syncLoginState} onChange={(e) => setSyncLoginState(e.target.checked)} className="sr-only" aria-label="同步登录状态" />
+            <input type="checkbox" checked={syncLoginState} onChange={(e) => setSyncLoginState(e.target.checked)} className="sr-only peer" aria-label="同步登录状态" />
             <span className="wf-switch" data-on={syncLoginState} aria-hidden="true" />
           </label>
 
@@ -538,8 +557,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={onClose}
-                className="wf-press wf-btn-secondary"
+                onClick={requestClose}
+                disabled={saving}
+                className="wf-press wf-btn-secondary disabled:opacity-50"
               >
                 取消
               </button>

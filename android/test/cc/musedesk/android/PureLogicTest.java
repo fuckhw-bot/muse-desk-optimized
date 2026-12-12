@@ -354,6 +354,152 @@ public class PureLogicTest {
                 SessionSync.sha256Hex(SessionSync.canonical(c1)).equals(
                         SessionSync.sha256Hex("other")), false);
 
+        // Window insets (InsetMath): IME inset already spans the nav
+        // bar, so clearance is max(nav, ime), never nav+ime.
+        check("inset gesture nav only", InsetMath.bottomBarExtra(48, 0), 48);
+        check("inset keyboard covers nav", InsetMath.bottomBarExtra(48, 900), 0);
+        check("inset ime below nav", InsetMath.bottomBarExtra(144, 100), 44);
+        check("inset none", InsetMath.bottomBarExtra(0, 0), 0);
+        check("inset negative clamped", InsetMath.bottomBarExtra(-5, -1), 0);
+        check("sheet nav padding", InsetMath.sheetBottomPadding(72, 144, 0), 216);
+        check("sheet ime padding", InsetMath.sheetBottomPadding(72, 144, 900), 972);
+        check("sheet no inset", InsetMath.sheetBottomPadding(0, 0, 0), 0);
+
+        // WebView identity consistency (WebCompat)
+        String wvUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A; wv) "
+                + "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 "
+                + "Chrome/131.0.6778.39 Mobile Safari/537.36";
+        check("mobile ua strips wv+Version", WebCompat.mobileUa(wvUa, "14"),
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A) "
+                + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                + "Chrome/131.0.6778.39 Mobile Safari/537.36");
+        check("desktop ua uses real chrome version", WebCompat.desktopUa(wvUa),
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                + "(KHTML, like Gecko) Chrome/131.0.6778.39 Safari/537.36");
+        check("chrome major", WebCompat.chromeMajor(wvUa), "131");
+        check("chrome version fallback", WebCompat.chromeVersion("junk"),
+                "126.0.0.0");
+        check("verification host cf",
+                WebCompat.isVerificationHost("challenges.cloudflare.com"), true);
+        check("verification host hcaptcha sub",
+                WebCompat.isVerificationHost("newassets.hcaptcha.com"), true);
+        check("verification host hark no",
+                WebCompat.isVerificationHost("hark.com"), false);
+
+        // ---- 1.8.9 QA regressions ----
+        check("zoom below range steps in", Features18.zoomStep(0, 1), 75);
+        check("zoom below range down stays", Features18.zoomStep(60, -1), 75);
+        check("zoom above range steps in", Features18.zoomStep(999, -1), 200);
+        check("zoom between up", Features18.zoomStep(95, 1), 100);
+        check("zoom between down", Features18.zoomStep(95, -1), 90);
+        check("compare null names", Integer.signum(Features18.compareAccounts(1,
+                false, 0, null, null, 0, false, 0, "a", "Muse", 0)), -1);
+        check("deep link tab query", Features18.deepLinkTab("aipro://tab/2?x=1"), 2);
+        check("deep link tab case", Features18.deepLinkTab("AIPRO://TAB/1"), 1);
+        check("deep link account case scheme",
+                Features18.deepLinkAccountId("AIPRO://account/abc"), "abc");
+        check("truncate surrogate", Features18.truncate("a\uD83D\uDE00b", 2), "a…");
+        check("truncate zero", Features18.truncate("abc", 0), "");
+        check("percent clamp", Features18.percentOf(10, 4), 100);
+        check("percent negative", Features18.percentOf(-1, 4), 0);
+        check("join tags null", Features18.joinTags(null), "");
+        check("template empty var", Features18.templateVars("{{}} {{x}}").toString(), "[x]");
+        check("version overflow component",
+                Integer.signum(VersionCompare.compare("1.9999999999.0", "1.8.8")), 1);
+        check("login next null state",
+                LoginState.next(null, LoginState.Event.CHECK_STARTED),
+                LoginState.State.CHECKING);
+        check("login next null event",
+                LoginState.next(LoginState.State.SYNCED, null),
+                LoginState.State.SYNCED);
+        check("login url uppercase scheme",
+                LoginState.isLoginUrl("chatgpt", "HTTPS://auth.openai.com/login"), true);
+        check("verification host trailing dot",
+                WebCompat.isVerificationHost("challenges.cloudflare.com."), true);
+        check("domain allowed null list",
+                SessionSync.domainAllowed(".google.com", null), false);
+        check("canonical null", SessionSync.canonical(null), "");
+        java.util.List<String[]> shortRow = new java.util.ArrayList<>();
+        shortRow.add(new String[]{"a"});
+        check("canonical short row", SessionSync.canonical(shortRow), "");
+        String injected = SessionSync.cookieSetString("SID", "v; Domain=.evil.com",
+                ".google.com", "/; Domain=.evil.com", 1893456000L, true, true, "lax");
+        check("cookie value injection stripped",
+                injected.contains("; Domain=.evil.com"), false);
+        check("cookie bad domain dropped",
+                SessionSync.cookieSetString("a", "b", "evil.com/x", "/", 0,
+                        true, false, "").contains("Domain="), false);
+        check("sanitize cookie field",
+                SessionSync.sanitizeCookieField(" a;b\r\nc "), "abc");
+        ProfileIdentity.Candidate jsUrl = new ProfileIdentity.Candidate();
+        jsUrl.source = "api-user"; jsUrl.avatarUrl = "javascript:alert(1)";
+        jsUrl.pairedIdentity = true;
+        check("javascript avatar rejected",
+                ProfileIdentity.evaluateAvatar(jsUrl).accepted, false);
+        ProfileIdentity.Candidate blobUrl = new ProfileIdentity.Candidate();
+        blobUrl.source = "dom"; blobUrl.avatarUrl = "blob:https://x/1";
+        blobUrl.alt = "avatar"; blobUrl.width = 40; blobUrl.height = 40;
+        blobUrl.inHeader = true; blobUrl.circular = true;
+        check("blob avatar without data rejected",
+                ProfileIdentity.evaluateAvatar(blobUrl).accepted, false);
+        ProfileIdentity.NameCandidate bidi = new ProfileIdentity.NameCandidate();
+        bidi.name = "abc\u202Edef"; bidi.source = "api-user";
+        check("bidi name rejected",
+                ProfileIdentity.evaluateName(bidi, titles).accepted, false);
+        // DST: 2026-03-08 spring forward in America/New_York; label uses
+        // the default zone, so only assert no crash + sane label here.
+        check("time future", TimeFormat.label(nowMs + 3600_000L, nowMs).length() > 0, true);
+
+        // ---- MaamImport （叠号 .maam) ----
+        // Cross-implementation fixture: envelope fields generated with
+        // Node crypto straight from the upstream spec (PBKDF2-HMAC-SHA256
+        // 120k, AES-256-GCM, salt/nonce fixed), passphrase "pass1234".
+        String maamPlain = MaamImport.decrypt(
+                "MDEyMzQ1Njc4OWFiY2RlZg==", "MDEyMzQ1Njc4OWFi",
+                "WCRVBa7tJKiMjqDvWkGzvMV3xGuvsrDW/BRx5+uBmYZdsm7H76oKn4g6d0QAgTjFFYyoxYOSRXzgrNWJi7e5N1OuyhXobImia4W8YzshhDDVL1ZQpURVmV2QkcEoDSBG1s0P+tNie/r5OIMcUtILROs=",
+                120_000, "  pass1234  ");
+        check("maam spec fixture decrypts",
+                maamPlain.contains("fixture@example.com"), true);
+        boolean maamWrongThrew = false;
+        try {
+            MaamImport.decrypt("MDEyMzQ1Njc4OWFiY2RlZg==", "MDEyMzQ1Njc4OWFi",
+                    "WCRVBa7tJKiMjqDvWkGzvMV3xGuvsrDW/BRx5+uBmYZdsm7H76oKn4g6d0QAgTjFFYyoxYOSRXzgrNWJi7e5N1OuyhXobImia4W8YzshhDDVL1ZQpURVmV2QkcEoDSBG1s0P+tNie/r5OIMcUtILROs=",
+                    120_000, "wrong999");
+        } catch (IllegalArgumentException e) { maamWrongThrew = true; }
+        check("maam wrong passphrase rejected", maamWrongThrew, true);
+        try {
+            String[] env = MaamImport.encryptForFixture(
+                    "{\"accounts\":[]}", "correct horse");
+            check("maam encrypt/decrypt roundtrip",
+                    MaamImport.decrypt(env[0], env[1], env[2], 120_000,
+                            "correct horse"),
+                    "{\"accounts\":[]}");
+        } catch (Exception e) {
+            check("maam encrypt/decrypt roundtrip", "threw " + e, "ok");
+        }
+        check("maam account id deterministic",
+                MaamImport.accountId("muse", "11111111-1111-4111-8111-111111111111"),
+                "maam-muse-11111111-1111-4111-8111-111111111111");
+        check("maam xiaodou maps to doubao",
+                MaamImport.platformFor("xiaodou", "")[0], "doubao");
+        check("maam dot maps to chatgpt dots",
+                MaamImport.platformFor("dot", "")[1],
+                "https://chatgpt.com/dots");
+        check("maam cue maps to custom site",
+                MaamImport.platformFor("cue", "")[0], "custom");
+        check("maam custom provider entry",
+                MaamImport.platformFor("custom-mytool",
+                        "https://mytool.example.com/chat")[1],
+                "https://mytool.example.com/chat");
+        check("maam custom provider bad entry skipped",
+                MaamImport.platformFor("custom-mytool", "javascript:x"), null);
+        check("maam api provider skipped",
+                MaamImport.platformFor("api", ""), null);
+        check("maam usable proxy http",
+                MaamImport.isUsableProxy("http://127.0.0.1:8080"), true);
+        check("maam vmess proxy unusable",
+                MaamImport.isUsableProxy("vmess://node"), false);
+
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }

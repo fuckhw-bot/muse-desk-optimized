@@ -1,27 +1,17 @@
 import { BrowserWindow, app, net, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import type { UpdateState } from '../src/types';
+import {
+  isNewerVersion,
+  isReleaseIncompleteError,
+  isSignatureError,
+  signatureFallbackMessage,
+} from '../src/lib/version';
 
 const GITHUB_OWNER = 'fuckhw-bot';
 const GITHUB_REPO = 'muse-desk-optimized';
 const RELEASES_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 const RELEASES_PAGE = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
-
-function parseSemver(ver: string): [number, number, number] {
-  const clean = ver.trim().replace(/^v/i, '').split('-')[0] ?? '0.0.0';
-  const parts = clean.split('.').map((n) => Number.parseInt(n, 10) || 0);
-  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
-}
-
-function isNewerVersion(candidate: string, current: string): boolean {
-  const a = parseSemver(candidate);
-  const b = parseSemver(current);
-  for (let i = 0; i < 3; i++) {
-    if (a[i] > b[i]) return true;
-    if (a[i] < b[i]) return false;
-  }
-  return false;
-}
 
 function formatReleaseNotes(raw: unknown): string | undefined {
   if (!raw) return undefined;
@@ -56,16 +46,12 @@ function formatReleaseNotes(raw: unknown): string | undefined {
   return formatted.length > 1200 ? `${formatted.slice(0, 1200)}…` : formatted;
 }
 
-function isSignatureError(msg: string): boolean {
-  return /code signature|did not pass validation|not signed|未签名|签名.*(失败|无效)/i.test(msg);
-}
-const SIGNATURE_FALLBACK =
-  '自动更新签名校验未通过（旧版本未签名）。请点「打开 GitHub 发布页」手动下载最新版 dmg 安装一次，之后即可自动更新。';
-
 export class UpdateService {
   private mainWindow: BrowserWindow;
   private onBeforeInstall: () => void;
   private startupTimer: NodeJS.Timeout | null = null;
+  private checkInFlight: Promise<UpdateState> | null = null;
+  private downloadInFlight = false;
   private state: UpdateState;
 
   constructor(mainWindow: BrowserWindow, onBeforeInstall: () => void) {
@@ -156,7 +142,7 @@ export class UpdateService {
         this.emitState({
           status: 'error',
           canAutoInstall: false,
-          errorMessage: SIGNATURE_FALLBACK,
+          errorMessage: signatureFallbackMessage(process.platform),
           releaseUrl: this.state.latestVersion
             ? `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/v${this.state.latestVersion}`
             : RELEASES_PAGE,
@@ -184,6 +170,15 @@ export class UpdateService {
     if (this.state.status === 'downloading' || this.state.status === 'downloaded') {
       return this.state;
     }
+    // Startup check + manual click must not race two updater checks.
+    if (this.checkInFlight) return this.checkInFlight;
+    this.checkInFlight = this.doCheckForUpdates(silentOnError).finally(() => {
+      this.checkInFlight = null;
+    });
+    return this.checkInFlight;
+  }
+
+  private async doCheckForUpdates(silentOnError = false): Promise<UpdateState> {
 
     this.emitState({ status: 'checking', errorMessage: undefined });
 
@@ -195,9 +190,15 @@ export class UpdateService {
         if (silentOnError) {
           return this.emitState({ status: 'idle', errorMessage: undefined });
         }
+        // The 'error' event handler may already have set the friendly
+        // signature-fallback state; don't overwrite it with the raw error.
+        if (this.state.status === 'error' && !this.state.canAutoInstall) return this.state;
+        const raw = err instanceof Error ? err.message : '检查更新失败';
         return this.emitState({
           status: 'error',
-          errorMessage: err instanceof Error ? err.message : '检查更新失败',
+          errorMessage: isReleaseIncompleteError(raw)
+            ? '新版本发布包尚未上传完整，请稍后重试检查更新。'
+            : raw,
           checkedAt: Date.now(),
         });
       }
@@ -206,6 +207,7 @@ export class UpdateService {
     // Fallback for Portable builds and local dev: query GitHub Releases API directly
     try {
       const res = await net.fetch(RELEASES_API, {
+        signal: AbortSignal.timeout(15_000),
         headers: {
           Accept: 'application/vnd.github+json',
           'User-Agent': 'AIPro-Updater',
@@ -256,9 +258,12 @@ export class UpdateService {
       this.openReleasesPage(this.state.releaseUrl);
       return;
     }
-    if (this.state.status === 'downloading' || this.state.status === 'downloaded') {
+    if (this.downloadInFlight
+      || this.state.status === 'downloading' || this.state.status === 'downloaded') {
       return;
     }
+    this.downloadInFlight = true;
+    try {
     if (this.state.status !== 'available') {
       await this.checkForUpdates(false);
       if (this.getState().status !== 'available') return;
@@ -269,9 +274,13 @@ export class UpdateService {
     } catch (err) {
       const msg = err instanceof Error ? err.message : '下载更新失败';
       this.emitState(isSignatureError(msg)
-        ? { status: 'error', canAutoInstall: false, errorMessage: SIGNATURE_FALLBACK,
+        ? { status: 'error', canAutoInstall: false, errorMessage: signatureFallbackMessage(process.platform),
             releaseUrl: RELEASES_PAGE }
-        : { status: 'error', errorMessage: msg });
+        : { status: 'error', errorMessage: isReleaseIncompleteError(msg)
+            ? '新版本发布包尚未上传完整，请稍后重试。' : msg });
+    }
+    } finally {
+      this.downloadInFlight = false;
     }
   }
 

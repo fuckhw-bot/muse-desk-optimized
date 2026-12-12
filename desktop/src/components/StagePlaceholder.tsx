@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { AlertCircle, MoonStar, Plus, RefreshCw } from 'lucide-react';
 import type { Account, AccountRuntimeState, SplitState } from '../types';
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
+import { AccountAvatar } from './AccountAvatar';
 
 interface StagePlaceholderProps {
   accounts: Account[];
@@ -128,19 +129,11 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
       {showLoadingOrSleep && activeAccount && (
         <div className="flex flex-col items-center gap-3.5 text-center px-6">
           <div className="relative">
-            {activeAccount.avatarUrl ? (
-              <img
-                src={activeAccount.avatarUrl}
-                alt={activeAccount.name}
-                className="w-12 h-12 rounded-[14px] object-cover border border-[var(--wf-hairline)] animate-pulse"
-              />
-            ) : (
-              <DefaultMuseAvatar
-                color={activeAccount.color}
-                size={48}
-                className="rounded-[14px] animate-pulse"
-              />
-            )}
+            <span className="block animate-pulse">
+              <AccountAvatar avatarUrl={activeAccount.avatarUrl}
+                color={activeAccount.color} size={48}
+                alt={activeAccount.name} className="rounded-[14px]" />
+            </span>
             {activeRuntime?.status === 'sleeping' && (
               <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] flex items-center justify-center">
                 <MoonStar className="w-3 h-3 text-[var(--wf-accent)]" />
@@ -156,6 +149,16 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
             <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1.5 break-all max-w-[420px]">
               独立沙盒会话 · {activeAccount.url}
             </p>
+            {activeRuntime?.status === 'sleeping' && (
+              <button
+                type="button"
+                onClick={() => onRetry(activeAccount.id)}
+                className="wf-press mt-4 inline-flex items-center gap-2 h-10 px-5 rounded-full text-[14px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)]"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                立即唤醒
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -172,7 +175,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
             if (e.key === 'ArrowRight') { e.preventDefault(); onUpdateSplitRatio(Math.min(0.75, split.ratio + 0.05)); }
           }}
           title="拖拽或用 ←/→ 调整分屏比例"
-          style={{ left: `calc(${split.ratio * 100}% - 4px)` }}
+          style={{ left: `calc((100% - 8px) * ${split.ratio} - 2px)` }}
           className="absolute top-0 bottom-0 w-3 cursor-col-resize flex items-center justify-center bg-[var(--wf-canvas)] hover:bg-[var(--wf-accent-soft)] transition-colors z-10"
         >
           <div className="w-[3px] h-10 rounded-full bg-[var(--wf-border-strong)]" />

@@ -2,8 +2,8 @@
   {
     "stepTitle": "AI Pro 同步设置",
     "items": [
-      { "type": "tips", "helpText": "服务端口 18787。同步文件在客户端加密，NAS 只保存密文。强烈建议设置访问令牌，AI Pro 三端填写同一令牌；不设置则局域网内任何设备都能读写加密文件。" },
-      { "type": "password", "field": "wizard_token", "label": "访问令牌（至少 8 位；留空=不设置，不推荐）" }
+      { "type": "tips", "helpText": "服务端口 18787。同步文件在客户端加密，NAS 只保存密文。更换令牌后，AI Pro 三端都要同步改成新令牌；状态页不会显示已有令牌。" },
+      { "type": "password", "field": "wizard_token", "label": "新访问令牌（至少 8 位；留空=不修改现有令牌）" }
     ]
   }
 ]

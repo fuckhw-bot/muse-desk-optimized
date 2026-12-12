@@ -314,6 +314,9 @@ export interface SyncResult {
   remoteUpdatedAt?: number;
   localUpdatedAt?: number;
   remoteDevice?: string;
+  /** syncNow: when the round finished (for 已同步 HH:MM). */
+  syncedAt?: number;
+  direction?: 'up' | 'down' | 'merge' | 'none';
 }
 
 export interface NoteItem {
@@ -390,6 +393,24 @@ export interface AppSnapshot {
   appVersion: string;
 }
 
+/** Result of importing a 叠号 .maam backup / plain export (merge). */
+export interface MaamImportResult {
+  ok: boolean;
+  error?: string;
+  addedAccounts: number;
+  updatedAccounts: number;
+  skippedAccounts: number;
+  cookieAccounts: number;
+  cookieCount: number;
+  skippedCookies: number;
+  proxiesApplied: number;
+  unsupportedProxies: number;
+  groupsImported: number;
+  notesImported: number;
+  promptsImported: number;
+  warnings: string[];
+}
+
 export interface ProxyTestResult {
   ok: boolean;
   latencyMs?: number;
@@ -460,6 +481,8 @@ export interface MuseDeskAPI {
   clearCache: () => Promise<{ ok: boolean; freedBytes?: number; error?: string }>;
   fetchProxySubscription: (url: string) => Promise<{ ok: boolean; text?: string; error?: string }>;
   webdavTest: () => Promise<{ ok: boolean; error?: string }>;
+  /** 保存并立即同步： verify address+token, one bidirectional round. */
+  syncNow: (syncPassword: string) => Promise<SyncResult>;
   webdavSyncUp: (syncPassword: string, force?: boolean) => Promise<SyncResult>;
   webdavSyncDown: (syncPassword: string, force?: boolean) => Promise<SyncResult>;
   savePrompts: (prompts: PromptTemplate[]) => Promise<void>;
@@ -503,8 +526,8 @@ export interface MuseDeskAPI {
 
   testProxy: (proxyUrl: string) => Promise<ProxyTestResult>;
 
-  setPin: (pin: string) => Promise<void>;
-  clearPin: () => Promise<void>;
+  setPin: (pin: string, currentPin?: string) => Promise<{ ok: boolean; error?: string }>;
+  clearPin: (currentPin?: string) => Promise<{ ok: boolean; error?: string }>;
   lockApp: () => void;
   unlockApp: (pin: string) => Promise<boolean>;
 
@@ -527,6 +550,9 @@ export interface MuseDeskAPI {
   importConfig: (jsonText: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
   exportEncryptedConfig: (password: string) => Promise<string>;
   importEncryptedConfig: (jsonText: string, password: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
+  /** 叠号 .maam encrypted backup (password = sync passphrase) or plain
+   *  JSON export; incremental merge incl. cookies/proxy/groups. */
+  importMaamConfig: (fileText: string, password: string) => Promise<MaamImportResult>;
 
   getUpdateState: () => Promise<UpdateState>;
   checkForUpdates: () => Promise<UpdateState>;

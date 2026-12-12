@@ -137,6 +137,19 @@ public final class ProfileIdentity {
                 || lower(data).startsWith("data:image/svg")) {
             return reject("SVG 图标不是头像");
         }
+        // Only fetchable image schemes; blob: needs captured data,
+        // javascript:/file:/content: must never reach the downloader.
+        String lu = lower(url);
+        if (!url.isEmpty() && !lu.startsWith("https://")
+                && !lu.startsWith("http://")
+                && !lu.startsWith("data:image/")) {
+            if (!(lu.startsWith("blob:") && !data.isEmpty())) {
+                return reject("头像地址协议不可信");
+            }
+        }
+        if (!data.isEmpty() && !lower(data).startsWith("data:image/")) {
+            return reject("头像数据协议不可信");
+        }
         // Context hard rejects: message content / attachments / chat list
         // are where file icons and other people's images live. This wins
         // even over header/profile flags (a message can sit under a header).
@@ -283,6 +296,15 @@ public final class ProfileIdentity {
         if (EMAIL_OR_URL.matcher(name).find()) return reject("名字是邮箱/网址");
         if (FILE_EXT.matcher(lower(name)).find()) return reject("名字是文件名");
         if (name.matches(".*[<>{}\\[\\]#*`].*")) return reject("名字含标记字符");
+        // Control / bidi-override chars can spoof the shown identity.
+        for (int i = 0; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            if (ch < 0x20 || ch == 0x7f
+                    || (ch >= 0x202a && ch <= 0x202e)
+                    || (ch >= 0x2066 && ch <= 0x2069)) {
+                return reject("名字含控制字符");
+            }
+        }
         if (GENERIC_NAME.matcher(name).matches()) return reject("名字是通用词");
         if (name.matches("^(聊天|对话|会话|新对话).{0,24}$")) {
             return reject("名字像对话标题");

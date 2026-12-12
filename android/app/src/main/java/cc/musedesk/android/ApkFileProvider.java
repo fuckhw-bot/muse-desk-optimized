@@ -48,7 +48,20 @@ public class ApkFileProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        File file = resolveForWrite(uri);
+        // Write access is camera-capture only: a granted read URI for
+        // an update APK / screenshot must never become a write handle
+        // that could swap the file between verify and install.
+        boolean write = mode != null && mode.contains("w");
+        if (write) {
+            String name = uri.getLastPathSegment();
+            java.util.List<String> seg = uri.getPathSegments();
+            String area = seg != null && !seg.isEmpty() ? seg.get(0) : "";
+            if (!"camera".equals(area) || name == null
+                    || !name.endsWith(".jpg")) {
+                throw new FileNotFoundException("read-only area");
+            }
+        }
+        File file = write ? resolveForWrite(uri) : resolve(uri);
         int m = mode != null && mode.contains("w")
                 ? ParcelFileDescriptor.MODE_WRITE_ONLY
                         | ParcelFileDescriptor.MODE_CREATE

@@ -1,8 +1,14 @@
 #!/bin/bash
 # AI Pro 同步服务启停。数据在 TRIM_PKGVAR/data（卸载默认保留），令牌在 TRIM_PKGETC/token。
+if [ -z "${TRIM_PKGVAR}" ] || [ -z "${TRIM_PKGETC}" ] || [ -z "${TRIM_APPDEST}" ]; then
+    [ -n "${TRIM_TEMP_LOGFILE}" ] && echo "AI Pro 同步：缺少 fnOS 应用环境变量（TRIM_PKGVAR/TRIM_PKGETC/TRIM_APPDEST），无法启动。" > "${TRIM_TEMP_LOGFILE}"
+    exit 1
+fi
 LOG_FILE="${TRIM_PKGVAR}/info.log"
 PID_FILE="${TRIM_PKGVAR}/app.pid"
+PORT="${TRIM_SERVICE_PORT:-18787}"
 mkdir -p "${TRIM_PKGVAR}/data" "${TRIM_PKGETC}" 2>/dev/null
+touch "${LOG_FILE}" 2>/dev/null; chmod 600 "${LOG_FILE}" 2>/dev/null
 
 log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }
 
@@ -16,15 +22,31 @@ find_python() {
     return 1
 }
 
-check_process() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+# A pid file alone is not proof: after a crash/reboot the pid may have been
+# reused by an unrelated process, which status must not report as us and
+# stop must never kill. Verify the cmdline is our server.py.
+is_our_process() {
+    pid="$1"
+    [ -n "${pid}" ] || return 1
+    kill -0 "${pid}" 2>/dev/null || return 1
+    if [ -r "/proc/${pid}/cmdline" ]; then
+        tr '\0' ' ' < "/proc/${pid}/cmdline" | grep -q "server\.py" || return 1
+    fi
+    return 0
+}
+
+read_pid() { [ -f "${PID_FILE}" ] && head -n 1 "${PID_FILE}" | tr -d '[:space:]'; }
 
 status() {
-    if [ -f "${PID_FILE}" ]; then
-        pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
-        if check_process "${pid}"; then return 0; fi
-        rm -f "${PID_FILE}"
-    fi
+    pid=$(read_pid)
+    if is_our_process "${pid}"; then return 0; fi
+    [ -n "${pid}" ] && rm -f "${PID_FILE}"
     return 1
+}
+
+port_open() {
+    # bash /dev/tcp probe; the service binds quickly once python is up.
+    (exec 3<>"/dev/tcp/127.0.0.1/${PORT}") 2>/dev/null && exec 3>&- 3<&-
 }
 
 start_process() {
@@ -35,31 +57,36 @@ start_process() {
         return 1
     }
     log_msg "Starting ai-pro-sync with ${PY} ..."
-    AI_PRO_SYNC_PORT="${TRIM_SERVICE_PORT:-18787}" \
+    AI_PRO_SYNC_PORT="${PORT}" \
     AI_PRO_SYNC_DATA="${TRIM_PKGVAR}/data" \
     AI_PRO_SYNC_TOKEN_FILE="${TRIM_PKGETC}/token" \
-    AI_PRO_SYNC_VERSION="${TRIM_APPVER:-1.8.8}" \
+    AI_PRO_SYNC_VERSION="${TRIM_APPVER:-1.8.9}" \
         nohup "${PY}" "${TRIM_APPDEST}/server.py" >> "${LOG_FILE}" 2>&1 &
-    printf "%s" "$!" > "${PID_FILE}"
-    # Wait briefly and confirm it actually stays up (port clash etc.).
-    sleep 1
-    if status; then return 0; fi
-    log_msg "process exited immediately, see info.log"
-    [ -n "${TRIM_TEMP_LOGFILE}" ] && echo "AI Pro 同步服务启动失败（常见原因：端口 18787 被占用），请查看应用日志。" > "${TRIM_TEMP_LOGFILE}"
+    pid=$!
+    printf "%s" "${pid}" > "${PID_FILE}"
+    # Confirm it stays up AND binds the port (slow NAS python startup and
+    # port clashes both used to slip past a fixed sleep 1).
+    count=0
+    while [ $count -lt 20 ]; do
+        if ! is_our_process "${pid}"; then break; fi
+        if port_open; then return 0; fi
+        sleep 0.5; count=$((count+1))
+    done
+    if is_our_process "${pid}" && port_open; then return 0; fi
+    log_msg "process did not come up on port ${PORT}, see info.log"
+    [ -n "${TRIM_TEMP_LOGFILE}" ] && echo "AI Pro 同步服务启动失败（常见原因：端口 ${PORT} 被占用），请查看应用日志。" > "${TRIM_TEMP_LOGFILE}"
     return 1
 }
 
 stop_process() {
-    if [ -r "${PID_FILE}" ]; then
-        pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
-        if check_process "${pid}"; then
-            kill -TERM "${pid}" 2>/dev/null
-            count=0
-            while check_process "${pid}" && [ $count -lt 10 ]; do sleep 1; count=$((count+1)); done
-            check_process "${pid}" && kill -KILL "${pid}" 2>/dev/null
-        fi
-        rm -f "${PID_FILE}"
+    pid=$(read_pid)
+    if is_our_process "${pid}"; then
+        kill -TERM "${pid}" 2>/dev/null
+        count=0
+        while is_our_process "${pid}" && [ $count -lt 10 ]; do sleep 1; count=$((count+1)); done
+        is_our_process "${pid}" && kill -KILL "${pid}" 2>/dev/null
     fi
+    rm -f "${PID_FILE}"
     return 0
 }
 

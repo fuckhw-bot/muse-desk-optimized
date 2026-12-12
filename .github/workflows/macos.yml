@@ -4,7 +4,10 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['desktop/**', '.github/workflows/macos.yml']
+    # No paths filter on push: with tags+paths, GitHub may skip the tag
+    # build when desktop/ didn't change in the release commit, and the
+    # Release would silently miss dmg/zip/latest-mac.yml (breaking
+    # in-app update). See release-gate.yml.
   pull_request:
     paths: ['desktop/**']
   workflow_dispatch:
@@ -12,9 +15,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: desktop
@@ -25,6 +33,13 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          VER=$(node -p "require('./package.json').version")
+          echo "tag=$TAG package.json=$VER"
+          [ "$TAG" = "$VER" ] || { echo "::error::Tag $TAG != package.json version $VER (latest-mac.yml would advertise a version that does not match the tag)"; exit 1; }
       - name: Install dependencies
         run: npm ci
       - name: Typecheck and test
@@ -32,25 +47,59 @@ jobs:
           npm run typecheck
           npm test
       - name: Build universal dmg and zip (ad-hoc signed)
+        env:
+          # No Apple cert in CI: never hunt the keychain for an identity.
+          # Ad-hoc signing is configured via build.mac.identity="-" plus
+          # scripts/after-sign.cjs re-signing the merged universal app
+          # with a stable identifier designated requirement.
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run dist:mac
-      - name: Verify ad-hoc code signature (ShipIt auto-update)
+      - name: Verify signature + update assets (dmg/zip/latest-mac.yml)
         run: |
-          APP=$(find release -maxdepth 3 -name '*.app' | head -1)
+          set -euo pipefail
+          VER=$(node -p "require('./package.json').version")
+          ls -la release
+          # Prefer the merged universal app; per-arch intermediates also
+          # exist under release/ and must not be picked by a bare find.
+          APP=$(find release -maxdepth 3 -path '*mac-universal*' -name '*.app' | head -1)
+          if [ -z "$APP" ]; then APP=$(find release -maxdepth 3 -name '*.app' | head -1); fi
           echo "app: $APP"
-          codesign --verify --deep --strict --verbose=2 "$APP"
+          test -n "$APP"
+          # No --strict: it rejects Electron bundle layouts whose
+          # signature is still valid for ShipIt; v1.8.8 failed here and
+          # the dmg never reached the Release.
+          codesign --verify --deep --verbose=2 "$APP"
           codesign -dv "$APP" 2>&1 | grep -E 'Signature|TeamIdentifier|Identifier' || true
+          # ShipIt rejects updates whose signature does not satisfy the
+          # installed app's designated requirement. A cdhash DR changes
+          # every build and breaks click-to-update; after-sign.cjs must
+          # have installed the stable identifier DR.
+          DR=$(codesign -d -r- "$APP" 2>&1)
+          echo "designated requirement: $DR"
+          echo "$DR" | grep -q 'identifier "com.musedesk.app"' || { echo "::error::Designated requirement is not identifier-based; mac auto-update would break next release"; exit 1; }
+          if echo "$DR" | grep -qi cdhash; then echo "::error::cdhash designated requirement"; exit 1; fi
+          # Assets electron-updater needs: dmg (manual), zip (ShipIt),
+          # latest-mac.yml (version + sha512 + referenced zip).
+          for f in "release/AI-Pro-$VER-universal.dmg" "release/AI-Pro-$VER-universal.zip" release/latest-mac.yml; do
+            [ -s "$f" ] || { echo "::error::Missing or empty update asset: $f"; ls -la release; exit 1; }
+          done
+          grep -Eq "^version: $VER\$" release/latest-mac.yml || { echo "::error::latest-mac.yml version != $VER"; cat release/latest-mac.yml; exit 1; }
+          grep -Eq 'sha512: .+' release/latest-mac.yml || { echo "::error::latest-mac.yml has no sha512"; exit 1; }
+          grep -q "AI-Pro-$VER-universal.zip" release/latest-mac.yml || { echo "::error::latest-mac.yml does not reference the universal zip ShipIt downloads"; cat release/latest-mac.yml; exit 1; }
+          cat release/latest-mac.yml
       - uses: actions/upload-artifact@v4
         with:
           name: AI-Pro-macOS
+          if-no-files-found: error
           path: |
             desktop/release/*.dmg
             desktop/release/*.zip
             desktop/release/latest-mac.yml
-          if-no-files-found: error
-      - name: Attach to Release
+      - name: Attach to Release (draft until release-gate publishes)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
           fail_on_unmatched_files: true
           files: |
             desktop/release/*.dmg

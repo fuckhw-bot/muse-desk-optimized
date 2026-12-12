@@ -2,7 +2,7 @@ import React from 'react';
 import { Sparkles, X } from 'lucide-react';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
 import type { Account, SplitState } from '../types';
-import { DefaultMuseAvatar } from './DefaultMuseAvatar';
+import { AccountAvatar } from './AccountAvatar';
 
 interface SplitBarProps {
   accounts: Account[];
@@ -53,15 +53,8 @@ export const SplitBar: React.FC<SplitBarProps> = ({
         >
           {label}
         </span>
-        {acct.avatarUrl ? (
-          <img
-            src={acct.avatarUrl}
-            alt={acct.name}
-            className="w-4 h-4 rounded-[4px] object-cover shrink-0"
-          />
-        ) : (
-          <DefaultMuseAvatar color={acct.color} size={16} className="rounded-[4px]" />
-        )}
+        <AccountAvatar avatarUrl={acct.avatarUrl} color={acct.color}
+          size={16} alt={acct.name} className="rounded-[4px]" />
         <span className="text-[13px] font-medium truncate">{acct.note?.trim() || acct.name}</span>
         <span className="text-[11px] font-medium px-1.5 py-px rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">
           {PLATFORM_LABEL[accountPlatform(acct)]}

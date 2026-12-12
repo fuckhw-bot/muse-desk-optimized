@@ -142,6 +142,10 @@ public class KeepAliveService extends Service {
             // Notification "停止保活": respect it durably, not just once.
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                     .putInt(KEY_LEVEL, LEVEL_OFF).apply();
+            running = false;
+            handler.removeCallbacks(heartbeat);
+            heartbeatScheduled = false;
+            releaseWakeLock();
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
@@ -171,6 +175,10 @@ public class KeepAliveService extends Service {
             return START_NOT_STICKY;
         }
         applyWakeLock(level);
+        // Level may have changed （标准->强）: reschedule so the new
+        // heartbeat cadence applies now, not after the old delay.
+        handler.removeCallbacks(heartbeat);
+        heartbeatScheduled = false;
         scheduleHeartbeat(level);
         // If the system kills us under memory pressure, come back when
         // it can; MainActivity session restore recreates the WebViews
@@ -185,6 +193,10 @@ public class KeepAliveService extends Service {
      * the platform ever imposes one instead of being force-stopped.
      */
     public void onTimeout(int startId, int fgsType) {
+        running = false;
+        handler.removeCallbacks(heartbeat);
+        heartbeatScheduled = false;
+        releaseWakeLock();
         stopForeground(true);
         stopSelf();
     }

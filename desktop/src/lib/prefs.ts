@@ -45,8 +45,17 @@ const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice
 
 // ------------------------------------------------------------ prompts
 export function loadPrompts(): PromptTemplate[] {
-  const stored = read<PromptTemplate[] | null>('prompts', null);
-  if (stored) return stored;
+  const stored = read<unknown>('prompts', null);
+  // Corrupt/legacy storage must never crash the toolbox: validate shape.
+  if (Array.isArray(stored)) {
+    return stored.filter(
+      (p): p is PromptTemplate =>
+        Boolean(p) && typeof p === 'object'
+        && typeof (p as PromptTemplate).id === 'string'
+        && typeof (p as PromptTemplate).title === 'string'
+        && typeof (p as PromptTemplate).body === 'string'
+    ).slice(0, 500);
+  }
   const seeded = BUILTIN_PROMPTS.map((p, i) => ({
     ...p,
     id: `builtin-${i}`,
@@ -61,8 +70,15 @@ export const newPromptId = uid;
 
 // ------------------------------------------------------------- phrases
 export function loadPhrases(): QuickPhrase[] {
-  const stored = read<QuickPhrase[] | null>('phrases', null);
-  if (stored) return stored;
+  const stored = read<unknown>('phrases', null);
+  if (Array.isArray(stored)) {
+    return stored.filter(
+      (p): p is QuickPhrase =>
+        Boolean(p) && typeof p === 'object'
+        && typeof (p as QuickPhrase).id === 'string'
+        && typeof (p as QuickPhrase).text === 'string'
+    ).slice(0, 200);
+  }
   const seeded = BUILTIN_PHRASES.map((text, i) => ({ id: `phrase-${i}`, text, useCount: 0 }));
   write('phrases', seeded);
   return seeded;
@@ -70,7 +86,12 @@ export function loadPhrases(): QuickPhrase[] {
 export const savePhrases = (list: QuickPhrase[]) => write('phrases', list);
 
 // ------------------------------------------------------------ find history
-export const loadFindHistory = () => read<string[]>('findHistory', []);
+export const loadFindHistory = (): string[] => {
+  const stored = read<unknown>('findHistory', []);
+  return Array.isArray(stored)
+    ? stored.filter((t): t is string => typeof t === 'string').slice(0, 12)
+    : [];
+};
 export function rememberFind(term: string): string[] {
   const clean = term.trim();
   if (!clean) return loadFindHistory();
@@ -90,7 +111,8 @@ export const DEFAULT_SHELL_PREFS: ShellPrefs = {
 };
 export function loadShellPrefs(): ShellPrefs {
   // Pick known fields only: keys from removed features are ignored.
-  const stored = read<Partial<ShellPrefs>>('shell', {});
+  const raw = read<unknown>('shell', {});
+  const stored = (raw && typeof raw === 'object' ? raw : {}) as Partial<ShellPrefs>;
   return {
     autoBackupDays: typeof stored.autoBackupDays === 'number' ? stored.autoBackupDays : 0,
     lastAutoBackupAt: typeof stored.lastAutoBackupAt === 'number' ? stored.lastAutoBackupAt : 0,

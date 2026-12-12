@@ -1,0 +1,98 @@
+name: Release Gate (publish when complete)
+
+# The four platform workflows attach their assets to a DRAFT release.
+# Drafts are invisible to GitHub "latest release", electron-updater and
+# the Android updater, so users can never click-update into a
+# half-uploaded release (missing latest.yml / APK / zip). This gate
+# runs after each platform workflow completes and publishes the
+# release only when (a) all four tag builds succeeded for the same
+# commit and (b) every required update asset is attached.
+# Manual dispatch with a tag re-checks / recovers a stuck draft.
+
+on:
+  workflow_run:
+    workflows: ['Android APK', 'Windows Desktop', 'macOS Desktop', 'NAS fnOS fpk']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to check and publish (e.g. v1.8.9)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-gate-${{ github.event.workflow_run.head_branch || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only tag builds gate a release; main/PR completions are ignored.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    steps:
+      - name: Verify all platform builds + assets, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -uo pipefail
+          echo "tag=$TAG sha=${HEAD_SHA:-manual} manual=$MANUAL"
+          case "$TAG" in v*) ;; *) echo "::error::Not a release tag: $TAG"; exit 1;; esac
+
+          not_ready() {
+            echo "::notice::Release $TAG not ready: $1"
+            if [ "$MANUAL" = "true" ]; then exit 1; else exit 0; fi
+          }
+
+          # (a) All four platform workflows must have a successful run
+          # for this tag commit (skipped on manual dispatch, where the
+          # asset check below is the source of truth).
+          if [ "$MANUAL" != "true" ] && [ -n "${HEAD_SHA:-}" ]; then
+            RUNS=$(gh api "repos/${{ github.repository }}/actions/runs?head_sha=$HEAD_SHA&event=push&per_page=100" \
+              --jq '[.workflow_runs[] | {name, conclusion, created_at}]') \
+              || not_ready "cannot list workflow runs"
+            for WF in 'Android APK' 'Windows Desktop' 'macOS Desktop' 'NAS fnOS fpk'; do
+              CONCLUSION=$(echo "$RUNS" | jq -r --arg n "$WF" \
+                '[.[] | select(.name == $n)] | sort_by(.created_at) | last | .conclusion // "missing"')
+              echo "workflow '$WF': $CONCLUSION"
+              [ "$CONCLUSION" = "success" ] || not_ready "workflow '$WF' is $CONCLUSION"
+            done
+          fi
+
+          # (b) Every asset the in-app updaters need must be attached:
+          # Android apk+sha256, Windows Setup+Portable+latest.yml,
+          # macOS dmg+zip+latest-mac.yml, NAS fpk+sha256.
+          RELEASE=$(gh release view "$TAG" --repo "${{ github.repository }}" \
+            --json assets,isDraft 2>/dev/null) || not_ready "draft release $TAG not created yet"
+          ASSETS=$(echo "$RELEASE" | jq -r '.assets[].name')
+          IS_DRAFT=$(echo "$RELEASE" | jq -r '.isDraft')
+          echo "draft=$IS_DRAFT assets:"; echo "$ASSETS"
+          VER="${TAG#v}"
+          MISSING=""
+          for PATTERN in \
+            '^AI-Pro-Android\.apk$' '^AI-Pro-Android\.apk\.sha256$' \
+            "^AI-Pro-Setup-$VER\\.exe\$" "^AI-Pro-Portable-$VER\\.exe\$" \
+            '^latest\.yml$' \
+            "^AI-Pro-$VER-universal\\.dmg\$" "^AI-Pro-$VER-universal\\.zip\$" \
+            '^latest-mac\.yml$' \
+            '^AI-Pro-Sync\.fpk$' '^AI-Pro-Sync\.fpk\.sha256$'; do
+            echo "$ASSETS" | grep -Eq "$PATTERN" || MISSING="$MISSING $PATTERN"
+          done
+          [ -z "$MISSING" ] || not_ready "missing assets matching:$MISSING"
+
+          if [ "$IS_DRAFT" = "true" ]; then
+            gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false
+            echo "Published $TAG with complete update assets."
+          else
+            echo "Release $TAG already published and complete."
+          fi

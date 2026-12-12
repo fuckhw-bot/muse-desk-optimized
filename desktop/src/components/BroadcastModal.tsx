@@ -34,6 +34,9 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
   const [results, setResults] = useState<ResultRow[]>([]);
   const [feedback, setFeedback] = useState('');
   const cancelRef = useRef(false);
+  // Generation guard: cancel-then-restart must not let the old run's
+  // loops keep writing rows / sending into the new run.
+  const runGenRef = useRef(0);
   const dialogRef = useModalA11y<HTMLDivElement>(open, () => {
     if (!running) onClose();
   });
@@ -50,11 +53,12 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
   const pollReply = async (
     accountId: string,
     baseline: string | null,
+    gen: number,
   ): Promise<string | null> => {
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     let last: string | null = null;
     let stableCount = 0;
-    while (Date.now() < deadline && !cancelRef.current) {
+    while (Date.now() < deadline && !cancelRef.current && runGenRef.current === gen) {
       await sleep(POLL_INTERVAL_MS);
       const text = await window.museDesk
         .theaterExtractLastReply(accountId)
@@ -72,7 +76,8 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
     return last;
   };
 
-  const runOne = async (acct: Account, text: string): Promise<string | null> => {
+  const runOne = async (acct: Account, text: string, gen: number): Promise<string | null> => {
+    const alive = () => runGenRef.current === gen && !cancelRef.current;
     updateRow(acct.id, { status: 'sending' });
     const baseline = await window.museDesk
       .theaterExtractLastReply(acct.id)
@@ -88,11 +93,12 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
       return null;
     }
     updateRow(acct.id, { status: 'polling' });
-    const reply = await pollReply(acct.id, baseline);
+    const reply = await pollReply(acct.id, baseline, gen);
     if (reply) {
       updateRow(acct.id, { status: 'done', reply });
       return reply;
     }
+    if (!alive() && runGenRef.current !== gen) return null;
     updateRow(acct.id, {
       status: cancelRef.current ? 'failed' : 'timeout',
       reply: cancelRef.current
@@ -105,6 +111,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
   const run = async () => {
     if (chosen.length === 0 || !prompt.trim() || running) return;
     cancelRef.current = false;
+    const gen = ++runGenRef.current;
     setRunning(true);
     setFeedback('');
     setResults(
@@ -117,7 +124,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
     );
     try {
       if (mode === 'parallel') {
-        await Promise.all(chosen.map((acct) => runOne(acct, prompt.trim())));
+        await Promise.all(chosen.map((acct) => runOne(acct, prompt.trim(), gen)));
       } else {
         let previous: string | null = null;
         let previousName = '';
@@ -126,12 +133,17 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
           const text = previous
             ? `${prompt.trim()}\n\n上一位「${previousName}」的回复：\n${previous}\n\n请在此基础上继续。`
             : prompt.trim();
-          previous = await runOne(acct, text);
+          previous = await runOne(acct, text, gen);
           previousName = acct.note?.trim() || acct.name;
         }
       }
     } finally {
-      setRunning(false);
+      if (runGenRef.current === gen) {
+        // Relay cancel leaves later rows 'waiting' forever: settle them.
+        setResults((prev) => prev.map((r) =>
+          r.status === 'waiting' ? { ...r, status: 'failed', reply: '已取消' } : r));
+        setRunning(false);
+      }
     }
   };
 
@@ -303,6 +315,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
                 type="button"
                 onClick={() => {
                   cancelRef.current = true;
+                  runGenRef.current += 1;
                   setFeedback('正在停止…');
                 }}
                 className="wf-press h-10 px-5 rounded-full bg-[var(--wf-danger-solid)] text-white text-[13px] font-medium inline-flex items-center gap-1.5"

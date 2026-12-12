@@ -1,7 +1,17 @@
 import { session } from 'electron';
 import type { ProxyTestResult } from '../src/types';
 
-export async function testProxy(proxyUrl: string): Promise<ProxyTestResult> {
+let proxyTestQueue: Promise<unknown> = Promise.resolve();
+
+export function testProxy(proxyUrl: string): Promise<ProxyTestResult> {
+  // One shared test partition: concurrent tests would race setProxy
+  // and report each other's exit IP. Serialize them.
+  const run = proxyTestQueue.then(() => testProxyInner(proxyUrl));
+  proxyTestQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function testProxyInner(proxyUrl: string): Promise<ProxyTestResult> {
   const partition = 'proxy-test'; // fixed partition, reused instead of leaking a new one per test
   const ses = session.fromPartition(partition);
 
@@ -33,6 +43,9 @@ export async function testProxy(proxyUrl: string): Promise<ProxyTestResult> {
         country?: string;
         city?: string;
       };
+      if (data.success === false || !data.ip) {
+        return { ok: false, error: '代理出口检测失败' };
+      }
       const regionParts = [data.country_code || data.country, data.city].filter(Boolean);
       return {
         ok: true,
@@ -43,8 +56,9 @@ export async function testProxy(proxyUrl: string): Promise<ProxyTestResult> {
     } catch {
       // Fallback to ipify if ipwho.is is unreachable
       const fallbackStart = Date.now();
+      // Fresh signal: the first attempt may have aborted on timeout.
       const res2 = await ses.fetch('https://api.ipify.org?format=json', {
-        signal: controller.signal,
+        signal: AbortSignal.timeout(7000),
       });
       const latencyMs = Date.now() - fallbackStart;
       if (!res2.ok) {

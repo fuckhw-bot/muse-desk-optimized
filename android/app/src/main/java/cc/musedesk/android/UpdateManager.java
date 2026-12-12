@@ -45,6 +45,12 @@ final class UpdateManager {
     private static final Pattern SHA256 = Pattern.compile("\\b[0-9a-fA-F]{64}\\b");
 
     private final Activity activity;
+    /** One check/download at a time; cancelling the progress dialog
+     *  must actually stop the work (previously the thread kept going
+     *  and still popped the result dialog / launched the installer
+     *  after the user pressed Back). */
+    private final java.util.concurrent.atomic.AtomicBoolean busy =
+            new java.util.concurrent.atomic.AtomicBoolean();
     private File pendingInstall;
     private boolean awaitingInstallPermission;
 
@@ -70,10 +76,18 @@ final class UpdateManager {
         return new AlertDialog.Builder(themedContext());
     }
 
+    private boolean activityAlive() {
+        return !activity.isFinishing() && !activity.isDestroyed();
+    }
+
     void checkForUpdates() {
+        if (!activityAlive() || !busy.compareAndSet(false, true)) return;
+        java.util.concurrent.atomic.AtomicBoolean cancelled =
+                new java.util.concurrent.atomic.AtomicBoolean();
         ProgressDialog progress = new ProgressDialog(themedContext());
         progress.setMessage("正在检查 GitHub 更新…");
         progress.setCancelable(true);
+        progress.setOnCancelListener(d -> cancelled.set(true));
         progress.show();
         new Thread(() -> {
             try {
@@ -88,34 +102,38 @@ final class UpdateManager {
                 String apkName = null;
                 String checksumUrl = null;
                 JSONArray assets = release.optJSONArray("assets");
+                java.util.List<String[]> assetList = new java.util.ArrayList<>();
                 if (assets != null) {
                     for (int i = 0; i < assets.length(); i++) {
                         JSONObject asset = assets.optJSONObject(i);
                         if (asset == null) continue;
                         String name = asset.optString("name", "");
                         String url = asset.optString("browser_download_url", "");
-                        String lower = name.toLowerCase(Locale.ROOT);
-                        if (lower.endsWith(".apk")) {
-                            if (apkUrl == null || PREFERRED_APK.equals(name)) {
-                                apkUrl = url;
-                                apkName = name;
-                            }
-                        } else if (lower.endsWith(".sha256") || lower.endsWith(".sha256sum")
-                                || lower.contains("checksums")) {
-                            // Prefer the checksum file for THIS apk
-                            // (AI-Pro-Android.apk.sha256), not any other.
-                            if (checksumUrl == null
-                                    || name.equals(PREFERRED_APK + ".sha256")) {
-                                checksumUrl = url;
-                            }
+                        if (!url.startsWith("https://")) continue;
+                        assetList.add(new String[]{name, url});
+                        if (name.toLowerCase(Locale.ROOT).endsWith(".apk")
+                                && (apkUrl == null || PREFERRED_APK.equals(name))) {
+                            apkUrl = url;
+                            apkName = name;
                         }
                     }
                 }
-                // Checksum ASSET is authoritative. Release notes may
-                // contain other 64-hex strings (signing-cert fingerprint,
-                // commit hashes) — the old code took the first hex in
-                // the body and compared the APK against it, so every
-                // update failed SHA-256 verification.
+                // Checksum must belong to the CHOSEN apk (a checksum for
+                // a different asset previously failed every update), or
+                // be a generic checksums file parsed by apk name below.
+                if (apkName != null) {
+                    for (String[] a : assetList) {
+                        String lower = a[0].toLowerCase(Locale.ROOT);
+                        if (a[0].equals(apkName + ".sha256")
+                                || a[0].equals(apkName + ".sha256sum")) {
+                            checksumUrl = a[1];
+                            break;
+                        }
+                        if (checksumUrl == null && lower.contains("checksums")) {
+                            checksumUrl = a[1];
+                        }
+                    }
+                }
                 String expectedSha = null;
                 if (checksumUrl != null) {
                     try {
@@ -133,7 +151,9 @@ final class UpdateManager {
                 final String fApkName = apkName;
                 final String fSha = expectedSha;
                 activity.runOnUiThread(() -> {
+                    busy.set(false);
                     progress.dismiss();
+                    if (!activityAlive() || cancelled.get()) return;
                     if (compareVersions(latest, current) <= 0) {
                         dialog()
                                 .setTitle("已是最新版本")
@@ -167,7 +187,9 @@ final class UpdateManager {
                 });
             } catch (Exception e) {
                 activity.runOnUiThread(() -> {
+                    busy.set(false);
                     progress.dismiss();
+                    if (!activityAlive() || cancelled.get()) return;
                     dialog()
                             .setTitle("检查更新失败")
                             .setMessage("无法访问 GitHub Releases，请检查网络后重试。\n"
@@ -181,12 +203,16 @@ final class UpdateManager {
     }
 
     private void downloadAndInstall(String apkUrl, String expectedSha, String htmlUrl) {
+        if (!busy.compareAndSet(false, true)) return;
+        java.util.concurrent.atomic.AtomicBoolean cancelled =
+                new java.util.concurrent.atomic.AtomicBoolean();
         ProgressDialog progress = new ProgressDialog(themedContext());
         progress.setTitle("下载更新");
         progress.setMessage("正在从 GitHub 下载 APK…");
         progress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
         progress.setMax(100);
         progress.setCancelable(true);
+        progress.setOnCancelListener(d -> cancelled.set(true));
         progress.show();
         new Thread(() -> {
             File outFile = null;
@@ -200,16 +226,27 @@ final class UpdateManager {
                 try {
                 HttpURLConnection conn = open(apkUrl);
                 int total = conn.getContentLength();
+                if (total > 300 * 1024 * 1024) {
+                    conn.disconnect();
+                    throw new Exception("更新包过大，已放弃下载");
+                }
                 try (InputStream in = conn.getInputStream();
                      FileOutputStream out = new FileOutputStream(outFile)) {
                     byte[] buf = new byte[64 * 1024];
                     long done = 0;
                     int n;
                     while ((n = in.read(buf)) > 0) {
+                        if (cancelled.get()) {
+                            throw new java.io.InterruptedIOException(
+                                    "已取消下载");
+                        }
                         out.write(buf, 0, n);
                         done += n;
+                        if (done > 300L * 1024 * 1024) {
+                            throw new Exception("更新包过大，已放弃下载");
+                        }
                         if (total > 0) {
-                            int pct = (int) (done * 100 / total);
+                            int pct = (int) Math.min(100, done * 100 / total);
                             activity.runOnUiThread(() -> progress.setProgress(pct));
                         }
                     }
@@ -227,25 +264,29 @@ final class UpdateManager {
                 }
                 break;
                 } catch (Exception attemptError) {
-                    if (attempt >= 2) throw attemptError;
+                    if (attempt >= 2 || cancelled.get()) throw attemptError;
                     activity.runOnUiThread(() -> progress.setMessage(
                             "下载校验未通过，正在重试…"));
                 }
                 }
                 final File ready = outFile;
                 activity.runOnUiThread(() -> {
+                    busy.set(false);
                     progress.dismiss();
-                    install(ready);
+                    if (activityAlive() && !cancelled.get()) install(ready);
                 });
             } catch (Exception e) {
-                if (outFile != null && outFile.exists() && expectedSha != null) {
+                if (outFile != null && outFile.exists()
+                        && (expectedSha != null || cancelled.get())) {
                     // Keep a verified-or-unknown file only when failure was not checksum;
                     // simplest safe behavior: remove partial downloads.
                     //noinspection ResultOfMethodCallIgnored
                     outFile.delete();
                 }
                 activity.runOnUiThread(() -> {
+                    busy.set(false);
                     progress.dismiss();
+                    if (!activityAlive() || cancelled.get()) return;
                     dialog()
                             .setTitle("下载失败")
                             .setMessage(safeMessage(e)
@@ -278,6 +319,10 @@ final class UpdateManager {
                         }
                     })
                     .setNegativeButton("取消", (d, w) -> {
+                        pendingInstall = null;
+                        awaitingInstallPermission = false;
+                    })
+                    .setOnCancelListener(d -> {
                         pendingInstall = null;
                         awaitingInstallPermission = false;
                     })
@@ -319,16 +364,20 @@ final class UpdateManager {
                     .getPackageInfo(activity.getPackageName(), 0);
             if (info.versionName != null) return normalizeVersion(info.versionName);
         } catch (Exception ignored) { }
-        return "1.8.8";
+        return "1.8.9";
     }
 
     private void openPage(String url) {
+        if (url == null || !url.startsWith("https://")) url = RELEASES_PAGE;
         try {
             activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Exception ignored) { }
     }
 
     private static HttpURLConnection open(String url) throws Exception {
+        if (url == null || !url.startsWith("https://")) {
+            throw new Exception("更新地址不是 HTTPS");
+        }
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(60000);
@@ -350,7 +399,12 @@ final class UpdateManager {
                 conn.getInputStream(), StandardCharsets.UTF_8))) {
             StringBuilder sb = new StringBuilder();
             String line;
-            while ((line = reader.readLine()) != null) sb.append(line).append('\n');
+            while ((line = reader.readLine()) != null) {
+                sb.append(line).append('\n');
+                if (sb.length() > 4 * 1024 * 1024) {
+                    throw new Exception("响应过大");
+                }
+            }
             return sb.toString();
         } finally {
             conn.disconnect();

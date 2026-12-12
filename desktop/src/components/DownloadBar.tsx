@@ -24,7 +24,18 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
   onClose,
   onClearCompleted,
 }) => {
-  if (!open || downloads.length === 0) return null;
+  if (!open) return null;
+  if (downloads.length === 0) {
+    return (
+      <div className="px-4 py-3 bg-[var(--wf-list)] border-t border-[var(--wf-hairline)] shrink-0 flex items-center justify-between gap-3">
+        <span className="text-[13px] text-[var(--wf-secondary)]">暂无下载</span>
+        <button type="button" onClick={onClose} title="关闭下载列表" aria-label="关闭下载列表"
+          className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] shrink-0">
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    );
+  }
 
   const accountNameMap = new Map(accounts.map((a) => [a.id, a.note?.trim() || a.name]));
 
@@ -54,10 +65,10 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
 
       <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
         {downloads.slice(0, 5).map((item) => {
-          const pct =
-            item.totalBytes > 0
-              ? Math.round((item.receivedBytes / item.totalBytes) * 100)
-              : 0;
+          const pct = item.totalBytes > 0
+            ? Math.min(100, Math.max(0,
+                Math.round((item.receivedBytes / item.totalBytes) * 100)))
+            : 0;
           const acctName = accountNameMap.get(item.accountId);
           return (
             <div
@@ -81,7 +92,7 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
                     ? formatBytes(item.receivedBytes)
                     : item.state === 'progressing'
                       ? `${pct}% · ${formatBytes(item.receivedBytes)}`
-                      : '已中断'}
+                      : item.state === 'cancelled' ? '已取消' : '已中断'}
                 </div>
                 {item.state === 'progressing' && item.totalBytes > 0 && (
                   <div className="mt-1.5 h-1 rounded-full bg-[var(--wf-page)] overflow-hidden" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="下载进度">

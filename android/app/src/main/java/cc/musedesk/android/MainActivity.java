@@ -25,6 +25,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
@@ -61,7 +63,9 @@ import android.content.pm.ShortcutManager;
 import android.graphics.drawable.Icon;
 
 import androidx.webkit.Profile;
+import androidx.webkit.UserAgentMetadata;
 import androidx.webkit.ProfileStore;
+import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -149,10 +153,11 @@ public class MainActivity extends Activity {
     private static int DANGER = Color.parseColor("#D92D20"); // 4.83:1 on white (was #E5484D 3.91)
     private static int TAB_BG = Color.parseColor("#F7F7F7");    // WeChat BG-1 tab/input bar
     private static int SEARCH_BG = Color.parseColor("#FFFFFF"); // search box on canvas
-    private static int BADGE_RED = Color.parseColor("#D92D20"); // white badge text AA (was #FA5151 ~3:1)
+    private static int BADGE_RED = Color.parseColor("#FA5151"); // WeChat unread red (1.8.9 benchmark)
+    private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.8.8";
+    private static final String APP_VERSION = "1.8.9";
 
     static final class Account {
         String id;
@@ -229,6 +234,14 @@ public class MainActivity extends Activity {
     private FrameLayout stage;
     private View mainRoot;
     private View webRoot;
+    // Edge-to-edge insets (setupEdgeToEdge / applyRootInsets): the tab
+    // bar and the chat bottom bar absorb the navigation-bar inset into
+    // their own background; the root absorbs status/cutout/IME. Latest
+    // values are kept so IME animation frames can recompute the split.
+    private View tabBarWrap;
+    private View webBottomBar;
+    private int navInsetBottom;
+    private int imeInsetBottom;
     private final View[] tabPages = new View[4];
     private FrameLayout tabContent;       // 消息 / 通讯录 / 发现 / 我
     private final ImageView[] tabIcons = new ImageView[4];
@@ -236,6 +249,7 @@ public class MainActivity extends Activity {
     private android.widget.ProgressBar webProgress;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Map<String, Bitmap> avatarCache = new HashMap<>();
+    private final Map<String, String> avatarCacheFile = new HashMap<>();
     private final Set<String> profileSyncing = new HashSet<>();
     private final Map<String, String> lastSyncResult = new HashMap<>();
     // Login-gated avatar sync (LoginState): fetch only in LOGGED_IN_SYNCING.
@@ -249,6 +263,7 @@ public class MainActivity extends Activity {
     private Uri pendingCameraUri;
     private File pendingCameraFile;
     private String pendingAcceptOverride; // image/* | */* | camera, set by chat + panel
+    private String pendingAcceptAccountId;
     private final Map<String, Long> lastProfileSyncAt = new HashMap<>();
     private final Map<String, View> contactGroupHeaders = new HashMap<>();
     private ScrollView contactsScroll;
@@ -278,8 +293,9 @@ public class MainActivity extends Activity {
     private static final int REQ_CUSTOM_AVATAR = 73;
     private boolean applyingSync;
     private String shortcutSignature = "";
-    private static final String DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) "
-            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    // Open window.open popups (OAuth / verification), shown as overlays
+    // on the stage so the user can actually interact with them.
+    private final List<View> popupOverlays = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -293,9 +309,15 @@ public class MainActivity extends Activity {
                 .remove("notifCenter18").remove("recentFiles18")
                 .remove("favSnippets18").remove("discoverTheater")
                 .remove("discoverSkills").remove("lang").apply();
-        maxLiveWebViews = prefs.getInt("keepaliveCap", 2);
+        maxLiveWebViews = Math.max(1, Math.min(3,
+                prefs.getInt("keepaliveCap", 2)));
         fontScale = prefs.getFloat("fontScale", 1f);
+        if (!Float.isFinite(fontScale) || fontScale < 0.85f
+                || fontScale > 1.28f) {
+            fontScale = 1f;
+        }
         initColors();
+        setupEdgeToEdge();
         multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
         loadAccounts();
         if (accounts.isEmpty()) {
@@ -309,20 +331,45 @@ public class MainActivity extends Activity {
         updateManager = new UpdateManager(this);
         pruneCacheAsync(); // update APKs / stale camera+screenshots / oversized web cache
         buildUi();
-        showTab(0);
+        // Recreate (theme/font change, system night toggle, process
+        // death) must land back where the user was, not on 消息.
+        int restoredTab = 0;
+        boolean restoredInWeb = false;
+        if (savedInstanceState != null) {
+            restoredTab = Math.max(0, Math.min(3,
+                    savedInstanceState.getInt("tab", 0)));
+            restoredInWeb = savedInstanceState.getBoolean("inWeb", false);
+            String savedActive = savedInstanceState.getString("activeId");
+            if (savedActive != null && findAccount(savedActive) != null) {
+                activeId = savedActive;
+            }
+            platformFilter = savedInstanceState.getString(
+                    "platformFilter", "all");
+            tagFilter = savedInstanceState.getString("tagFilter", "");
+            String savedSearch = savedInstanceState.getString(
+                    "searchQuery", "");
+            if (searchInput != null && !savedSearch.isEmpty()) {
+                searchInput.setText(savedSearch);
+            }
+        }
+        showTab(restoredTab);
+        if (restoredInWeb && findAccount(activeId) != null) {
+            showAccount(activeId);
+        }
         handleDeepLink(getIntent());
         // Background keepalive: heartbeat re-asserts WebView timers;
         // restore previously-open accounts (process kill / boot tap /
         // task swipe) so detection resumes without manual reopening.
-        KeepAliveService.heartbeatCallback = this::keepAliveHeartbeat;
+        heartbeatRunnable = this::keepAliveHeartbeat;
+        KeepAliveService.heartbeatCallback = heartbeatRunnable;
         restoreLiveSession();
         applyKeepAlive();
         updateDynamicShortcuts();
         maybeShowOnboarding();
         maybeRemindBackup();
         // NAS auto-sync (opt-in pref): first run shortly after start,
-        // then every 30 min while the process lives.
-        uiHandler.postDelayed(autoSyncTick, 20_000);
+        // then every 5 min while the process lives (changes sooner).
+        uiHandler.postDelayed(autoSyncTick, 5_000);
         // Identity is fetched ONCE after first login (identityFetched);
         // no periodic profile polling. Manual refresh stays available.
         if (Build.VERSION.SDK_INT >= 33
@@ -354,7 +401,7 @@ public class MainActivity extends Activity {
             TEAL = Color.parseColor("#0F766E"); TEAL_SOFT = Color.parseColor("#D9ECE9");
             CUSTOM_SOFT = Color.parseColor("#DBEAFE"); DANGER = Color.parseColor("#D92D20");
             TAB_BG = Color.parseColor("#F7F7F7"); SEARCH_BG = Color.parseColor("#FFFFFF");
-            BADGE_RED = Color.parseColor("#D92D20");
+            BADGE_RED = Color.parseColor("#FA5151"); // WeChat unread red, both themes
             WARN_BG = Color.parseColor("#FDF0E2"); WARN_INK = Color.parseColor("#9A5B13");
             PRIMARY = Color.parseColor("#0F66E0");
             ACCENT_TEXT = Color.parseColor("#0F66E0");
@@ -377,7 +424,7 @@ public class MainActivity extends Activity {
         CUSTOM_SOFT = Color.parseColor("#17345C");
         DANGER = Color.parseColor("#FA5151");
         TAB_BG = Color.parseColor("#1E1E1E"); SEARCH_BG = Color.parseColor("#2C2C2C");
-        BADGE_RED = Color.parseColor("#D92D20");
+        BADGE_RED = Color.parseColor("#FA5151"); // WeChat unread red, both themes
         WARN_BG = Color.parseColor("#33270F");
         WARN_INK = Color.parseColor("#E0A526");
         PRIMARY = Color.parseColor("#0F66E0"); // white text stays AA on dark too
@@ -437,6 +484,25 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    /** WeChat unread badge: #FA5151 pill (gray when muted), white centred
+     *  count capped at 99+, 16dp tall / 10sp. Text size ignores fontScale
+     *  so a large-font setting cannot burst the fixed-height pill, and
+     *  single-line + no font padding keep the digit optically centred.
+     *  Callers position it straddling the avatar/tab-icon top-right
+     *  corner and must disable clipping on the holder (see friendRow). */
+    private TextView unreadBadge(int count, boolean muted) {
+        TextView badge = label(count > 99 ? "99+" : String.valueOf(count),
+                10, Color.WHITE, true);
+        badge.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 10);
+        badge.setGravity(Gravity.CENTER);
+        badge.setSingleLine(true);
+        badge.setBackground(rounded(muted ? BADGE_MUTED : BADGE_RED, 0, 999));
+        badge.setPadding(dp(5), 0, dp(5), 0);
+        badge.setMinWidth(dp(16));
+        badge.setMinHeight(dp(16));
+        return badge;
+    }
+
     /** AlertDialog themed to the APP theme pref, not the system theme:
      *  forcing 深色 on a light system previously left dialogs light (and
      *  vice versa), breaking every form/choice surface. */
@@ -463,13 +529,20 @@ public class MainActivity extends Activity {
         bg.addState(new int[]{}, rounded(CHIP, 0, 8));
         input.setBackground(bg);
         input.setPadding(dp(12), dp(12), dp(12), dp(12));
-        input.setMinHeight(dp(52));
+        // Same min height for every single-line field, growing with
+        // fontScale so large-font text is never clipped by a fixed box
+        // (callers must use WRAP_CONTENT, not a hard dp(52) height).
+        input.setMinHeight(Math.round(dp(52) * Math.max(1f, fontScale)));
         if (multiline) {
             input.setMinLines(4);
             input.setGravity(Gravity.TOP);
             input.setLineSpacing(0, 1.3f);
         } else {
             input.setSingleLine(true);
+            input.setMaxLines(1);
+            // Long hints ellipsize on one line instead of wrapping /
+            // scrolling, which shifted the text baseline between fields.
+            input.setEllipsize(android.text.TextUtils.TruncateAt.END);
             input.setGravity(Gravity.CENTER_VERTICAL);
         }
         return input;
@@ -487,12 +560,37 @@ public class MainActivity extends Activity {
     }
 
     /** Form field label: one size/rhythm for NAS 设置 / 模板变量 etc.
-     *  (was 13sp 10/4 in NAS, 14sp 12/6 in templates). */
+     *  Fixed height + single line: a long label （备注名 vs 独立代理-style
+     *  pairs, NAS 服务地址 / 令牌， template variable names) used to wrap
+     *  to two lines while its neighbour stayed on one, so the inputs
+     *  below started at different heights and their baselines drifted.
+     *  Now every label occupies the same box and ellipsizes instead. */
     private TextView formLabel(String text) {
         TextView t = label(text, 13, SECONDARY, false);
-        t.setPadding(0, dp(12), 0, dp(6));
-        t.setLineSpacing(0, 1.3f);
+        t.setSingleLine(true);
+        t.setMaxLines(1);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        t.setPadding(0, 0, 0, 0);
+        // 34dp box ~= old 12 top + 13sp line + 6 bottom rhythm, scaled
+        // with fontScale so the text still fits at large font settings.
+        t.setHeight(Math.round(dp(34) * Math.max(1f, fontScale)));
         return t;
+    }
+
+    /** Label-over-input field unit: the only way multi-field dialogs
+     *  （添加/编辑朋友、NAS 设置、模板变量） stack inputs, so label height
+     *  and input baseline are identical for every field in the form. */
+    private LinearLayout labeledField(String labelText, View input) {
+        LinearLayout field = new LinearLayout(this);
+        field.setOrientation(LinearLayout.VERTICAL);
+        field.addView(formLabel(labelText), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        field.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return field;
     }
 
     /** 0.5dp hairline at the shared weight (tab bar used a full 1dp). */
@@ -778,6 +876,12 @@ public class MainActivity extends Activity {
         clear.setOnClickListener(v -> {
             searchInput.setText("");
             searchInput.clearFocus();
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager)
+                            getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
+            }
         });
         searchInput.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
@@ -791,10 +895,156 @@ public class MainActivity extends Activity {
         outer.setGravity(Gravity.CENTER_VERTICAL);
         outer.setPadding(dp(16), dp(8), dp(16), dp(8)); // 16dp page margin
         outer.addView(wrap, new LinearLayout.LayoutParams(
-                0, dp(44), 1f)); // was 40dp touch height
+                0, dp(48), 1f)); // full touch height
         outer.addView(clear, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
         return outer;
+    }
+
+    /**
+     * Edge-to-edge, handled explicitly instead of relying on the decor
+     * to inset content. Root cause of the clipped chat bottom: there
+     * was NO insets handling at all, so on devices that draw the app
+     * behind the system bars (Android 15+ edge-to-edge enforcement,
+     * several OEM skins / gesture-nav modes regardless of targetSdk)
+     * the tab bar, the WebView composer and the chat "+" bar slid
+     * under the navigation bar and were cut off. Now, on API 30+:
+     * decorFitsSystemWindows=false, transparent bars (the app surfaces
+     * show through: CANVAS behind the status bar, TAB_BG behind the
+     * nav bar), light/dark bar icons follow the APP theme pref (the
+     * theme XML only knows the system theme), and applyRootInsets()
+     * pads content exactly once. Pre-30 the decor still insets content
+     * and adjustResize shrinks the window for the keyboard, so only
+     * the bar colours/icons are aligned to the app theme there --
+     * padding again would double-inset.
+     */
+    private void setupEdgeToEdge() {
+        Window window = getWindow();
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams
+                    .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(attrs);
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            // Our surfaces already provide the contrast; the system
+            // scrim would grey the strip behind the gesture bar.
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+            android.view.WindowInsetsController controller =
+                    window.getInsetsController();
+            if (controller != null) {
+                int light = android.view.WindowInsetsController
+                        .APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController
+                                .APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(isDark ? 0 : light, light);
+            }
+        } else {
+            window.setStatusBarColor(CANVAS);
+            window.setNavigationBarColor(TAB_BG);
+            View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            decor.setSystemUiVisibility(isDark ? flags & ~light : flags | light);
+        }
+    }
+
+    /**
+     * Single place that turns window insets into padding (API 30+,
+     * where decorFitsSystemWindows=false). Root: left/right = bars +
+     * display cutout, top = status bar, bottom = IME (so the WebView
+     * composer and the search field ride above the keyboard, replacing
+     * what adjustResize did when the decor fitted system windows).
+     * The navigation-bar inset is NOT added to the root; instead the
+     * tab bar / chat bottom bar grow their own bottom padding by
+     * InsetMath.bottomBarExtra(), so their TAB_BG extends behind the
+     * nav bar and total clearance is max(nav, IME) -- never nav+IME.
+     * Insets are consumed so children (WebView included) cannot apply
+     * them a second time.
+     */
+    private void applyRootInsets(View root, WindowInsets insets) {
+        android.graphics.Insets bars = insets.getInsets(
+                WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout());
+        android.graphics.Insets ime =
+                insets.getInsets(WindowInsets.Type.ime());
+        navInsetBottom = bars.bottom;
+        imeInsetBottom = ime.bottom;
+        root.setPadding(bars.left, bars.top, bars.right, ime.bottom);
+        applyBottomBarInsets();
+    }
+
+    private void applyBottomBarInsets() {
+        int extra = InsetMath.bottomBarExtra(navInsetBottom, imeInsetBottom);
+        if (tabBarWrap != null) tabBarWrap.setPadding(0, 0, 0, extra);
+        if (webBottomBar != null) {
+            webBottomBar.setPadding(dp(4), dp(4), dp(4), dp(4) + extra);
+        }
+    }
+
+    /**
+     * Bottom-anchored sheets are separate windows, so the activity
+     * insets never reach them: without this their last row (取消 / the
+     * chat "+" grid) sits under the navigation bar on edge-to-edge
+     * devices. Make the sheet window edge-to-edge with transparent
+     * bars and pad its content by max(nav, IME) over its base padding.
+     * Pre-30 the dialog decor already insets the window, the reported
+     * system inset is consumed before it reaches the content, and the
+     * padding stays at the base value (no double inset). Centred
+     * AlertDialogs keep the default decor fitting: WindowManager
+     * already constrains them inside the system bars and pans them
+     * above the keyboard.
+     */
+    private void applySheetInsets(Dialog dialog, View content,
+                                  int baseLeft, int baseTop,
+                                  int baseRight, int baseBottom) {
+        Window window = dialog.getWindow();
+        if (window == null) return;
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= 29) {
+                window.setNavigationBarContrastEnforced(false);
+            }
+            android.view.WindowInsetsController controller =
+                    window.getInsetsController();
+            if (controller != null) {
+                int light = android.view.WindowInsetsController
+                        .APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController
+                                .APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(isDark ? 0 : light, light);
+            }
+        }
+        content.setOnApplyWindowInsetsListener((v, insets) -> {
+            int left = baseLeft, right = baseRight, bottom = baseBottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout());
+                android.graphics.Insets ime =
+                        insets.getInsets(WindowInsets.Type.ime());
+                left += bars.left;
+                right += bars.right;
+                bottom = InsetMath.sheetBottomPadding(
+                        baseBottom, bars.bottom, ime.bottom);
+            } else {
+                bottom = InsetMath.sheetBottomPadding(baseBottom,
+                        insets.getSystemWindowInsetBottom(), 0);
+                left += insets.getSystemWindowInsetLeft();
+                right += insets.getSystemWindowInsetRight();
+            }
+            v.setPadding(left, baseTop, right, bottom);
+            return WindowInsets.CONSUMED;
+        });
     }
 
     private void buildUi() {
@@ -809,15 +1059,14 @@ public class MainActivity extends Activity {
         tabContent = content;
         main.addView(content, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        // Lazy tab pages: building all four (contacts list + discover
+        // + me, each with every account row/avatar) before first paint
+        // froze cold start. Only 消息 is built now; the rest build on
+        // first visit in showTab().
         tabPages[0] = buildMessagesPage();
-        tabPages[1] = buildContactsPage();
-        tabPages[2] = buildDiscoverPage();
-        tabPages[3] = buildMePage();
-        for (View page : tabPages) {
-            content.addView(page, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
-        }
+        content.addView(tabPages[0], new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         main.addView(buildTabBar());
         root.addView(main, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -830,17 +1079,41 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                applyRootInsets(v, insets);
+                return WindowInsets.CONSUMED;
+            });
+            // Per-frame IME insets so the composer tracks the keyboard
+            // instead of jumping to its final position at animation
+            // start. DISPATCH_MODE_STOP: children must not re-apply.
+            root.setWindowInsetsAnimationCallback(
+                    new WindowInsetsAnimation.Callback(
+                            WindowInsetsAnimation.Callback
+                                    .DISPATCH_MODE_STOP) {
+                        @Override
+                        public WindowInsets onProgress(WindowInsets insets,
+                                java.util.List<WindowInsetsAnimation>
+                                        running) {
+                            applyRootInsets(root, insets);
+                            return insets;
+                        }
+                    });
+        }
         setContentView(root);
         refreshAll();
     }
 
     private LinearLayout buildTabBar() {
         LinearLayout wrap = new LinearLayout(this);
+        tabBarWrap = wrap; // bottom padding absorbs the nav-bar inset
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setBackgroundColor(TAB_BG);
         wrap.addView(hairlineView());
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setClipChildren(false); // tab badge straddles the icon corner
+        bar.setClipToPadding(false);
         bar.setPadding(0, dp(4), 0, dp(4));
         String[] names = {"消息", "通讯录", "发现", "我"};
         int[] icons = {R.drawable.ic_tab_message, R.drawable.ic_tab_contacts,
@@ -852,22 +1125,25 @@ public class MainActivity extends Activity {
             item.setGravity(Gravity.CENTER);
             item.setContentDescription(names[i]);
             FrameLayout iconWrap = new FrameLayout(this);
+            // Badge straddles the icon corner; default clipChildren would
+            // slice off the part outside the 28dp wrap (flat-cut badge).
+            iconWrap.setClipChildren(false);
+            iconWrap.setClipToPadding(false);
+            item.setClipChildren(false);
+            item.setClipToPadding(false);
             ImageView icon = new ImageView(this);
             icon.setImageResource(icons[i]);
             iconWrap.addView(icon, new FrameLayout.LayoutParams(dp(28), dp(28)));
             if (i == 0) {
-                tabBadge = label("", 10, Color.WHITE, true);
-                tabBadge.setGravity(Gravity.CENTER);
-                tabBadge.setBackground(rounded(BADGE_RED, 0, 999));
-                tabBadge.setPadding(dp(6), 0, dp(6), 0);
-                tabBadge.setMinWidth(dp(18));
-                tabBadge.setMinHeight(dp(18));
+                tabBadge = unreadBadge(0, false);
                 tabBadge.setVisibility(View.GONE);
                 FrameLayout.LayoutParams badgeLp =
                         new FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.WRAP_CONTENT, dp(18));
+                                ViewGroup.LayoutParams.WRAP_CONTENT, dp(16));
                 badgeLp.gravity = Gravity.TOP | Gravity.END;
-                badgeLp.setMargins(0, -dp(4), -dp(10), 0);
+                // Centre of a 1-digit badge sits on the icon's top-right
+                // corner; wider pills grow leftwards, right edge fixed.
+                badgeLp.setMargins(0, -dp(5), -dp(9), 0);
                 iconWrap.addView(tabBadge, badgeLp);
             }
             item.addView(iconWrap, new LinearLayout.LayoutParams(dp(28), dp(28)));
@@ -894,8 +1170,19 @@ public class MainActivity extends Activity {
     }
 
     private void showTab(int tab) {
-        // Rebuild 发现/我 each visit so profile header/storage are never stale.
-        if (tabContent != null && (tab == 2 || tab == 3)) {
+        tab = Math.max(0, Math.min(3, tab));
+        // Rebuild 发现/我 each visit so profile header/storage are never
+        // stale, but keep the scroll position (returning from a dialog /
+        // system settings used to jump back to the top).
+        if (tabContent != null && tabPages[tab] == null) {
+            tabPages[tab] = tab == 1 ? buildContactsPage()
+                    : tab == 2 ? buildDiscoverPage() : buildMePage();
+            tabContent.addView(tabPages[tab], new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        } else if (tabContent != null && (tab == 2 || tab == 3)) {
+            ScrollView oldScroll = tab == 2 ? discoverScroll : meScroll;
+            int scrollY = oldScroll == null ? 0 : oldScroll.getScrollY();
             View old = tabPages[tab];
             int idx = tabContent.indexOfChild(old);
             tabContent.removeView(old);
@@ -903,11 +1190,17 @@ public class MainActivity extends Activity {
             tabContent.addView(tabPages[tab], idx, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
+            ScrollView newScroll = tab == 2 ? discoverScroll : meScroll;
+            if (newScroll != null && scrollY > 0) {
+                newScroll.post(() -> newScroll.scrollTo(0, scrollY));
+            }
         }
         currentTab = tab;
         for (int i = 0; i < 4; i++) {
+            if (tabPages[i] == null) continue;
             tabPages[i].setVisibility(i == tab ? View.VISIBLE : View.GONE);
             if (i == tab) {
+                tabPages[i].animate().cancel();
                 tabPages[i].setAlpha(0f);
                 tabPages[i].animate().alpha(1f).setDuration(160)
                         .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
@@ -1076,18 +1369,57 @@ public class MainActivity extends Activity {
         String file = a.customAvatarFile != null && !a.customAvatarFile.isEmpty()
                 ? a.customAvatarFile : a.avatarFile;
         if (file == null || file.isEmpty()) return null;
+        // Basename only: a synced/imported avatarFile must never escape
+        // the avatars dir (../accounts.json etc.).
+        file = new File(file).getName();
         Bitmap cached = avatarCache.get(a.id);
-        if (cached != null) return cached;
-        try {
-            File f = new File(new File(getFilesDir(), "avatars"), file);
-            if (!f.exists()) return null;
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = 2;
-            Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
-            if (bmp != null) avatarCache.put(a.id, bmp);
-            return bmp;
-        } catch (Exception e) { return null; }
+        if (cached != null && file.equals(avatarCacheFile.get(a.id))
+                && !cached.isRecycled()) return cached;
+        // Decode off the UI thread: first list paint used to decode
+        // every account's avatar synchronously. Show the initial
+        // placeholder until the bitmap lands, then refresh once.
+        final String fileName = file;
+        final String accountId = a.id;
+        if (avatarDecoding.add(accountId + "/" + fileName)) {
+            new Thread(() -> {
+                Bitmap bmp = null;
+                try {
+                    File f = new File(new File(getFilesDir(), "avatars"),
+                            fileName);
+                    if (f.exists()) {
+                        BitmapFactory.Options bounds =
+                                new BitmapFactory.Options();
+                        bounds.inJustDecodeBounds = true;
+                        BitmapFactory.decodeFile(f.getAbsolutePath(), bounds);
+                        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                            int sample = 1;
+                            while (bounds.outWidth / (sample * 2) >= 128
+                                    && bounds.outHeight / (sample * 2) >= 128) {
+                                sample *= 2;
+                            }
+                            BitmapFactory.Options opts =
+                                    new BitmapFactory.Options();
+                            opts.inSampleSize = sample;
+                            bmp = BitmapFactory.decodeFile(
+                                    f.getAbsolutePath(), opts);
+                        }
+                    }
+                } catch (Exception ignored) { }
+                final Bitmap decoded = bmp;
+                uiHandler.post(() -> {
+                    avatarDecoding.remove(accountId + "/" + fileName);
+                    if (decoded != null && !decoded.isRecycled()) {
+                        avatarCache.put(accountId, decoded);
+                        avatarCacheFile.put(accountId, fileName);
+                        refreshAll();
+                    }
+                });
+            }).start();
+        }
+        return null;
     }
+
+    private final Set<String> avatarDecoding = new HashSet<>();
 
     private View avatarView(Account a, int sizeDp) {
         return avatarView(a, sizeDp, a.pinned ? PINNED_BG : PAGE);
@@ -1110,7 +1442,9 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT));
         } else {
             String name = displayName(a).trim();
-            String initial = name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT);
+            String initial = name.isEmpty() ? "?"
+                    : new String(Character.toChars(name.codePointAt(0)))
+                            .toUpperCase(Locale.ROOT);
             TextView avatar = label(initial, Math.round(sizeDp * 0.42f), Color.WHITE, true);
             avatar.setGravity(Gravity.CENTER);
             avatar.setBackground(rounded(darken(platformColor(a), 0.25f), 0, 6)); // white initial AA
@@ -1164,17 +1498,21 @@ public class MainActivity extends Activity {
         row.setMinimumHeight(dp(contactsStyle ? 60 : 72));
         FrameLayout avatarHolder = (FrameLayout) avatarView(a, contactsStyle ? 40 : 48);
         if (!contactsStyle && a.unread > 0) {
-            TextView badge = label(a.unread > 99 ? "99+" : String.valueOf(a.unread),
-                    10, Color.WHITE, true);
-            badge.setGravity(Gravity.CENTER);
-            badge.setBackground(rounded(BADGE_RED, 0, 999));
-            badge.setPadding(dp(6), 0, dp(6), 0);
-            badge.setMinWidth(dp(18));
-            badge.setMinHeight(dp(18));
+            // No per-account mute （免打扰） state on Android yet, so the
+            // badge is always red; unreadBadge(count, true) is the gray
+            // variant if/when muting lands.
+            TextView badge = unreadBadge(a.unread, false);
             FrameLayout.LayoutParams rdlp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(18));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(16));
             rdlp.gravity = Gravity.TOP | Gravity.END;
-            rdlp.setMargins(0, -dp(4), -dp(4), 0); // straddle avatar corner (WeChat badge)
+            // Straddle the avatar's top-right corner like WeChat: badge
+            // centre near the corner, pill grows leftwards for 99+.
+            rdlp.setMargins(0, -dp(6), -dp(6), 0);
+            // Without this the holder clips the badge's outer sliver.
+            avatarHolder.setClipChildren(false);
+            avatarHolder.setClipToPadding(false);
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
             avatarHolder.addView(badge, rdlp);
         }
         row.addView(avatarHolder);
@@ -1216,7 +1554,9 @@ public class MainActivity extends Activity {
             // Quota subtitle: only real in-page signals; honest unknown.
             subtitle = quotaSubtitle(a);
         }
-        if (!a.tags.isEmpty()) subtitle += " · " + a.tags.replace(",", " ");
+        if (a.tags != null && !a.tags.isEmpty()) {
+            subtitle += " · " + a.tags.replace(",", " ");
+        }
         if (a.reminderAt > System.currentTimeMillis()) subtitle += " · 有提醒";
         // Contacts rows are name-only (WeChat), except sync problems, which
         // must be visible where users manage accounts.
@@ -1250,6 +1590,8 @@ public class MainActivity extends Activity {
         }
 
         row.setContentDescription(displayName(a) + "，" + a.platformLabel()
+                + (!contactsStyle && a.unread > 0
+                        ? "，" + a.unread + " 条未读" : "")
                 + (a.pinned ? "，已置顶" : "")
                 + (liveViews.containsKey(a.id) ? "，已打开" : "，未打开")
                 + "，长按更多操作");
@@ -1284,10 +1626,16 @@ public class MainActivity extends Activity {
         rail.setOrientation(LinearLayout.VERTICAL);
         rail.setGravity(Gravity.CENTER);
         contactsRail = rail;
+        // Many platforms: the rail itself must scroll instead of
+        // overflowing past the tab bar on short/landscape screens.
+        ScrollView railScroll = new ScrollView(this);
+        railScroll.setVerticalScrollBarEnabled(false);
+        railScroll.addView(rail);
         FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
         rlp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        body.addView(rail, rlp);
+        body.addView(railScroll, rlp);
         page.addView(body, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         return page;
@@ -1370,7 +1718,7 @@ public class MainActivity extends Activity {
             header.setGravity(Gravity.CENTER_VERTICAL);
             header.setBackground(pressedBg(CANVAS, 0)); // WeChat group band
             header.setPadding(dp(16), 0, dp(16), 0);
-            header.setMinimumHeight(dp(44)); // was 32dp touch target
+            header.setMinimumHeight(dp(48)); // full touch target
             TextView title = label(PLATFORM_LABELS[g] + " 好友", 13, SECONDARY, false);
             header.addView(title, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1431,8 +1779,8 @@ public class MainActivity extends Activity {
             final String key = PLATFORM_IDS[i];
             TextView t = label(PLATFORM_GLYPHS[i], 11, SECONDARY, true);
             t.setGravity(Gravity.CENTER);
-            t.setMinWidth(dp(36)); // was ~22x20dp touch target
-            t.setMinHeight(dp(28));
+            t.setMinWidth(dp(48));
+            t.setMinHeight(dp(44));
             t.setPadding(dp(6), dp(4), dp(6), dp(4));
             t.setBackground(pressedBg(PAGE, 8));
             t.setContentDescription("跳转到" + PLATFORM_LABELS[i] + "分组");
@@ -1478,7 +1826,7 @@ public class MainActivity extends Activity {
                 meCell(R.drawable.ic_search, TEAL, "全局搜索", null,
                         v -> globalSearch()),
                 meCell(R.drawable.ic_lock, CORAL, "NAS 同步与备份",
-                        label(nasConfigured() ? backupAgeLabel() : "未配置",
+                        label(nasStatusShort(),
                                 14, SECONDARY, false),
                         v -> nasSyncMenu()),
         }));
@@ -1613,7 +1961,7 @@ public class MainActivity extends Activity {
                                     prefs.edit().putFloat("fontScale", vals[idx]).apply();
                                     recreate();
                                 })),
-                meCell(R.drawable.ic_list, ACCENT, "账号排序",
+                meCell(R.drawable.ic_filter, ACCENT, "账号排序",
                         label(sortModeLabel(), 14, SECONDARY, false), v ->
                         choiceDialog("账号排序",
                                 new String[]{"最近使用", "名称", "平台", "打开次数"},
@@ -1622,7 +1970,7 @@ public class MainActivity extends Activity {
                                     refreshAll();
                                     showTab(3);
                                 })),
-                meCell(R.drawable.ic_refresh, ACCENT, "后台保活上限", keepVal, v ->
+                meCell(R.drawable.ic_list, ACCENT, "后台保活上限", keepVal, v ->
                         choiceDialog("后台保活上限",
                                 new String[]{"1 个（最省内存）", "2 个（推荐）", "3 个（切换更快）"},
                                 maxLiveWebViews - 1, idx -> {
@@ -1634,7 +1982,7 @@ public class MainActivity extends Activity {
                                 })),
         }));
         col.addView(cellGroup(new View[]{
-                meCell(R.drawable.ic_bell, ACCENT, "后台保活等级",
+                meCell(R.drawable.ic_broadcast, ACCENT, "后台保活等级",
                         label(keepAliveLevelLabel(), 14, SECONDARY, false),
                         v -> chooseKeepAliveLevel()),
                 meCell(R.drawable.ic_refresh, TEAL, "开机自动保活",
@@ -1719,6 +2067,8 @@ public class MainActivity extends Activity {
 
     private void choiceDialog(String title, String[] options, int checked,
                               ChoiceCallback cb) {
+        if (options == null || options.length == 0) return;
+        checked = Math.max(0, Math.min(options.length - 1, checked));
         dialog()
                 .setTitle(title)
                 .setSingleChoiceItems(options, checked, (d, which) -> {
@@ -1745,7 +2095,8 @@ public class MainActivity extends Activity {
     }
 
     private String storageSummary() {
-        long total = dirSize(getCacheDir()) + dirSize(getFilesDir());
+        long total = dirSize(getCacheDir()) + dirSize(getFilesDir())
+                + dirSize(new File(getDataDir(), "app_webview"));
         return formatBytes(total);
     }
 
@@ -1800,7 +2151,13 @@ public class MainActivity extends Activity {
                 pruneTempDir(new File(getCacheDir(), "screenshots"));
                 long webCache = webViewCacheBytes();
                 if (noWebCache() || webCache > WEB_CACHE_AUTO_CLEAN_BYTES) {
-                    deleteWebViewCacheDirs(new File(getDataDir(), "app_webview"));
+                    // Deleting cache dirs under a running WebView can
+                    // corrupt its profile; clearCache is the safe path
+                    // while views are live, disk sweep only when none are.
+                    if (liveViews.isEmpty()) {
+                        deleteWebViewCacheDirs(
+                                new File(getDataDir(), "app_webview"));
+                    }
                     uiHandler.post(() -> {
                         for (WebView v : liveViews.values()) v.clearCache(true);
                     });
@@ -1896,13 +2253,17 @@ public class MainActivity extends Activity {
                   .append(sz > 0 ? formatBytes(sz) : "未同步").append("\n");
             }
             sb.append("\n清除缓存不会退出登录；清除头像缓存后下次打开对话会重新同步。");
-            uiHandler.post(() -> dialog()
+            uiHandler.post(() -> {
+                if (!activityAlive()) return;
+                dialog()
                     .setTitle("存储分析")
                     .setMessage(sb.toString())
                     .setPositiveButton("清除缓存", (d, w) -> {
                         for (WebView view : liveViews.values()) view.clearCache(true);
                         new Thread(() -> {
-                            deleteChildren(getCacheDir());
+                            deleteChildren(new File(getCacheDir(), "updates"));
+                            deleteChildren(new File(getCacheDir(), "camera"));
+                            deleteChildren(new File(getCacheDir(), "screenshots"));
                             deleteWebViewCacheDirs(
                                     new File(getDataDir(), "app_webview"));
                             String v = storageSummary();
@@ -1920,7 +2281,8 @@ public class MainActivity extends Activity {
                         toast("头像缓存已清除，打开对话后重新获取一次");
                     })
                     .setNegativeButton("关闭", null)
-                    .show());
+                    .show();
+            });
         }).start();
     }
 
@@ -1936,7 +2298,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         dialog()
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -1957,13 +2319,20 @@ public class MainActivity extends Activity {
         EditText input = formInput("备份密码（至少 8 位）", false);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        dialog()
+        AlertDialog backupDialog = dialog()
                 .setTitle(export ? "导出加密备份" : "导入加密备份")
                 .setMessage(export
                         ? "备份只含账号列表与备注（不含登录 Cookie）。密码丢失无法恢复。"
                         : "导入会合并备份中的账号（同 id 跳过），登录状态需重新登录。")
                 .setView(dialogForm(input))
-                .setPositiveButton("继续", (d, w) -> {
+                .setPositiveButton("继续", null)
+                .setNegativeButton("取消", null)
+                .create();
+        // Override after show so a short password keeps the dialog
+        // (and the typed input) instead of dismissing into a toast.
+        backupDialog.setOnShowListener(d -> backupDialog
+                .getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
                     String pw = input.getText().toString();
                     if (pw.length() < 8) {
                         toast("备份密码至少 8 位");
@@ -1979,10 +2348,16 @@ public class MainActivity extends Activity {
                     } else {
                         i.addCategory(Intent.CATEGORY_OPENABLE);
                     }
-                    startActivityForResult(i, export ? REQ_BACKUP_EXPORT : REQ_BACKUP_IMPORT);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                    try {
+                        startActivityForResult(i,
+                                export ? REQ_BACKUP_EXPORT : REQ_BACKUP_IMPORT);
+                        backupDialog.dismiss();
+                    } catch (Exception e) {
+                        pendingBackupPassword = null;
+                        toast("无法打开文件选择器");
+                    }
+                }));
+        backupDialog.show();
     }
 
     private String encryptBackup(String plain, String password) throws Exception {
@@ -2033,6 +2408,7 @@ public class MainActivity extends Activity {
         String password = pendingBackupPassword;
         pendingBackupPassword = null;
         if (password == null) return;
+        flushSaveAccounts(); // export reads accounts.json from disk
         new Thread(() -> {
             try {
                 if (requestCode == REQ_BACKUP_EXPORT) {
@@ -2041,6 +2417,7 @@ public class MainActivity extends Activity {
                             ? readAll(new FileInputStream(f)) : "{\"accounts\":[]}";
                     String env = encryptBackup(plain, password);
                     try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        if (out == null) throw new java.io.IOException("无法写入");
                         out.write(env.getBytes(StandardCharsets.UTF_8));
                     }
                     uiHandler.post(() -> {
@@ -2048,37 +2425,415 @@ public class MainActivity extends Activity {
                         toast("加密备份已导出");
                     });
                 } else {
-                    String env = readAll(getContentResolver().openInputStream(uri));
+                    String env = readAll(
+                            getContentResolver().openInputStream(uri),
+                            10 * 1024 * 1024);
                     String plain = decryptBackup(env, password);
                     JSONObject root = new JSONObject(plain);
                     JSONArray arr = root.optJSONArray("accounts");
-                    int added = 0;
-                    if (arr != null) {
-                        for (int i = 0; i < arr.length(); i++) {
-                            JSONObject o = arr.getJSONObject(i);
-                            String id = o.optString("id", "");
-                            if (id.isEmpty() || findAccount(id) != null) continue;
-                            Account a = new Account(id,
-                                    o.optString("name", "好友"),
-                                    o.optString("platform", "muse"),
-                                    o.optString("url", ""));
-                            a.pinned = o.optBoolean("pinned", false);
-                            readAccountExtras(a, o);
-                            accounts.add(a);
-                            added++;
-                        }
-                    }
-                    int finalAdded = added;
+                    // Apply on the UI thread: accounts is UI-owned state.
                     uiHandler.post(() -> {
+                        int added = 0;
+                        if (arr != null) {
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject o = arr.optJSONObject(i);
+                                if (o == null) continue;
+                                String id = o.optString("id", "").trim();
+                                if (id.isEmpty() || id.length() > 128
+                                        || findAccount(id) != null) continue;
+                                String platform = o.optString("platform", "muse");
+                                if (!isKnownPlatform(platform)) platform = "muse";
+                                String name = o.optString("name", "好友").trim();
+                                if (name.isEmpty()) name = "好友";
+                                if (name.length() > 64) name = name.substring(0, 64);
+                                Account a = new Account(id, name, platform,
+                                        "custom".equals(platform)
+                                                ? sanitizeCustomUrl(
+                                                        o.optString("url", ""))
+                                                : "");
+                                a.pinned = o.optBoolean("pinned", false);
+                                readAccountExtras(a, o);
+                                accounts.add(a);
+                                added++;
+                            }
+                        }
                         saveAccounts();
                         refreshAll();
-                        toast("已导入 " + finalAdded + " 个账号，需重新登录");
+                        toast("已导入 " + added + " 个账号，需重新登录");
                     });
                 }
             } catch (Exception e) {
                 uiHandler.post(() -> toast("备份操作失败：密码错误或文件损坏"));
             }
         }).start();
+    }
+
+    // -------------------------------------- 叠号 (.maam) import
+
+    private static final int REQ_MAAM_IMPORT = 63;
+    private String pendingMaamPassword;
+
+    private void promptMaamImport() {
+        EditText input = formInput("叠号同步口令（明文 JSON 可留空）", false);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        dialog()
+                .setTitle("从叠号导入")
+                .setMessage("选择叠号导出的 .maam 加密备份（填同步口令）或明文 JSON。"
+                        + "增量合并账号、Cookie 登录态、群聊记录、笔记与模板，"
+                        + "不删除现有数据。安卓不支持每账号代理，代理配置不会应用"
+                        + "（桌面端导入可用）。")
+                .setView(dialogForm(input))
+                .setPositiveButton("选择文件", (d, w) -> {
+                    pendingMaamPassword = input.getText().toString();
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.setType("*/*");
+                    i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                            "application/json", "text/plain",
+                            "application/octet-stream"});
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    try {
+                        startActivityForResult(i, REQ_MAAM_IMPORT);
+                    } catch (Exception e) {
+                        pendingMaamPassword = null;
+                        toast("无法打开文件选择器");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void handleMaamResult(Uri uri) {
+        String password = pendingMaamPassword;
+        pendingMaamPassword = null;
+        new Thread(() -> {
+            try {
+                String text = readAll(
+                        getContentResolver().openInputStream(uri),
+                        MaamImport.MAX_TEXT_CHARS);
+                JSONObject root = new JSONObject(text.trim());
+                JSONObject payload;
+                if (MaamImport.MAGIC.equals(root.optString("magic"))) {
+                    if (root.optInt("version", 0) != 1
+                            || !"aes-256-gcm".equals(root.optString("cipher"))
+                            || !"pbkdf2-sha256".equals(root.optString("kdf"))) {
+                        throw new IllegalArgumentException(
+                                "不支持的叠号备份版本或加密算法");
+                    }
+                    String plain = MaamImport.decrypt(
+                            root.optString("saltB64"), root.optString("nonceB64"),
+                            root.optString("ciphertextB64"),
+                            root.optInt("iterations", 0),
+                            password == null ? "" : password);
+                    payload = new JSONObject(plain);
+                } else {
+                    payload = root;
+                }
+                if (payload.optJSONArray("accounts") == null) {
+                    throw new IllegalArgumentException(
+                            "不是叠号备份：缺少 accounts 数组");
+                }
+                uiHandler.post(() -> applyMaamPayload(payload));
+            } catch (IllegalArgumentException e) {
+                uiHandler.post(() -> toast(e.getMessage()));
+            } catch (Exception e) {
+                uiHandler.post(() -> toast("叠号导入失败：文件损坏或格式不对"));
+            }
+        }).start();
+    }
+
+    /**
+     * Incremental merge of a 叠号 payload on the UI thread (accounts is
+     * UI-owned state). Deterministic maam-* ids update in place; local
+     * custom name/avatar survive; cookies go only into each account's
+     * isolated profile, filtered to the platform's domains.
+     */
+    private void applyMaamPayload(JSONObject payload) {
+        int added = 0, updated = 0, skipped = 0;
+        int cookieAccounts = 0, cookieCount = 0, proxiesSkipped = 0;
+        Map<String, String> nameBySourceKey = new HashMap<>();
+        Map<String, JSONObject> customProviders = new HashMap<>();
+        JSONArray cps = payload.optJSONArray("customProviders");
+        if (cps != null) {
+            for (int i = 0; i < cps.length(); i++) {
+                JSONObject cp = cps.optJSONObject(i);
+                if (cp != null && !cp.optString("id").isEmpty()) {
+                    customProviders.put(cp.optString("id"), cp);
+                }
+            }
+        }
+        JSONObject accountCookies = payload.optJSONObject("accountCookies");
+        JSONArray arr = payload.optJSONArray("accounts");
+        long nowSec = System.currentTimeMillis() / 1000L;
+        if (arr != null) {
+            for (int i = 0; i < arr.length() && i < 500; i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) { skipped++; continue; }
+                String providerId = o.optString("providerId", "")
+                        .trim().toLowerCase(Locale.ROOT);
+                String uuid = o.optString("uuid", "").trim();
+                JSONObject cp = customProviders.get(providerId);
+                String[] mapped = MaamImport.platformFor(providerId,
+                        cp == null ? "" : cp.optString("entryUrl", ""));
+                if (uuid.isEmpty() || mapped == null) { skipped++; continue; }
+                String alias = o.optString("alias", "").trim();
+                if (alias.length() > 64) alias = alias.substring(0, 64);
+                String name = alias.isEmpty()
+                        ? "叠号导入 " + (i + 1) : alias;
+                nameBySourceKey.put(providerId + ":" + uuid, name);
+                if (MaamImport.isUsableProxy(o.optString("proxyUrl", ""))
+                        || !o.optString("proxyPoolId", "").isEmpty()) {
+                    proxiesSkipped++;
+                }
+                String id = MaamImport.accountId(providerId, uuid);
+                Account a = findAccount(id);
+                if (a == null) {
+                    a = new Account(id, name, mapped[0], mapped[1]);
+                    a.tags = "叠号导入";
+                    accounts.add(a);
+                    added++;
+                } else {
+                    if (a.customName == null || a.customName.isEmpty()) {
+                        a.name = name;
+                    }
+                    a.platform = mapped[0];
+                    a.url = mapped[1];
+                    updated++;
+                }
+                String quota = o.optString("quotaText", "").trim();
+                if (!quota.isEmpty()) {
+                    a.quotaText = quota.length() > 120
+                            ? quota.substring(0, 120) : quota;
+                }
+                String timezone = o.optString("timezone", "").trim();
+                if (!timezone.isEmpty()
+                        && (a.note == null || a.note.isEmpty())) {
+                    a.note = "叠号时区：" + timezone;
+                }
+                JSONArray cookies = accountCookies == null ? null
+                        : accountCookies.optJSONArray(providerId + ":" + uuid);
+                if (cookies != null && cookies.length() > 0) {
+                    int count = applyMaamCookies(a, cookies, nowSec);
+                    if (count > 0) cookieAccounts++;
+                    cookieCount += count;
+                }
+            }
+        }
+        int prompts = mergeMaamPrompts(payload.optJSONArray("promptTemplates"));
+        int notes = appendMaamNotes(payload, nameBySourceKey);
+        saveAccounts();
+        refreshAll();
+        StringBuilder msg = new StringBuilder("叠号导入完成：新增 ")
+                .append(added).append(" 个账号");
+        if (updated > 0) msg.append("，更新 ").append(updated).append(" 个");
+        if (cookieCount > 0) {
+            msg.append("，恢复 ").append(cookieAccounts)
+                    .append(" 个账号登录态（").append(cookieCount)
+                    .append(" 条 Cookie）");
+        }
+        if (notes > 0) msg.append("，笔记/群聊记录 ").append(notes).append(" 条");
+        if (prompts > 0) msg.append("，模板 ").append(prompts).append(" 条");
+        if (proxiesSkipped > 0) {
+            msg.append("；").append(proxiesSkipped)
+                    .append(" 个代理未应用（安卓不支持每账号代理）");
+        }
+        if (skipped > 0) {
+            msg.append("；").append(skipped)
+                    .append(" 个账号未导入（API/CLI 或未知平台）");
+        }
+        toast(msg.toString());
+    }
+
+    private int applyMaamCookies(Account a, JSONArray cookies, long nowSec) {
+        List<String> allowed = allowedCookieDomains(a);
+        CookieManager cm = cookieManagerFor(a);
+        cm.setAcceptCookie(true);
+        int count = 0;
+        for (int i = 0; i < cookies.length()
+                && count < SessionSync.MAX_COOKIES; i++) {
+            JSONObject c = cookies.optJSONObject(i);
+            if (c == null) continue;
+            String domain = c.optString("domain", "")
+                    .trim().toLowerCase(Locale.ROOT);
+            if (!SessionSync.domainAllowed(domain, allowed)) continue;
+            String name = SessionSync.sanitizeCookieField(c.optString("name"));
+            String value = SessionSync.sanitizeCookieField(c.optString("value"));
+            if (name.isEmpty() || value.isEmpty()
+                    || name.length() > SessionSync.MAX_NAME
+                    || value.length() > SessionSync.MAX_VALUE) {
+                continue;
+            }
+            long maxAge = c.optLong("maxAgeSecs", -1);
+            if (maxAge == 0) continue;
+            long expires = maxAge > 0 ? nowSec + maxAge : 0;
+            String path = c.optString("path", "/");
+            if (!path.startsWith("/")) path = "/";
+            String host = domain.startsWith(".")
+                    ? domain.substring(1) : domain;
+            cm.setCookie("https://" + host + path,
+                    SessionSync.cookieSetString(name, value, domain, path,
+                            SessionSync.clampExpires(expires, nowSec),
+                            c.optBoolean("secure", true),
+                            c.optBoolean("httpOnly", false),
+                            c.optString("sameSite", "")));
+            count++;
+        }
+        if (count > 0) {
+            cm.flush();
+            profileSyncStates.put(a.id, LoginState.State.UNKNOWN);
+            WebView view = liveViews.get(a.id);
+            if (view != null) view.loadUrl(a.homeUrl());
+        }
+        return count;
+    }
+
+    private int mergeMaamPrompts(JSONArray incoming) {
+        if (incoming == null) return 0;
+        JSONArray local = templates();
+        java.util.Set<String> titles = new java.util.HashSet<>();
+        for (int i = 0; i < local.length(); i++) {
+            JSONObject t = local.optJSONObject(i);
+            if (t != null) titles.add(t.optString("title"));
+        }
+        int added = 0;
+        for (int i = 0; i < incoming.length() && i < 500; i++) {
+            JSONObject p = incoming.optJSONObject(i);
+            if (p == null) continue;
+            String title = p.optString("title", "").trim();
+            String body = p.optString("content", "");
+            if (title.isEmpty() || body.trim().isEmpty()
+                    || titles.contains(title)) {
+                continue;
+            }
+            try {
+                local.put(new JSONObject().put("title", title)
+                        .put("body", body));
+                titles.add(title);
+                added++;
+            } catch (Exception ignored) { }
+        }
+        if (added > 0) saveJsonArrayPref("templates18", local);
+        return added;
+    }
+
+    /**
+     * Notes + group chats land in the global notebook (notes.md) under
+     * a marker comment per source id, so re-import does not duplicate.
+     * AI Pro group chat is an ephemeral broadcast; history lives here.
+     */
+    private int appendMaamNotes(JSONObject payload,
+                                Map<String, String> nameBySourceKey) {
+        StringBuilder additions = new StringBuilder();
+        int count = 0;
+        String existing = "";
+        try {
+            if (notesFile().exists()) {
+                existing = readAll(new FileInputStream(notesFile()),
+                        MaamImport.MAX_TEXT_CHARS);
+            }
+        } catch (Exception ignored) { }
+        JSONArray notes = payload.optJSONArray("notes");
+        if (notes != null) {
+            for (int i = 0; i < notes.length() && i < 1000; i++) {
+                JSONObject n = notes.optJSONObject(i);
+                if (n == null) continue;
+                String marker = "<!-- maam-note:"
+                        + n.optString("id", "note-" + i) + " -->";
+                if (existing.contains(marker)) continue;
+                String title = n.optString("title", "").trim();
+                String body = n.optString("content", "");
+                if (title.isEmpty() && body.trim().isEmpty()) continue;
+                additions.append("\n\n").append(marker).append("\n## ")
+                        .append(title.isEmpty() ? "叠号笔记" : title)
+                        .append("\n\n").append(body);
+                count++;
+            }
+        }
+        JSONArray groups = payload.optJSONArray("groupChats");
+        if (groups != null) {
+            for (int i = 0; i < groups.length() && i < 200; i++) {
+                JSONObject g = groups.optJSONObject(i);
+                if (g == null) continue;
+                String marker = "<!-- maam-group:"
+                        + g.optString("id", "group-" + i) + " -->";
+                if (existing.contains(marker)) continue;
+                additions.append("\n\n").append(marker)
+                        .append("\n## 群聊导入：")
+                        .append(g.optString("name", "未命名群聊").trim())
+                        .append("\n");
+                JSONArray members = g.optJSONArray("members");
+                if (members != null && members.length() > 0) {
+                    additions.append("\n成员：");
+                    for (int j = 0; j < members.length(); j++) {
+                        JSONObject m = members.optJSONObject(j);
+                        if (m == null) continue;
+                        if (j > 0) additions.append("、");
+                        String key = m.optString("providerId") + ":"
+                                + m.optString("uuid");
+                        additions.append(nameBySourceKey.containsKey(key)
+                                ? nameBySourceKey.get(key) : key);
+                    }
+                    additions.append("\n");
+                }
+                String shared = g.optString("sharedContext", "").trim();
+                if (!shared.isEmpty()) {
+                    additions.append("\n共享上下文：\n").append(shared)
+                            .append("\n");
+                }
+                JSONArray messages = g.optJSONArray("messages");
+                if (messages != null) {
+                    int from = Math.max(0, messages.length() - 200);
+                    for (int j = from; j < messages.length(); j++) {
+                        JSONObject m = messages.optJSONObject(j);
+                        if (m == null) continue;
+                        String content = m.optString("content", "").trim();
+                        if (content.isEmpty()) continue;
+                        String sender = m.optString("senderName", "").trim();
+                        if (sender.isEmpty()) {
+                            sender = "user".equals(m.optString("role"))
+                                    ? "我" : "AI";
+                        }
+                        additions.append("\n**").append(sender)
+                                .append("**\n\n").append(content).append("\n");
+                    }
+                }
+                count++;
+            }
+        }
+        if (count == 0) return 0;
+        try (FileOutputStream out = new FileOutputStream(notesFile(), true)) {
+            out.write(additions.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return 0;
+        }
+        return count;
+    }
+
+    private static boolean isKnownPlatform(String platform) {
+        for (String id : PLATFORM_IDS) if (id.equals(platform)) return true;
+        return false;
+    }
+
+    /** Custom-site URL from user/sync/backup input: http(s) + host only. */
+    private static String sanitizeCustomUrl(String url) {
+        if (url == null) return "";
+        String clean = url.trim();
+        if (clean.isEmpty() || clean.length() > 2048) return "";
+        if (!clean.regionMatches(true, 0, "https://", 0, 8)
+                && !clean.regionMatches(true, 0, "http://", 0, 7)) {
+            clean = "https://" + clean;
+        }
+        try {
+            Uri uri = Uri.parse(clean);
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()
+                    || uri.getUserInfo() != null) return "";
+            int port = uri.getPort();
+            if (port == 0 || port > 65535) return "";
+            return clean;
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private View cellGroup(View[] cells) {
@@ -2177,9 +2932,34 @@ public class MainActivity extends Activity {
         return "全部平台";
     }
 
+    private long lastRefreshAllAt;
+    private boolean refreshAllQueued;
+
+    /** Rebuild only the visible list (badge/header are cheap).
+     *  The old version rebuilt BOTH the message and contacts lists
+     *  (every row + avatar view) from ~40 call sites — reply/quota/
+     *  profile callbacks while chatting rebuilt hidden lists too.
+     *  Bursts within 60ms collapse into one trailing refresh; the
+     *  hidden list refreshes when its tab is shown (showTab). */
     private void refreshAll() {
-        refreshMessageList();
-        refreshContacts();
+        long now = System.currentTimeMillis();
+        if (now - lastRefreshAllAt < 60) {
+            if (!refreshAllQueued) {
+                refreshAllQueued = true;
+                uiHandler.postDelayed(() -> {
+                    refreshAllQueued = false;
+                    refreshAllNow();
+                }, 60);
+            }
+            return;
+        }
+        refreshAllNow();
+    }
+
+    private void refreshAllNow() {
+        lastRefreshAllAt = System.currentTimeMillis();
+        if (currentTab == 0) refreshMessageList();
+        else if (currentTab == 1) refreshContacts();
         updateWebHeader();
         updateTabBadge();
     }
@@ -2187,7 +2967,7 @@ public class MainActivity extends Activity {
     private void updateTabBadge() {
         if (tabBadge == null) return;
         int total = 0;
-        for (Account a : accounts) total += a.unread;
+        for (Account a : accounts) total += Math.max(0, a.unread);
         tabBadge.setText(total > 99 ? "99+" : String.valueOf(total));
         tabBadge.setVisibility(total > 0 ? View.VISIBLE : View.GONE);
         if (tabLabels[0] != null) {
@@ -2233,7 +3013,8 @@ public class MainActivity extends Activity {
         });
         webTitle.setSingleLine(true);
         webTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        titles.addView(webTitle);
+        titles.addView(webTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         webBadge = label("", 11, CORAL, true);
         webBadge.setMinHeight(dp(20));
         webBadge.setGravity(Gravity.CENTER);
@@ -2251,7 +3032,9 @@ public class MainActivity extends Activity {
         screen.addView(hairlineView());
 
         stage = new FrameLayout(this);
-        stage.setBackgroundColor(PAGE);
+        // WebView area itself: #111 in dark so no light band/flash shows
+        // around or before the page paints; PAGE in light.
+        stage.setBackgroundColor(isDark ? Color.parseColor("#111111") : PAGE);
         screen.addView(stage, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         // Thin loading bar: page loads previously showed a blank white stage.
@@ -2275,6 +3058,7 @@ public class MainActivity extends Activity {
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         bottom.setBackgroundColor(TAB_BG);
+        webBottomBar = bottom; // bottom padding absorbs the nav-bar inset
         bottom.setPadding(dp(4), dp(4), dp(4), dp(4)); // glyph edge = 16dp, like top bar
         ImageView gridBtn = iconView(R.drawable.ic_plus_circle, 48, SECONDARY);
         gridBtn.setContentDescription("更多功能：相册、拍摄、文件");
@@ -2307,7 +3091,9 @@ public class MainActivity extends Activity {
     }
 
     private void exitWebView() {
+        closeAllPopups();
         inWebView = false;
+        webRoot.animate().cancel();
         mainRoot.setVisibility(View.VISIBLE);
         webRoot.animate().translationX(dp(56)).alpha(0.6f).setDuration(200)
                 .setInterpolator(new android.view.animation.AccelerateInterpolator())
@@ -2418,6 +3204,9 @@ public class MainActivity extends Activity {
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.WRAP_CONTENT);
         }
+        // Base padding matches col.setPadding above; nav/IME inset is
+        // added on top so the grid clears the navigation bar.
+        applySheetInsets(dialog, col, dp(16), dp(12), dp(16), dp(24));
         dialog.show();
     }
 
@@ -2430,8 +3219,12 @@ public class MainActivity extends Activity {
         WebView w = liveViews.get(activeId);
         if (w == null) { toast("请先打开一个账号对话"); return; }
         pendingAcceptOverride = mode;
+        pendingAcceptAccountId = activeId;
         uiHandler.postDelayed(() -> {
-            if (mode.equals(pendingAcceptOverride)) pendingAcceptOverride = null;
+            if (mode.equals(pendingAcceptOverride)) {
+                pendingAcceptOverride = null;
+                pendingAcceptAccountId = null;
+            }
         }, 15000);
         String script = "(function(){try{"
                 + "var inputs=[].slice.call(document.querySelectorAll('input[type=file]'));"
@@ -2470,8 +3263,11 @@ public class MainActivity extends Activity {
                                     WebChromeClient.FileChooserParams params) {
         if (filePathCallback != null) filePathCallback.onReceiveValue(null);
         filePathCallback = callback;
-        String override = pendingAcceptOverride;
+        String override = activeId != null
+                && activeId.equals(pendingAcceptAccountId)
+                ? pendingAcceptOverride : null;
         pendingAcceptOverride = null;
+        pendingAcceptAccountId = null;
         boolean cameraOnly = "camera".equals(override)
                 || (params != null && params.isCaptureEnabled());
         String[] accept = params != null ? params.getAcceptTypes() : null;
@@ -2483,7 +3279,13 @@ public class MainActivity extends Activity {
         }
         try {
             Intent cameraIntent = buildCameraIntent();
-            if (cameraOnly && cameraIntent != null) {
+            if (cameraOnly && cameraIntent == null) {
+                filePathCallback = null;
+                callback.onReceiveValue(null);
+                toast("本机没有可用的相机应用");
+                return true;
+            }
+            if (cameraOnly) {
                 startActivityForResult(cameraIntent, REQ_FILE_CHOOSER);
                 return true;
             }
@@ -2588,6 +3390,20 @@ public class MainActivity extends Activity {
         return LoginState.isLoginUrl(a == null ? "custom" : a.platform, url);
     }
 
+    /** True when the account's live page is on its own platform domain
+     *  (or a known auth domain). Identity/quota/reply signals from an
+     *  external site the user navigated to must never be attributed to
+     *  this account. Custom sites: their own host only. */
+    private boolean onAccountHost(Account a) {
+        WebView w = a == null ? null : liveViews.get(a.id);
+        if (w == null || w.getUrl() == null) return false;
+        if (isLoginUrl(a, w.getUrl())) return true;
+        String host = Uri.parse(w.getUrl()).getHost();
+        if (host == null) return false;
+        return SessionSync.domainAllowed("." + host,
+                allowedCookieDomains(a));
+    }
+
     private LoginState.State profileState(Account a) {
         LoginState.State st = profileSyncStates.get(a.id);
         return st == null ? LoginState.State.UNKNOWN : st;
@@ -2668,7 +3484,8 @@ public class MainActivity extends Activity {
      * validated by ProfileIdentity before anything is overwritten.
      */
     private static final String IDENTITY_HOOK_SCRIPT =
-            "(function(){try{if(window.__mhHooked)return;window.__mhHooked=true;"
+            "(function(){try{if(/(^|\\.)(challenges\\.cloudflare\\.com|hcaptcha\\.com|recaptcha\\.net)$/i.test(location.hostname))return;"
+            + "if(window.__mhHooked)return;window.__mhHooked=true;"
             + "window.__mhIdentityCandidates=window.__mhIdentityCandidates||[];"
             + "var AV=['avatar_url','avatarUrl','profile_pic_url','profilePictureUrl','profile_image_url','profileImageUrl','picture','avatar'];"
             + "var AVU=['image_url','imageUrl','photo_url','photoUrl','head_img','headImg','head_url','face_url'];"
@@ -2717,18 +3534,29 @@ public class MainActivity extends Activity {
             + "}"
             + "walk(root,[],0);return found;"
             + "}catch(e){return [];}};"
+            // Gate by identity-ish URL BEFORE cloning/parsing: the old
+            // hook cloned + JSON.parsed (<=600KB, 4k-node walk) EVERY
+            // fetch/XHR response in the page, forever — chat payloads
+            // included — freezing the page main thread. Identity only
+            // ever comes from me/profile/account/user/session APIs;
+            // DOM extraction remains as the fallback.
+            + "var IDURL=/(^|[\\/._-])(me|profile|account|accounts|user|users|session|auth|whoami|current[-_]?user|userinfo|bootstrap)([\\/._?#-]|$)/i;"
             + "var of=window.fetch;"
             + "if(of){window.fetch=function(){var args=arguments;"
             + "var url='';try{url=typeof args[0]==='string'?args[0]:(args[0]&&args[0].url)||'';}catch(e){}"
             + "var p=of.apply(this,args);"
-            + "p.then(function(r){try{r.clone().text().then(function(t){"
-            + "window.__mhScanIdentity(t,url,'api-user');}).catch(function(){});}catch(e){}}).catch(function(){});"
+            + "if(IDURL.test(url)){p.then(function(r){try{"
+            + "var ct=(r.headers&&r.headers.get('content-type'))||'';"
+            + "if(/event-stream/.test(ct))return;"
+            + "r.clone().text().then(function(t){"
+            + "if(t&&t.length<=262144)window.__mhScanIdentity(t,url,'api-user');}).catch(function(){});}catch(e){}}).catch(function(){});}"
             + "return p;};}"
             + "var ox=XMLHttpRequest.prototype.open,os=XMLHttpRequest.prototype.send;"
             + "XMLHttpRequest.prototype.open=function(){this.__mhUrl=arguments[1];return ox.apply(this,arguments);};"
             + "XMLHttpRequest.prototype.send=function(){var x=this;"
-            + "x.addEventListener('load',function(){try{"
-            + "window.__mhScanIdentity(x.responseText,x.__mhUrl||'','api-user');}catch(e){}});"
+            + "if(IDURL.test(x.__mhUrl||'')){x.addEventListener('load',function(){try{"
+            + "if(x.responseText&&x.responseText.length<=262144)"
+            + "window.__mhScanIdentity(x.responseText,x.__mhUrl||'','api-user');}catch(e){}});}"
             + "return os.apply(this,arguments);};"
             + "}catch(e){}})()";
 
@@ -2792,7 +3620,17 @@ public class MainActivity extends Activity {
             return;
         }
         if (profileCheckInFlight.contains(a.id)) return;
+        if (!onAccountHost(a)) {
+            // External page in this account's view: fetch nothing,
+            // mark nothing; re-check happens on return navigation.
+            lastSyncResult.put(a.id, "当前页面不在该平台域名内，未同步形象");
+            return;
+        }
         profileCheckInFlight.add(a.id);
+        // evaluateJavascript callbacks can be lost (renderer gone):
+        // never let the in-flight flag wedge all future checks.
+        uiHandler.postDelayed(
+                () -> profileCheckInFlight.remove(a.id), 20_000);
         lastProfileCheckAt.put(a.id, System.currentTimeMillis());
         boolean wasSynced = profileState(a) == LoginState.State.SYNCED;
         setProfileState(a, LoginState.Event.CHECK_STARTED);
@@ -3196,7 +4034,9 @@ public class MainActivity extends Activity {
             scheduleProfileCheck(a, LoginState.retryDelayMs(attempts), force);
         } else {
             profileSyncAttempts.remove(a.id);
-            a.identityFetched = true; // no periodic retry; manual refresh only
+            // Failure is NOT "fetched once": the next account open /
+            // login transition retries automatically. Only a success
+            // (or a kept cache) sets identityFetched.
             saveAccounts();
             lastSyncResult.put(a.id, "形象同步失败（已保留原形象）：" + reason);
             setProfileState(a, LoginState.Event.SYNC_FAILED);
@@ -3226,13 +4066,23 @@ public class MainActivity extends Activity {
                         return;
                     }
                     bytes = Base64.decode(avatar.substring(comma + 1), Base64.DEFAULT);
-                } else if (avatar.startsWith("http")) {
+                } else if (avatar.startsWith("https://")
+                        || avatar.startsWith("http://")) {
                     java.net.HttpURLConnection conn =
                             (java.net.HttpURLConnection) new java.net.URL(avatar).openConnection();
                     conn.setConnectTimeout(5000);
                     conn.setReadTimeout(5000);
-                    String cookies = cookieManagerFor(a).getCookie(avatar);
-                    if (cookies != null) conn.setRequestProperty("Cookie", cookies);
+                    conn.setInstanceFollowRedirects(false);
+                    // Cookies only to the platform's own domains, never
+                    // to an arbitrary candidate host.
+                    String avatarHost = Uri.parse(avatar).getHost();
+                    if (avatarHost != null && SessionSync.domainAllowed(
+                            "." + avatarHost, allowedCookieDomains(a))) {
+                        String cookies = cookieManagerFor(a).getCookie(avatar);
+                        if (cookies != null) {
+                            conn.setRequestProperty("Cookie", cookies);
+                        }
+                    }
                     try (InputStream in = conn.getInputStream();
                          java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
                         byte[] buf = new byte[8192];
@@ -3248,6 +4098,13 @@ public class MainActivity extends Activity {
                 } else {
                     uiHandler.post(() -> keepOrRetry(a, force,
                             "头像地址无效（" + cand.source + "）"));
+                    return;
+                }
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                if (bounds.outWidth > 4096 || bounds.outHeight > 4096) {
+                    uiHandler.post(() -> keepOrRetry(a, force, "头像图片尺寸过大"));
                     return;
                 }
                 Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
@@ -3291,6 +4148,7 @@ public class MainActivity extends Activity {
                     a.avatarConfidence = verdict.score;
                     a.avatarSource = cand.source;
                     avatarCache.put(a.id, scaled);
+                    avatarCacheFile.put(a.id, fileName);
                     saveAccounts();
                     profileSyncAttempts.remove(a.id);
                     lastProfileSyncAt.put(a.id, System.currentTimeMillis());
@@ -3325,6 +4183,7 @@ public class MainActivity extends Activity {
 
     private void clearAvatarCache(Account a) {
         avatarCache.remove(a.id);
+        avatarCacheFile.remove(a.id);
         lastProfileSyncAt.remove(a.id);
         profileSyncing.remove(a.id);
         Runnable pending = profileCheckTasks.remove(a.id);
@@ -3351,16 +4210,67 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------- wake / UA / reply watch
 
-    /** Proper Chrome mobile UA: default WebView UA minus "; wv" marker. */
+    /** Proper Chrome mobile UA: device default UA minus WebView markers. */
     private String mobileChromeUa(WebView w) {
-        String ua = WebSettings.getDefaultUserAgent(this);
-        ua = ua.replace("; wv", "").replace("Version/4.0 ", "");
-        if (!ua.contains("Chrome/")) {
-            ua = "Mozilla/5.0 (Linux; Android " + Build.VERSION.RELEASE
-                    + ") AppleWebKit/537.36 (KHTML, like Gecko) "
-                    + "Chrome/126.0.0.0 Mobile Safari/537.36";
-        }
-        return ua;
+        return WebCompat.mobileUa(
+                WebSettings.getDefaultUserAgent(this), Build.VERSION.RELEASE);
+    }
+
+    /**
+     * Set UA string + Sec-CH-UA client-hint metadata + X-Requested-With
+     * policy together, so all three tell the same story. Previously only
+     * the UA string was cleaned: hints still branded the client
+     * "Android WebView" and every request carried
+     * "X-Requested-With: cc.musedesk.android", so verification checks
+     * (Hark/Cloudflare) saw a Chrome UA from an embedded shell and
+     * failed. Version/platform/model are the device's real values.
+     */
+    @SuppressLint("RequiresFeature")
+    private void applyUserAgent(WebView w, Account account) {
+        String defaultUa = WebSettings.getDefaultUserAgent(this);
+        WebSettings s = w.getSettings();
+        s.setUserAgentString(account.desktopUa
+                ? WebCompat.desktopUa(defaultUa)
+                : WebCompat.mobileUa(defaultUa, Build.VERSION.RELEASE));
+        try {
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                // Empty allow-list: no origin receives the app package
+                // name in X-Requested-With.
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(
+                        s, Collections.emptySet());
+            }
+        } catch (Exception ignored) { }
+        try {
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.USER_AGENT_METADATA)) {
+                String major = WebCompat.chromeMajor(defaultUa);
+                String full = WebCompat.chromeVersion(defaultUa);
+                List<UserAgentMetadata.BrandVersion> brands = new ArrayList<>();
+                brands.add(new UserAgentMetadata.BrandVersion.Builder()
+                        .setBrand("Not?A_Brand")
+                        .setMajorVersion("99").setFullVersion("99.0.0.0")
+                        .build());
+                brands.add(new UserAgentMetadata.BrandVersion.Builder()
+                        .setBrand("Chromium")
+                        .setMajorVersion(major).setFullVersion(full)
+                        .build());
+                UserAgentMetadata.Builder meta =
+                        new UserAgentMetadata.Builder()
+                                .setBrandVersionList(brands)
+                                .setFullVersion(full);
+                if (account.desktopUa) {
+                    meta.setPlatform("Linux").setPlatformVersion("")
+                            .setModel("").setMobile(false);
+                } else {
+                    meta.setPlatform("Android")
+                            .setPlatformVersion(Build.VERSION.RELEASE)
+                            .setModel(Build.MODEL == null ? "" : Build.MODEL)
+                            .setMobile(true);
+                }
+                WebSettingsCompat.setUserAgentMetadata(s, meta.build());
+            }
+        } catch (Exception ignored) { }
     }
 
     /**
@@ -3422,7 +4332,9 @@ public class MainActivity extends Activity {
             + "function sig(){var n=document.querySelectorAll("
             + "'[data-message-author-role=assistant],[class*=assistant i],"
             + "[data-testid*=assistant i]').length;"
-            + "var t=document.body?document.body.innerText.length:0;"
+            // textContent, not innerText: innerText forces a full
+            // synchronous layout of the (long) conversation body.
+            + "var t=document.body?(document.body.textContent||'').length:0;"
             + "return {n:n,t:t};}"
             + "window.__mhReplyReset=function(){window.__mhReplyBase=sig();"
             + "window.__mhReplyAt=Date.now();};"
@@ -3450,7 +4362,8 @@ public class MainActivity extends Activity {
 
     private void onReplyActivity(String accountId) {
         Account a = findAccount(accountId);
-        if (a == null || !liveViews.containsKey(accountId)) return;
+        if (a == null || !liveViews.containsKey(accountId)
+                || !onAccountHost(a)) return;
         boolean viewing = appForeground && inWebView
                 && accountId.equals(activeId);
         if (viewing) {
@@ -3485,7 +4398,7 @@ public class MainActivity extends Activity {
                 return; // in-app badge still shows; permission-safe
             }
             Intent open = new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("aipro://account/" + a.id));
+                    Uri.parse("aipro://account/" + Uri.encode(a.id)));
             open.setPackage(getPackageName());
             open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -3516,6 +4429,10 @@ public class MainActivity extends Activity {
 
     private String quotaSubtitle(Account a) {
         if (a.quotaText != null && !a.quotaText.trim().isEmpty()) {
+            if (a.quotaCheckedAt > 0 && System.currentTimeMillis()
+                    - a.quotaCheckedAt > 24L * 3600 * 1000) {
+                return "额度未知 · 上次检测已过期，打开账号后更新";
+            }
             String q = a.quotaText.trim();
             if (a.quotaResetText != null && !a.quotaResetText.trim().isEmpty()
                     && !q.contains(a.quotaResetText.trim())) {
@@ -3538,21 +4455,29 @@ public class MainActivity extends Activity {
      * also scans visible text, storage, usage-like endpoints. Label
      * only from explicit signals; cached with timestamp.
      */
-    private static final String QUOTA_PROBE_JS = "(async () => {\n  const lines = [], payloads = [], seen = new Set();\n  const pushLine = (t) => { t = String(t||'').replace(/\\s+/g,' ').trim();\n    if (t.length<4||t.length>90||seen.has(t)||!/\\d/.test(t)) return;\n    if (!/(\u5269\u4f59|\u989d\u5ea6|\u7528\u91cf|\u914d\u989d|\u9650\u989d|\u53ef\u7528|\u5df2\u7528|quota|usage|remaining|limit|resets?|\u91cd\u7f6e|\u6062\u590d|weekly|additional tokens|tokens? left)/i.test(t)) return;\n    seen.add(t); if (lines.length<80) lines.push(t); };\n  try { const raw=(document.body?document.body.innerText:'').split(/\\n+/)\n      .map(x=>x.replace(/\\s+/g,' ').trim()).filter(Boolean);\n    raw.forEach(pushLine);\n    for(let i=0;i+1<raw.length;i++) pushLine(raw[i]+' '+raw[i+1]); } catch(e){}\n  const scan = (s) => { if (s && s.length<=200000 &&\n    /(percentUsed|usedPercent|remainingPercent|resetsAt|topupLabel|quota|usage)/i.test(s))\n    payloads.push(s.slice(0,20000)); };\n  try { for (const st of [localStorage,sessionStorage])\n    for (let i=0;i<st.length&&i<200;i++){ const k=st.key(i);\n      if(k&&/(usage|quota|subscription|billing|entitlement|plan)/i.test(k)) scan(st.getItem(k)); } } catch(e){}\n  const fetchText = async (url,init) => { try {\n      const ctl=new AbortController(); const t=setTimeout(()=>ctl.abort(),5000);\n      const r=await fetch(url,Object.assign({credentials:'include',signal:ctl.signal},init||{}));\n      clearTimeout(t); if(!r.ok) return '';\n      const ct=r.headers.get('content-type')||'';\n      if(!/(json|text|flight|x-component)/i.test(ct)) return '';\n      return (await r.text()).slice(0,60000); } catch(e){ return ''; } };\n  try { const urls=new Set();\n    performance.getEntriesByType('resource').forEach(e=>{ try{ const u=new URL(e.name);\n      if(u.origin===location.origin&&/(usage|subscription|quota|billing|entitlement)/i.test(u.pathname))\n        urls.add(u.pathname+u.search); }catch(err){} });\n    ['/api/usage','/api/account/usage','/api/subscription','/api/me/usage','/api/user/usage','/api/billing/usage','/api/quota','/api/entitlements'].forEach(p=>urls.add(p));\n    for (const u of Array.from(urls).slice(0,10)) { scan(await fetchText(u));\n      if (payloads.length>=4) break; } } catch(e){}\n  try { if (/(^|\\.)muse\\.ai$/i.test(location.hostname) && payloads.length===0) {\n      const chunkUrls=new Set();\n      performance.getEntriesByType('resource').forEach(e=>{\n        if(/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name); });\n      document.querySelectorAll('script[src]').forEach(s=>{\n        if(/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src); });\n      let actionId=''; const chunks=Array.from(chunkUrls).slice(0,48);\n      for(let i=0;i<chunks.length&&!actionId;i+=8){\n        const texts=await Promise.all(chunks.slice(i,i+8).map(async u=>{\n          try{const r=await fetch(u);return r.ok?(await r.text()).slice(0,400000):'';}catch(e){return '';} }));\n        for(const txt of texts){ if(!txt.includes('fetchSubscriptionAction')) continue;\n          const m=txt.match(/fetchSubscriptionAction[^a-zA-Z0-9]{0,120}?([a-f0-9]{40,64})/)||\n                  txt.match(/([a-f0-9]{40,64})[^a-zA-Z0-9]{0,120}?fetchSubscriptionAction/);\n          if(m){actionId=m[1];break;} } }\n      if(actionId) scan(await fetchText(location.pathname,{method:'POST',\n        headers:{'Next-Action':actionId,'Content-Type':'text/plain;charset=UTF-8'},body:'[]'}));\n  } } catch(e){}\n  // ---- compute label (mirror desktop parseQuotaPayload/Label) ----\n  const fmtReset=(raw)=>{ let d=null; const n=Number(raw);\n    if(isFinite(n)&&n>1e11)d=new Date(n); else if(isFinite(n)&&n>1e9)d=new Date(n*1000);\n    else { const t=Date.parse(raw); if(isFinite(t))d=new Date(t); }\n    if(!d||isNaN(d.getTime()))return '';\n    const wd=['\u5468\u65e5','\u5468\u4e00','\u5468\u4e8c','\u5468\u4e09','\u5468\u56db','\u5468\u4e94','\u5468\u516d'][d.getDay()];\n    const p=v=>String(v).padStart(2,'0');\n    return (d.getMonth()+1)+'\u6708'+d.getDate()+'\u65e5 '+wd+' '+p(d.getHours())+':'+p(d.getMinutes())+' \u91cd\u7f6e'; };\n  for (const text of payloads) {\n    const num=re=>{const m=text.match(re);return m&&isFinite(Number(m[1]))?Number(m[1]):null;};\n    let used=num(/\"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n    const rem=num(/\"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n    if(used==null&&rem!=null)used=100-rem;\n    const rm=text.match(/\"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt)\"\\s*[:=]\\s*\"?([^\",}\\]]+)/i);\n    const top=text.match(/\"topupLabel\"\\s*[:=]\\s*\"([^\"]{2,60})\"/i);\n    if(used!=null&&used>=0&&used<=100){\n      let label='\u5269\u4f59 '+Math.max(0,Math.min(100,Math.round(100-used)))+'%\uff08\u5df2\u7528 '+Math.round(used)+'%\uff09';\n      const rs=rm?fmtReset(rm[1].trim()):''; if(rs)label+=' \u00b7 '+rs;\n      if(top)label+=' \u00b7 \u9644\u52a0 '+top[1];\n      return label.slice(0,72); }\n    if(top) return ('\u9644\u52a0\u989d\u5ea6 '+top[1]).slice(0,64);\n  }\n  const cand=lines.filter(l=>!/(\u5347\u7ea7|\u5f00\u901a|\u8d2d\u4e70|pricing|upgrade to|subscribe now)/i.test(l));\n  if(!cand.length) return '';\n  const score=l=>(/(\u5269\u4f59|remaining|tokens? left)/i.test(l)?4:0)+\n    (/(\u7528\u91cf|\u989d\u5ea6|usage|quota|weekly|% used|\u5df2\u7528)/i.test(l)?3:0)+\n    (/(\u91cd\u7f6e|resets?)/i.test(l)?2:0)+(/%|tokens?|credits?/i.test(l)?1:0);\n  cand.sort((a,b)=>score(b)-score(a)||a.length-b.length);\n  let best=cand[0];\n  if(!/(\u91cd\u7f6e|resets?)/i.test(best)){ const r=cand.find(l=>l!==best&&/(\u91cd\u7f6e|resets?)/i.test(l));\n    if(r)best=(best+' \u00b7 '+r).slice(0,64); }\n  return best;\n})().then(label=>{try{AiProBridge.quotaResult(label||'');}catch(e){}})\n  .catch(()=>{try{AiProBridge.quotaResult('');}catch(e){}});\n";
+    private static final String QUOTA_PROBE_JS = "(async () => {\n  const lines = [], payloads = [], seen = new Set();\n  const pushLine = (t) => { t = String(t||'').replace(/\\s+/g,' ').trim();\n    if (t.length<4||t.length>90||seen.has(t)||!/\\d/.test(t)) return;\n    if (!/(\u5269\u4f59|\u989d\u5ea6|\u7528\u91cf|\u914d\u989d|\u9650\u989d|\u53ef\u7528|\u5df2\u7528|quota|usage|remaining|limit|resets?|\u91cd\u7f6e|\u6062\u590d|weekly|additional tokens|tokens? left)/i.test(t)) return;\n    seen.add(t); if (lines.length<80) lines.push(t); };\n  try { const raw=(document.body?document.body.innerText:'').split(/\\n+/)\n      .map(x=>x.replace(/\\s+/g,' ').trim()).filter(Boolean);\n    raw.forEach(pushLine);\n    for(let i=0;i+1<raw.length;i++) pushLine(raw[i]+' '+raw[i+1]); } catch(e){}\n  const scan = (s) => { if (s && s.length<=200000 &&\n    /(percentUsed|usedPercent|remainingPercent|resetsAt|topupLabel|quota|usage)/i.test(s))\n    payloads.push(s.slice(0,20000)); };\n  try { for (const st of [localStorage,sessionStorage])\n    for (let i=0;i<st.length&&i<200;i++){ const k=st.key(i);\n      if(k&&/(usage|quota|subscription|billing|entitlement|plan)/i.test(k)) scan(st.getItem(k)); } } catch(e){}\n  const fetchText = async (url,init) => { try {\n      const ctl=new AbortController(); const t=setTimeout(()=>ctl.abort(),5000);\n      const r=await fetch(url,Object.assign({credentials:'include',signal:ctl.signal},init||{}));\n      clearTimeout(t); if(!r.ok) return '';\n      const ct=r.headers.get('content-type')||'';\n      if(!/(json|text|flight|x-component)/i.test(ct)) return '';\n      return (await r.text()).slice(0,60000); } catch(e){ return ''; } };\n  try { const urls=new Set();\n    performance.getEntriesByType('resource').forEach(e=>{ try{ const u=new URL(e.name);\n      if(u.origin===location.origin&&/(usage|subscription|quota|billing|entitlement)/i.test(u.pathname))\n        urls.add(u.pathname+u.search); }catch(err){} });\n    ['/api/usage','/api/account/usage','/api/subscription','/api/me/usage','/api/user/usage','/api/billing/usage','/api/quota','/api/entitlements'].forEach(p=>urls.add(p));\n    for (const u of Array.from(urls).slice(0,10)) { scan(await fetchText(u));\n      if (payloads.length>=4) break; } } catch(e){}\n  try { if (/(^|\\.)muse\\.ai$/i.test(location.hostname) && payloads.length===0) {\n      const chunkUrls=new Set();\n      performance.getEntriesByType('resource').forEach(e=>{\n        if(/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name); });\n      document.querySelectorAll('script[src]').forEach(s=>{\n        if(/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src); });\n      let actionId=window.__mhQuotaActionId||''; const chunks=actionId?[]:Array.from(chunkUrls).slice(0,24);\n      for(let i=0;i<chunks.length&&!actionId;i+=8){\n        const texts=await Promise.all(chunks.slice(i,i+8).map(async u=>{\n          try{const r=await fetch(u);return r.ok?(await r.text()).slice(0,262144):'';}catch(e){return '';} }));\n        for(const txt of texts){ if(!txt.includes('fetchSubscriptionAction')) continue;\n          const m=txt.match(/fetchSubscriptionAction[^a-zA-Z0-9]{0,120}?([a-f0-9]{40,64})/)||\n                  txt.match(/([a-f0-9]{40,64})[^a-zA-Z0-9]{0,120}?fetchSubscriptionAction/);\n          if(m){actionId=m[1];break;} } }\n      if(actionId){window.__mhQuotaActionId=actionId; scan(await fetchText(location.pathname,{method:'POST',\n        headers:{'Next-Action':actionId,'Content-Type':'text/plain;charset=UTF-8'},body:'[]'}));}\n  } } catch(e){}\n  // ---- compute label (mirror desktop parseQuotaPayload/Label) ----\n  const fmtReset=(raw)=>{ let d=null; const n=Number(raw);\n    if(isFinite(n)&&n>1e11)d=new Date(n); else if(isFinite(n)&&n>1e9)d=new Date(n*1000);\n    else { const t=Date.parse(raw); if(isFinite(t))d=new Date(t); }\n    if(!d||isNaN(d.getTime()))return '';\n    const wd=['\u5468\u65e5','\u5468\u4e00','\u5468\u4e8c','\u5468\u4e09','\u5468\u56db','\u5468\u4e94','\u5468\u516d'][d.getDay()];\n    const p=v=>String(v).padStart(2,'0');\n    return (d.getMonth()+1)+'\u6708'+d.getDate()+'\u65e5 '+wd+' '+p(d.getHours())+':'+p(d.getMinutes())+' \u91cd\u7f6e'; };\n  for (const text of payloads) {\n    const num=re=>{const m=text.match(re);return m&&isFinite(Number(m[1]))?Number(m[1]):null;};\n    let used=num(/\"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n    const rem=num(/\"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n    if(used==null&&rem!=null)used=100-rem;\n    const rm=text.match(/\"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt)\"\\s*[:=]\\s*\"?([^\",}\\]]+)/i);\n    const top=text.match(/\"topupLabel\"\\s*[:=]\\s*\"([^\"]{2,60})\"/i);\n    if(used!=null&&used>=0&&used<=100){\n      let label='\u5269\u4f59 '+Math.max(0,Math.min(100,Math.round(100-used)))+'%\uff08\u5df2\u7528 '+Math.round(used)+'%\uff09';\n      const rs=rm?fmtReset(rm[1].trim()):''; if(rs)label+=' \u00b7 '+rs;\n      if(top)label+=' \u00b7 \u9644\u52a0 '+top[1];\n      return label.slice(0,72); }\n    if(top) return ('\u9644\u52a0\u989d\u5ea6 '+top[1]).slice(0,64);\n  }\n  const cand=lines.filter(l=>!/(\u5347\u7ea7|\u5f00\u901a|\u8d2d\u4e70|pricing|upgrade to|subscribe now)/i.test(l));\n  if(!cand.length) return '';\n  const score=l=>(/(\u5269\u4f59|remaining|tokens? left)/i.test(l)?4:0)+\n    (/(\u7528\u91cf|\u989d\u5ea6|usage|quota|weekly|% used|\u5df2\u7528)/i.test(l)?3:0)+\n    (/(\u91cd\u7f6e|resets?)/i.test(l)?2:0)+(/%|tokens?|credits?/i.test(l)?1:0);\n  cand.sort((a,b)=>score(b)-score(a)||a.length-b.length);\n  let best=cand[0];\n  if(!/(\u91cd\u7f6e|resets?)/i.test(best)){ const r=cand.find(l=>l!==best&&/(\u91cd\u7f6e|resets?)/i.test(l));\n    if(r)best=(best+' \u00b7 '+r).slice(0,64); }\n  return best;\n})().then(label=>{try{AiProBridge.quotaResult(label||'');}catch(e){}})\n  .catch(()=>{try{AiProBridge.quotaResult('');}catch(e){}});\n";
 
     private void extractQuota(Account a) {
         WebView w = liveViews.get(a.id);
-        if (w == null || isLoginUrl(a, w.getUrl())) return;
+        if (w == null || isLoginUrl(a, w.getUrl()) || !onAccountHost(a)) return;
+        // Heavy in-page probe: only for the account being viewed
+        // (background restore/page-finish used to trigger it too),
+        // at most every 15 minutes.
+        if (!inWebView || !a.id.equals(activeId)) return;
         long now = System.currentTimeMillis();
         Long last = lastQuotaCheckAt.get(a.id);
-        if (last != null && now - last < 300_000) return;
+        if (last != null && now - last < 900_000) return;
         lastQuotaCheckAt.put(a.id, now);
         w.evaluateJavascript(QUOTA_PROBE_JS, null);
     }
 
     private void onQuotaResult(String accountId, String label) {
         Account a = findAccount(accountId);
-        if (a == null) return;
+        if (a == null || !onAccountHost(a)) return;
+        if (label != null && label.length() > 160) {
+            label = label.substring(0, 160);
+        }
+        if (label != null) label = label.replaceAll("[\\r\\n\\t]+", " ");
         a.quotaCheckedAt = System.currentTimeMillis();
         if (label != null && !label.trim().isEmpty()
                 && label.matches(".*\\d.*")) {
@@ -3575,7 +4500,16 @@ public class MainActivity extends Activity {
 
     private String fillComposerJs(String text, boolean send) {
         return "(function(){var t=" + JSONObject.quote(text) + ";"
-                + "var el=document.querySelector('textarea,[contenteditable=true]');"
+                + "var els=[].slice.call(document.querySelectorAll("
+                + "'textarea,[contenteditable=true]')).filter(function(e){"
+                + "var r=e.getBoundingClientRect();"
+                + "var ph=((e.getAttribute('placeholder')||'')+' '"
+                + "+(e.getAttribute('aria-label')||'')).toLowerCase();"
+                + "return r.width>=120&&r.height>=20"
+                + "&&!/search|搜索|password|密码|email|邮箱/.test(ph);});"
+                + "els.sort(function(x,y){return y.getBoundingClientRect().width"
+                + "-x.getBoundingClientRect().width;});"
+                + "var el=els[0];"
                 + "if(!el)return 'none';el.focus();"
                 + "if(el.tagName==='TEXTAREA'){"
                 + "var s=Object.getOwnPropertyDescriptor("
@@ -3702,11 +4636,32 @@ public class MainActivity extends Activity {
                 }
             });
         }
-        if (pending[0] == 0) groupChatResults(selected, status);
+        if (pending[0] == 0) {
+            groupChatResults(selected, status);
+        } else {
+            final int pendingAtStart = pending[0];
+            uiHandler.postDelayed(() -> {
+                if (pending[0] > 0 && pending[0] <= pendingAtStart) {
+                    pending[0] = 0;
+                    for (Account a : selected) {
+                        String cur = status.get(a.id);
+                        if (cur != null && (cur.startsWith("发送中")
+                                || cur.startsWith("已打开"))) {
+                            status.put(a.id, "页面无响应（可能仍在加载）");
+                        }
+                    }
+                    groupChatResults(selected, status);
+                }
+            }, 15_000);
+        }
     }
 
     private void groupChatResults(List<Account> selected,
                                   Map<String, String> status) {
+        // Temporary cap lift ends with the group round; leaving it set
+        // kept every group view live forever (memory/battery).
+        liveCapOverride = 0;
+        evictOverflow(activeId);
         List<String> items = new ArrayList<>();
         for (Account a : selected) {
             items.add(displayName(a) + " · " + a.platformLabel()
@@ -3756,6 +4711,7 @@ public class MainActivity extends Activity {
                                 a.customAvatarFile = "";
                             }
                             avatarCache.remove(a.id);
+                            avatarCacheFile.remove(a.id);
                             a.identityFetched = false;
                             saveAccounts();
                             refreshAll();
@@ -3773,10 +4729,36 @@ public class MainActivity extends Activity {
         Account a = id == null ? null : findAccount(id);
         if (a == null || uri == null) return;
         new Thread(() -> {
+            Bitmap bmp = null;
             try (InputStream in = getContentResolver().openInputStream(uri)) {
-                Bitmap bmp = BitmapFactory.decodeStream(in);
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeStream(in, null, bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    throw new Exception("图片无法解码");
+                }
+                int sample = 1;
+                while (bounds.outWidth / (sample * 2) >= 256
+                        && bounds.outHeight / (sample * 2) >= 256) {
+                    sample *= 2;
+                }
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                try (InputStream in2 =
+                             getContentResolver().openInputStream(uri)) {
+                    bmp = BitmapFactory.decodeStream(in2, null, opts);
+                }
+            } catch (Exception e) {
+                uiHandler.post(() -> toast("设置头像失败：" + e.getMessage()));
+                return;
+            }
+            try {
                 if (bmp == null) throw new Exception("图片无法解码");
-                Bitmap scaled = Bitmap.createScaledBitmap(bmp, 256, 256, true);
+                int side = Math.min(bmp.getWidth(), bmp.getHeight());
+                Bitmap square = Bitmap.createBitmap(bmp,
+                        (bmp.getWidth() - side) / 2,
+                        (bmp.getHeight() - side) / 2, side, side);
+                Bitmap scaled = Bitmap.createScaledBitmap(square, 256, 256, true);
                 File dir = new File(getFilesDir(), "avatars");
                 if (!dir.exists()) dir.mkdirs();
                 String fileName = "custom-" + a.id + ".jpg";
@@ -3787,6 +4769,7 @@ public class MainActivity extends Activity {
                 uiHandler.post(() -> {
                     a.customAvatarFile = fileName;
                     avatarCache.put(a.id, scaled);
+                    avatarCacheFile.put(a.id, fileName);
                     saveAccounts();
                     refreshAll();
                     toast("已设置自定义头像，自动同步不会覆盖");
@@ -3806,19 +4789,145 @@ public class MainActivity extends Activity {
     // encrypted-backup format; sync password != WebDAV password.
 
     private boolean nasServiceMode() {
+        // Default is the simple NAS-service form; WebDAV is advanced.
+        // Anyone who configured WebDAV has nasMode stored explicitly.
         return prefs != null
-                && "service".equals(prefs.getString("nasMode", "webdav"));
+                && "service".equals(prefs.getString("nasMode", "service"));
     }
 
     private String nasServiceUrl() {
         String url = prefs.getString("nasServiceUrl",
                 "http://yuanyiwei.top:18787").trim();
-        while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
-        return url;
+        String normalized = normalizeNasAddress(url);
+        return normalized.isEmpty() ? url : normalized;
+    }
+
+    /** Forgiving NAS address (mirror desktop normalizeNasAddress):
+     *  paste without scheme/port, trailing /sync etc. '' = invalid. */
+    private static String normalizeNasAddress(String input) {
+        if (input == null) return "";
+        String s = input.replaceAll("\\s+", "");
+        if (s.isEmpty()) return "";
+        if (!s.regionMatches(true, 0, "https://", 0, 8)
+                && !s.regionMatches(true, 0, "http://", 0, 7)) {
+            s = "http://" + s;
+        }
+        try {
+            java.net.URI uri = new java.net.URI(s);
+            String host = uri.getHost();
+            if (host == null || host.isEmpty() || uri.getUserInfo() != null) {
+                return "";
+            }
+            int port = uri.getPort() > 0 ? uri.getPort() : 18787;
+            String path = uri.getPath() == null ? "" : uri.getPath();
+            while (path.endsWith("/")) {
+                path = path.substring(0, path.length() - 1);
+            }
+            if (!path.isEmpty() && !path.equalsIgnoreCase("/sync")
+                    && !path.equalsIgnoreCase("/health")
+                    && !path.equalsIgnoreCase("/sync/meta")) {
+                return "";
+            }
+            String h = host.contains(":") ? "[" + host + "]" : host;
+            return uri.getScheme().toLowerCase(Locale.ROOT)
+                    + "://" + h + ":" + port;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Plain-Chinese sync error: what happened + what to do (mirror
+     *  desktop friendlySyncError). Never show raw HTTP/English. */
+    private String syncHttpError(int code) {
+        if (code == 401 || code == 403) {
+            return nasServiceMode()
+                    ? "访问令牌不正确（或还没填）。怎么办：打开 NAS 上 AI Pro 同步的状态页核对令牌，"
+                            + "把同一串令牌粘贴到同步设置里，三端填同一个；忘了令牌就在飞牛"
+                            + "「应用设置 → AI Pro 同步」重置一个，再更新三端。"
+                    : "WebDAV 账号或密码不正确。怎么办：核对高级设置里的 WebDAV 账号密码"
+                            + "（飞牛账号），并确认 NAS 已开启 WebDAV 服务。";
+        }
+        if (code == 404) {
+            return nasServiceMode()
+                    ? "连上了这个地址，但没找到 AI Pro 同步服务。怎么办：确认地址是 NAS 状态页上"
+                            + "复制的那个（带 :18787 端口），且飞牛里 AI Pro 同步应用正在运行。"
+                    : "NAS 上还没有同步文件或目录不存在。怎么办：核对高级设置里的 WebDAV 路径，"
+                            + "或先在另一台设备保存并同步一次。";
+        }
+        if (code == 409 || code == 412) {
+            return "另一台设备刚刚同步过。怎么办：不用处理，稍等几秒再点一次"
+                    + "「立即同步」，会自动合并。";
+        }
+        if (code == 413) {
+            return "同步数据太大了，NAS 拒绝接收。怎么办：减少开启「同步登录状态」的账号后再试。";
+        }
+        if (code == 429) {
+            return "同步太频繁，被 NAS 暂时限流。怎么办：等一分钟再试，自动同步也会自己重试。";
+        }
+        if (code >= 500) {
+            return "NAS 同步服务出错了（HTTP " + code + "）。怎么办：在飞牛里重启 "
+                    + "AI Pro 同步应用后再试；自动同步会自己重试。";
+        }
+        return "NAS 返回了意外的结果（HTTP " + code + "）。怎么办：核对地址和令牌，"
+                + "确认飞牛里 AI Pro 同步应用是最新版且正在运行。";
+    }
+
+    private String syncNetError(Exception e) {
+        String msg = e == null || e.getMessage() == null ? "" : e.getMessage();
+        if (msg.toLowerCase(Locale.ROOT).contains("timeout")
+                || msg.toLowerCase(Locale.ROOT).contains("timed out")) {
+            return "连接 NAS 超时。怎么办：确认 NAS 开机、AI Pro 同步应用在运行，"
+                    + "手机与 NAS 在同一网络（外网需先连 VPN 或 FN Connect），再试一次。";
+        }
+        return "连不上 NAS。怎么办：确认地址没填错、NAS 开机且 AI Pro 同步应用在运行，"
+                + "手机与 NAS 在同一网络（外网需先连 VPN 或 FN Connect），再试一次。";
+    }
+
+    private static final String SYNC_PASSWORD_ERROR =
+            "同步密码不正确，解不开 NAS 上的同步文件。怎么办：三端必须填同一个同步密码；"
+                    + "如果忘了，只能三端一起改成一个新密码，并在一台设备的高级设置里手动上传覆盖。";
+
+    /** Short status for list rows: 已同步 HH:mm / 未配置 / 同步失败. */
+    private String nasStatusShort() {
+        if (!nasConfigured()) return "未配置";
+        if (!prefs.getString("syncLastError", "").isEmpty()) return "同步失败，点开看原因";
+        long at = prefs.getLong("syncLocalUpdatedAt", 0);
+        if (at <= 0) return "已配置，未同步";
+        return "已同步 " + new java.text.SimpleDateFormat("HH:mm",
+                Locale.getDefault()).format(new java.util.Date(at));
+    }
+
+    /** Full plain status for the sync menu / settings header. */
+    private String nasStatusText() {
+        if (!nasConfigured()) {
+            return "还没配置。填 NAS 地址、访问令牌、同步密码三项，点保存即可。";
+        }
+        String err = prefs.getString("syncLastError", "");
+        if (!err.isEmpty()) {
+            String text = "同步失败：" + err;
+            long retryAt = prefs.getLong("syncNextRetryAt", 0);
+            if (retryAt > System.currentTimeMillis()) {
+                text += "（" + new java.text.SimpleDateFormat("HH:mm",
+                        Locale.getDefault()).format(new java.util.Date(retryAt))
+                        + " 自动重试）";
+            }
+            return text;
+        }
+        long at = prefs.getLong("syncLocalUpdatedAt", 0);
+        if (at <= 0) return "已配置，还没同步过。点「立即同步」试一次。";
+        String text = "已同步 " + new java.text.SimpleDateFormat("HH:mm",
+                Locale.getDefault()).format(new java.util.Date(at));
+        String dev = prefs.getString("syncLastDevice", "");
+        if (!dev.isEmpty()) text += " · " + dev;
+        if (prefs.getBoolean("nasAutoSync", true)) text += " · 自动同步已开启";
+        return text;
     }
 
     private boolean nasConfigured() {
         if (prefs == null) return false;
+        // A preset address alone is not "configured": without a sync
+        // password nothing can sync, and the UI must say 未配置.
+        if (decryptPref("syncPassEnc").trim().length() < 8) return false;
         if (nasServiceMode()) return !nasServiceUrl().isEmpty();
         return !prefs.getString("nasUser", "").isEmpty()
                 && !decryptPref("nasPassEnc").isEmpty();
@@ -3906,54 +5015,149 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** User tapped 保存/立即同步: report this round's outcome by toast. */
+    private volatile boolean syncFeedbackPending;
+
     private void nasSyncMenu() {
-        String state = !nasConfigured() ? "未配置"
-                : nasServiceMode() ? "NAS 服务 · " + nasServiceUrl()
-                : "WebDAV · " + nasBaseUrl();
-        showBottomSheet("NAS 同步与备份 · " + state,
-                new String[]{"同步设置（WebDAV / NAS 服务）", "测试连接",
-                        "上传同步到 NAS", "从 NAS 下载同步",
-                        "导出加密备份文件", "导入加密备份文件"},
+        showBottomSheet("NAS 同步 · " + nasStatusText(),
+                new String[]{"同步设置（地址 + 令牌 + 密码）", "立即同步",
+                        "高级（手动上传下载 / 备份文件）"},
                 -1,
                 new Runnable[]{
                         this::nasSettings,
-                        () -> nasTest(false),
+                        this::nasSyncNow,
+                        this::nasSyncAdvancedMenu,
+                });
+    }
+
+    private void nasSyncAdvancedMenu() {
+        showBottomSheet("高级 · " + nasStatusText(),
+                new String[]{"测试连接", "手动上传到 NAS", "手动从 NAS 下载",
+                        "导出加密备份文件", "导入加密备份文件",
+                        "从叠号导入（.maam）"},
+                -1,
+                new Runnable[]{
+                        this::nasTest,
                         () -> nasUpload(),
                         () -> nasDownload(),
                         () -> promptBackupPassword(true),
                         () -> promptBackupPassword(false),
+                        this::promptMaamImport,
                 });
+    }
+
+    /** 保存后/手动立即同步： one bidirectional round, plain feedback. */
+    private void nasSyncNow() {
+        if (!nasConfigured()) {
+            toast("还没配置同步，先填地址、令牌和同步密码");
+            nasSettings();
+            return;
+        }
+        if (autoSyncRunning || syncTransferRunning) {
+            toast("同步进行中，请稍候");
+            return;
+        }
+        syncFeedbackPending = true;
+        toast("正在连接 NAS 并同步…");
+        nasAutoSync(true);
     }
 
     private void nasSettings() {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(24), dp(8), dp(24), dp(16));
-        final boolean[] serviceMode = {nasServiceMode()};
-        col.addView(formLabel("同步方式"));
-        Button modeBtn = chipButton(serviceMode[0]
-                ? "NAS 服务（飞牛 .fpk）" : "WebDAV");
-        modeBtn.setOnClickListener(v -> {
-            serviceMode[0] = !serviceMode[0];
-            modeBtn.setText(serviceMode[0]
-                    ? "NAS 服务（飞牛 .fpk）" : "WebDAV");
-        });
-        col.addView(modeBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
-        EditText serviceUrl = formInput(
-                "NAS 服务地址（预设 http://yuanyiwei.top:18787）", false);
+        TextView status = label(nasStatusText(), 14,
+                prefs.getString("syncLastError", "").isEmpty() ? SECONDARY : DANGER,
+                false);
+        status.setLineSpacing(0, 1.35f);
+        status.setPadding(0, dp(4), 0, dp(8));
+        col.addView(status);
+        boolean webdavCreds = !prefs.getString("nasUser", "").isEmpty()
+                && !decryptPref("nasPassEnc").isEmpty();
+        final boolean[] serviceMode = {nasServiceMode() || !webdavCreds};
+
+        // Main form: NAS 地址 + 访问令牌 + 同步密码. Nothing else.
+        LinearLayout serviceCol = new LinearLayout(this);
+        serviceCol.setOrientation(LinearLayout.VERTICAL);
+        EditText serviceUrl = formInput("http://yuanyiwei.top:18787", false);
         serviceUrl.setText(nasServiceUrl());
-        EditText serviceToken = formInput("服务令牌 Bearer（可选，加密保存）", false);
+        EditText serviceToken = formInput("粘贴 NAS 状态页生成的那串令牌", false);
         serviceToken.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         serviceToken.setText(decryptPref("nasTokenEnc"));
-        col.addView(formLabel("NAS 服务地址 / 令牌（服务模式用）"));
-        col.addView(serviceUrl, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
-        LinearLayout.LayoutParams tokenLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-        tokenLp.setMargins(0, dp(8), 0, 0); // filled fields need a gap to read as two
-        col.addView(serviceToken, tokenLp);
+        serviceCol.addView(labeledField("1. NAS 地址", serviceUrl));
+        TextView urlHint = label("在飞牛打开「AI Pro 同步」应用，状态页上复制地址粘贴到这里。",
+                13, SECONDARY, false);
+        urlHint.setPadding(0, dp(4), 0, 0);
+        serviceCol.addView(urlHint);
+        serviceCol.addView(labeledField("2. 访问令牌", serviceToken));
+        TextView tokenHint = label("NAS 状态页首次打开会生成令牌，复制过来；三端填同一个。",
+                13, SECONDARY, false);
+        tokenHint.setPadding(0, dp(4), 0, 0);
+        serviceCol.addView(tokenHint);
+        col.addView(serviceCol);
+
+        TextView webdavNote = label("当前用 WebDAV 同步（账号在下方高级设置里）。"
+                + "想更省事，可在高级设置切回「NAS 服务」，只需地址 + 令牌 + 同步密码。",
+                13, SECONDARY, false);
+        webdavNote.setLineSpacing(0, 1.35f);
+        col.addView(webdavNote);
+
+        EditText syncPass = formInput("自己定一串 8 位以上，三端填同一个", false);
+        syncPass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        syncPass.setText(decryptPref("syncPassEnc"));
+        col.addView(labeledField("3. 同步密码", syncPass));
+        TextView passHint = label("数据先用同步密码加密再存到 NAS，NAS 上只有密文。"
+                + "密码忘了无法找回，请记好。", 13, SECONDARY, false);
+        passHint.setLineSpacing(0, 1.35f);
+        passHint.setPadding(0, dp(4), 0, dp(4));
+        col.addView(passHint);
+
+        android.widget.CheckBox autoBox = new android.widget.CheckBox(this);
+        autoBox.setText("自动同步（默认开：启动、改动后、回前台与每 5 分钟）");
+        autoBox.setTextColor(INK);
+        autoBox.setChecked(!nasConfigured()
+                || prefs.getBoolean("nasAutoSync", true));
+        android.widget.CheckBox loginBox = new android.widget.CheckBox(this);
+        loginBox.setText("同步登录状态（本机总开关，仍需逐账号开启）");
+        loginBox.setTextColor(INK);
+        loginBox.setChecked(prefs.getBoolean("syncLoginGlobal", true));
+        col.addView(autoBox);
+        col.addView(loginBox);
+
+        // Advanced (collapsed): WebDAV alternative + warnings.
+        Button advancedBtn = chipButton("高级设置（WebDAV）");
+        LinearLayout advancedCol = new LinearLayout(this);
+        advancedCol.setOrientation(LinearLayout.VERTICAL);
+        advancedCol.setVisibility(View.GONE);
+        advancedBtn.setOnClickListener(v -> {
+            boolean show = advancedCol.getVisibility() != View.VISIBLE;
+            advancedCol.setVisibility(show ? View.VISIBLE : View.GONE);
+            advancedBtn.setText(show ? "收起高级设置" : "高级设置（WebDAV）");
+        });
+        LinearLayout.LayoutParams advLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        advLp.setMargins(0, dp(12), 0, 0);
+        col.addView(advancedBtn, advLp);
+        col.addView(advancedCol);
+
+        advancedCol.addView(formLabel("同步方式"));
+        Button modeBtn = chipButton(serviceMode[0]
+                ? "NAS 服务（推荐）" : "WebDAV");
+        Runnable applyMode = () -> {
+            modeBtn.setText(serviceMode[0] ? "NAS 服务（推荐）" : "WebDAV");
+            serviceCol.setVisibility(serviceMode[0] ? View.VISIBLE : View.GONE);
+            webdavNote.setVisibility(serviceMode[0] ? View.GONE : View.VISIBLE);
+        };
+        modeBtn.setOnClickListener(v -> {
+            serviceMode[0] = !serviceMode[0];
+            applyMode.run();
+        });
+        advancedCol.addView(modeBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         EditText host = formInput("服务器（预设 yuanyiwei.top）", false);
         host.setText(prefs.getString("nasHost", "yuanyiwei.top"));
         EditText port = formInput("WebDAV 端口（飞牛/群晖 5005，HTTPS 5006）", false);
@@ -3968,45 +5172,16 @@ public class MainActivity extends Activity {
         pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         pass.setText(decryptPref("nasPassEnc"));
-        EditText syncPass = formInput("同步密码（加密同步文件，与 NAS 密码分开）", false);
-        syncPass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        syncPass.setText(decryptPref("syncPassEnc"));
+        String[] labels = {"服务器", "端口", "路径", "NAS 账号", "NAS 密码"};
+        EditText[] fields = {host, port, path, user, pass};
+        for (int i = 0; i < fields.length; i++) {
+            advancedCol.addView(labeledField(labels[i], fields[i]));
+        }
         android.widget.CheckBox httpsBox = new android.widget.CheckBox(this);
         httpsBox.setText("使用 HTTPS（端口通常 5006）");
         httpsBox.setTextColor(INK);
         httpsBox.setChecked(prefs.getBoolean("nasHttps", false));
-        android.widget.CheckBox autoBox = new android.widget.CheckBox(this);
-        autoBox.setText("自动同步（启动与每 30 分钟）");
-        autoBox.setTextColor(INK);
-        autoBox.setChecked(prefs.getBoolean("nasAutoSync", false));
-        android.widget.CheckBox loginBox = new android.widget.CheckBox(this);
-        loginBox.setText("同步登录状态（本机总开关，仍需逐账号开启）");
-        loginBox.setTextColor(INK);
-        loginBox.setChecked(prefs.getBoolean("syncLoginGlobal", true));
-        String[] labels = {"服务器", "端口", "路径", "NAS 账号",
-                "NAS 密码", "同步密码（至少 8 位）"};
-        EditText[] fields = {host, port, path, user, pass, syncPass};
-        for (int i = 0; i < fields.length; i++) {
-            col.addView(formLabel(labels[i]));
-            col.addView(fields[i], new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
-        }
-        // Raw CheckBoxes were default-size and stacked flush; match form type.
-        android.widget.CheckBox[] boxes = {httpsBox, autoBox, loginBox};
-        for (int i = 0; i < boxes.length; i++) {
-            boxes[i].setTextSize(15 * fontScale);
-            boxes[i].setIncludeFontPadding(false);
-            boxes[i].setMinHeight(dp(48));
-            boxes[i].setCompoundDrawablePadding(dp(8));
-            boxes[i].setButtonTintList(
-                    android.content.res.ColorStateList.valueOf(ACCENT));
-            LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i == 0) boxLp.setMargins(0, dp(8), 0, 0);
-            col.addView(boxes[i], boxLp);
-        }
+        advancedCol.addView(httpsBox);
         TextView loginWarn = label("登录状态同步：逐账号长按开启后，该账号 "
                 + "Cookie 随加密同步文件传输，其他设备免重新登录。"
                 + "Cookie 等同密码：NAS 文件已加密，但同步密码勿泄露、"
@@ -4014,43 +5189,82 @@ public class MainActivity extends Activity {
                 13, DANGER, false);
         loginWarn.setPadding(0, dp(12), 0, dp(4));
         loginWarn.setLineSpacing(0, 1.35f);
-        col.addView(loginWarn);
-        TextView help = label("NAS 服务模式：安装 AI Pro 飞牛 .fpk 服务后，"
-                + "地址预设 http://yuanyiwei.top:18787（/health 探活、/sync 同步），"
-                + "令牌可选。WebDAV 模式：飞牛 fnOS 先在设置/文件共享中开启 WebDAV 服务，"
-                + "用飞牛账号登录；默认端口 5005（HTTP）/ 5006（HTTPS）。"
-                + "群晖 DSM：控制面板 → 文件服务 → WebDAV 启用，端口同上。"
-                + "威联通 QNAP：在控制台的网络与文件服务中启用 WebDAV，"
-                + "端口以 NAS 设置页为准。\n"
-                + "同步文件为 ai-pro-sync.enc.json（同步密码加密；"
-                + "仅逐账号开启登录状态同步的账号含 Cookie）；"
-                + "HTTP 为明文传输，建议 HTTPS。",
+        advancedCol.addView(loginWarn);
+        TextView help = label("WebDAV：飞牛 fnOS 先开启 WebDAV 服务，用飞牛账号登录；"
+                + "默认端口 5005（HTTP）/ 5006（HTTPS）。群晖 DSM：控制面板 → 文件服务 → "
+                + "WebDAV 启用，端口同上。同步文件为 ai-pro-sync.enc.json"
+                + "（同步密码加密；仅逐账号开启登录状态同步的账号含 Cookie）。",
                 13, SECONDARY, false);
         help.setPadding(0, dp(12), 0, 0);
         help.setLineSpacing(0, 1.35f);
-        col.addView(help);
+        advancedCol.addView(help);
+
+        // Raw CheckBoxes were default-size and stacked flush; match form type.
+        for (android.widget.CheckBox box
+                : new android.widget.CheckBox[]{autoBox, loginBox, httpsBox}) {
+            box.setTextSize(15 * fontScale);
+            box.setIncludeFontPadding(false);
+            box.setMinHeight(dp(48));
+            box.setCompoundDrawablePadding(dp(8));
+            box.setButtonTintList(
+                    android.content.res.ColorStateList.valueOf(ACCENT));
+        }
+        applyMode.run();
+        if (!serviceMode[0]) {
+            advancedCol.setVisibility(View.VISIBLE);
+            advancedBtn.setText("收起高级设置");
+        }
+
         ScrollView scroll = new ScrollView(this);
         scroll.addView(col);
-        dialog().setTitle("NAS 同步设置")
+        AlertDialog nasDialog = dialog().setTitle("NAS 同步设置")
                 .setView(scroll)
-                .setPositiveButton("保存并测试", (d, w) -> {
-                    int portNum;
-                    try {
-                        portNum = Integer.parseInt(port.getText().toString().trim());
-                    } catch (Exception e) {
-                        toast("端口必须是数字");
+                .setPositiveButton("保存并立即同步", null)
+                .setNegativeButton("取消", null)
+                .create();
+        // Validate without dismissing: a bad address/password used to
+        // close the form and lose every typed field.
+        nasDialog.setOnShowListener(d -> nasDialog
+                .getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String syncPassText = syncPass.getText().toString().trim();
+                    if (syncPassText.length() < 8) {
+                        toast("同步密码至少 8 位：自己定一串 8 位以上，三端填同一个");
                         return;
                     }
-                    if (syncPass.getText().toString().length() < 8) {
-                        toast("同步密码至少 8 位");
+                    String svcUrl = normalizeNasAddress(
+                            serviceUrl.getText().toString());
+                    if (serviceMode[0] && svcUrl.isEmpty()) {
+                        toast("NAS 地址格式不对。怎么办：填 NAS 状态页上复制的地址，"
+                                + "形如 http://yuanyiwei.top:18787");
                         return;
+                    }
+                    int portNum = prefs.getInt("nasPort", 5005);
+                    String hostText = host.getText().toString().trim();
+                    if (!serviceMode[0]) {
+                        try {
+                            portNum = Integer.parseInt(
+                                    port.getText().toString().trim());
+                        } catch (Exception e) {
+                            toast("WebDAV 端口必须是数字（飞牛默认 5005）");
+                            return;
+                        }
+                        if (portNum < 1 || portNum > 65535) {
+                            toast("WebDAV 端口必须在 1-65535 之间");
+                            return;
+                        }
+                        if (hostText.isEmpty() || hostText.contains(" ")
+                                || hostText.contains("@")) {
+                            toast("请填写 NAS 服务器地址（不要带账号或空格）");
+                            return;
+                        }
                     }
                     prefs.edit()
                             .putString("nasMode",
                                     serviceMode[0] ? "service" : "webdav")
                             .putString("nasServiceUrl",
-                                    serviceUrl.getText().toString().trim())
-                            .putString("nasHost", host.getText().toString().trim())
+                                    svcUrl.isEmpty() ? nasServiceUrl() : svcUrl)
+                            .putString("nasHost", hostText)
                             .putInt("nasPort", portNum)
                             .putString("nasPath", path.getText().toString().trim())
                             .putString("nasUser", user.getText().toString().trim())
@@ -4058,20 +5272,48 @@ public class MainActivity extends Activity {
                             .putBoolean("nasAutoSync", autoBox.isChecked())
                             .putBoolean("syncLoginGlobal", loginBox.isChecked())
                             .apply();
-                    encryptPref("nasTokenEnc", serviceToken.getText().toString());
+                    encryptPref("nasTokenEnc", serviceToken.getText()
+                            .toString().replaceAll("\\s+", ""));
                     encryptPref("nasPassEnc", pass.getText().toString());
-                    encryptPref("syncPassEnc", syncPass.getText().toString());
-                    nasTest(true);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                    encryptPref("syncPassEnc", syncPassText);
+                    nasDialog.dismiss();
+                    nasSyncNow();
+                }));
+        nasDialog.show();
+    }
+
+    /** WebDAV request with retry on transient failures (network,
+     *  408/429/5xx); auth/conflict/other 4xx return at once. Callers
+     *  are worker threads, so backoff sleeps here. */
+    private int webdav(String method, String url, byte[] body,
+                       StringBuilder responseOut) throws Exception {
+        Exception lastError = null;
+        for (int attempt = 0; attempt <= 2; attempt++) {
+            if (attempt > 0) Thread.sleep(SessionSync.retryDelayMs(attempt - 1));
+            try {
+                int code = webdavOnce(method, url, body, responseOut);
+                if (!SessionSync.isRetryableStatus(code) || attempt == 2) {
+                    return code;
+                }
+            } catch (Exception e) {
+                lastError = e;
+                if (attempt == 2) throw e;
+            }
+            if (responseOut != null) responseOut.setLength(0);
+        }
+        throw lastError != null ? lastError : new Exception("WebDAV 请求失败");
     }
 
     /** WebDAV request; credentials only in the Authorization header. */
-    private int webdav(String method, String url, byte[] body,
+    private int webdavOnce(String method, String url, byte[] body,
                        StringBuilder responseOut) throws Exception {
+        if (url == null || !(url.regionMatches(true, 0, "https://", 0, 8)
+                || url.regionMatches(true, 0, "http://", 0, 7))) {
+            throw new Exception("NAS 地址不是 http(s)");
+        }
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
                 new java.net.URL(url).openConnection();
+        conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(20000);
         conn.setRequestMethod(method);
@@ -4092,7 +5334,7 @@ public class MainActivity extends Activity {
         int code = conn.getResponseCode();
         if (responseOut != null && code >= 200 && code < 300) {
             try (InputStream in = conn.getInputStream()) {
-                responseOut.append(readAll(in));
+                responseOut.append(readAll(in, 16 * 1024 * 1024));
             }
         }
         conn.disconnect();
@@ -4101,16 +5343,50 @@ public class MainActivity extends Activity {
 
     /** AI Pro NAS service (fnOS .fpk): GET /health, PUT/GET /sync,
      *  same encrypted envelope, optional Bearer token. */
+    private volatile String nasServiceEtag;
+
+    /** NAS service request with the same retry policy as webdav();
+     *  captures the sync-file ETag and sends If-Match on PUT so a
+     *  racing upload gets 412 (merge) instead of being overwritten. */
     private int serviceRequest(String method, String path, byte[] body,
                                StringBuilder responseOut) throws Exception {
+        Exception lastError = null;
+        for (int attempt = 0; attempt <= 2; attempt++) {
+            if (attempt > 0) Thread.sleep(SessionSync.retryDelayMs(attempt - 1));
+            try {
+                int code = serviceRequestOnce(method, path, body, responseOut);
+                if (!SessionSync.isRetryableStatus(code) || attempt == 2) {
+                    return code;
+                }
+            } catch (Exception e) {
+                lastError = e;
+                if (attempt == 2) throw e;
+            }
+            if (responseOut != null) responseOut.setLength(0);
+        }
+        throw lastError != null ? lastError : new Exception("NAS 服务请求失败");
+    }
+
+    private int serviceRequestOnce(String method, String path, byte[] body,
+                               StringBuilder responseOut) throws Exception {
+        String serviceUrl = nasServiceUrl();
+        if (!(serviceUrl.regionMatches(true, 0, "https://", 0, 8)
+                || serviceUrl.regionMatches(true, 0, "http://", 0, 7))) {
+            throw new Exception("NAS 服务地址不是 http(s)");
+        }
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
-                new java.net.URL(nasServiceUrl() + path).openConnection();
+                new java.net.URL(serviceUrl + path).openConnection();
+        conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(20000);
         conn.setRequestMethod(method);
-        String token = decryptPref("nasTokenEnc");
+        String token = decryptPref("nasTokenEnc").replaceAll("\\s+", "");
         if (!token.isEmpty()) {
             conn.setRequestProperty("Authorization", "Bearer " + token);
+        }
+        if ("PUT".equals(method) && "/sync".equals(path)
+                && nasServiceEtag != null && !nasServiceEtag.isEmpty()) {
+            conn.setRequestProperty("If-Match", nasServiceEtag);
         }
         if (body != null) {
             conn.setDoOutput(true);
@@ -4120,19 +5396,23 @@ public class MainActivity extends Activity {
             }
         }
         int code = conn.getResponseCode();
+        if ("/sync".equals(path)) {
+            String etag = conn.getHeaderField("ETag");
+            if (etag != null && !etag.isEmpty()) nasServiceEtag = etag;
+        }
         if (responseOut != null && code >= 200 && code < 300) {
             try (InputStream in = conn.getInputStream()) {
-                responseOut.append(readAll(in));
+                responseOut.append(readAll(in, 16 * 1024 * 1024));
             }
         }
         conn.disconnect();
         return code;
     }
 
-    private void nasTest(boolean fromSettings) {
+    private void nasTest() {
         if (!nasConfigured()) {
-            toast("请先完成 NAS 同步设置");
-            if (!fromSettings) nasSettings();
+            toast("还没配置同步，先填地址、令牌和同步密码");
+            nasSettings();
             return;
         }
         toast("正在测试 NAS 连接…");
@@ -4140,35 +5420,34 @@ public class MainActivity extends Activity {
             String msg;
             if (nasServiceMode()) {
                 try {
-                    int code = serviceRequest("GET", "/health", null, null);
-                    msg = code >= 200 && code < 300
-                            ? "NAS 服务连接成功（" + nasServiceUrl()
-                                    + "/health，HTTP " + code + "）"
-                            : code == 401 || code == 403
-                                    ? "NAS 服务拒绝访问（HTTP " + code
-                                            + "）：请检查服务令牌"
-                                    : "NAS 服务返回 HTTP " + code
-                                            + "，请确认 .fpk 服务已启动";
+                    // /sync/meta requires the token (unlike open /health),
+                    // so a wrong/missing token fails here, not at sync.
+                    int code = serviceRequest("GET", "/sync/meta", null, null);
+                    if (code >= 200 && code < 300) {
+                        msg = "✅ 连接正常，令牌也正确（" + nasServiceUrl() + "）";
+                    } else if (code == 404
+                            && serviceRequest("GET", "/health", null, null) == 200) {
+                        msg = "连上了，但 NAS 上是旧版 AI Pro 同步服务。怎么办："
+                                + "在飞牛应用中心把 AI Pro 同步更新到最新版，再试。";
+                    } else {
+                        msg = "❌ " + syncHttpError(code);
+                    }
                 } catch (Exception e) {
-                    msg = "NAS 服务连接失败：" + e.getMessage()
-                            + "。请确认飞牛 .fpk 服务已安装启动、18787 端口可达";
+                    msg = "❌ " + syncNetError(e);
                 }
                 String m = msg;
-                uiHandler.post(() -> dialog().setTitle("NAS 连接测试")
+                uiHandler.post(() -> { if (activityAlive()) dialog().setTitle("NAS 连接测试")
                         .setMessage(m)
-                        .setPositiveButton("知道了", null).show());
+                        .setPositiveButton("知道了", null).show(); });
                 return;
             }
             try {
                 int code = webdav("PROPFIND", nasBaseUrl(), null, null);
                 if (code == 207 || code == 200 || code == 404) {
-                    msg = "连接成功（" + nasBaseUrl() + "，HTTP " + code + "）"
-                            + (code == 404 ? "，同步目录尚不存在，上传时自动创建" : "");
-                } else if (code == 401 || code == 403) {
-                    msg = "NAS 拒绝登录（HTTP " + code
-                            + "）：请检查账号密码，并确认已开启 WebDAV 服务";
+                    msg = "✅ 连接正常（" + nasBaseUrl() + "）"
+                            + (code == 404 ? "，同步目录尚不存在，同步时自动创建" : "");
                 } else {
-                    msg = "NAS 返回 HTTP " + code + "，请检查地址/端口/路径";
+                    msg = "❌ " + syncHttpError(code);
                 }
             } catch (Exception e) {
                 // 5005 HTTP unreachable -> try 5006 HTTPS (fnOS/Synology).
@@ -4189,25 +5468,39 @@ public class MainActivity extends Activity {
                 if (alt != null) {
                     prefs.edit().putBoolean("nasHttps", true)
                             .putInt("nasPort", 5006).apply();
-                    msg = "HTTP 5005 不通，已自动切换 HTTPS 5006 并连接成功（"
+                    msg = "✅ HTTP 5005 不通，已自动切换 HTTPS 5006 并连接成功（"
                             + alt + "）";
                 } else {
-                    msg = "连接失败：" + e.getMessage()
-                            + "。请确认 WebDAV 已开启、端口 5005/5006 可达";
+                    msg = "❌ " + syncNetError(e)
+                            + "（WebDAV 需先在 NAS 开启，端口 5005/5006）";
                 }
             }
             String finalMsg = msg;
-            uiHandler.post(() -> dialog().setTitle("NAS 连接测试")
+            uiHandler.post(() -> { if (activityAlive()) dialog().setTitle("NAS 连接测试")
                     .setMessage(finalMsg)
-                    .setPositiveButton("知道了", null).show());
+                    .setPositiveButton("知道了", null).show(); });
         }).start();
     }
 
     private void touchSync() {
         if (!applyingSync && prefs != null) {
-            prefs.edit().putLong("syncLocalUpdatedAt",
-                    System.currentTimeMillis()).apply();
+            // Do NOT bump syncLocalUpdatedAt here: it is the last-sync
+            // watermark for remote-newer detection, and stamping local
+            // edits into it made a newer remote file look older, so
+            // auto-sync overwrote it. Local edits are detected by the
+            // sync signature instead. Sync soon (debounced).
+            scheduleAutoSyncSoon(20_000);
         }
+    }
+
+    private final Runnable autoSyncSoon = this::nasAutoSync;
+    private long lastAutoSyncAttemptAt;
+
+    /** Debounced auto-sync trigger (data change / resume). */
+    private void scheduleAutoSyncSoon(long delayMs) {
+        if (prefs == null || !prefs.getBoolean("nasAutoSync", true)) return;
+        uiHandler.removeCallbacks(autoSyncSoon);
+        uiHandler.postDelayed(autoSyncSoon, delayMs);
     }
 
     /**
@@ -4221,6 +5514,12 @@ public class MainActivity extends Activity {
         root.put("syncVersion", 1);
         root.put("updatedAt", System.currentTimeMillis());
         root.put("device", "android");
+        String model = android.os.Build.MODEL == null
+                ? "" : android.os.Build.MODEL.trim();
+        if (!model.isEmpty()) {
+            root.put("deviceName",
+                    model.length() > 64 ? model.substring(0, 64) : model);
+        }
         JSONArray arr = new JSONArray();
         for (Account a : accounts) {
             JSONArray tags = new JSONArray();
@@ -4274,6 +5573,7 @@ public class MainActivity extends Activity {
             JSONObject o = new JSONObject(plain);
             o.remove("updatedAt");
             o.remove("device");
+            o.remove("deviceName");
             o.remove("sessions");
             java.security.MessageDigest md =
                     java.security.MessageDigest.getInstance("SHA-256");
@@ -4343,7 +5643,15 @@ public class MainActivity extends Activity {
             cm.setAcceptCookie(true);
             // query URL -> assumed cookie domain
             LinkedHashMap<String, String> queries = new LinkedHashMap<>();
-            queries.put(a.homeUrl(), a.cookieDomain());
+            String assumed = a.cookieDomain();
+            if (assumed == null || assumed.isEmpty()) {
+                try {
+                    String host = Uri.parse(a.homeUrl()).getHost();
+                    assumed = host == null ? "" : "." + (host.startsWith("www.")
+                            ? host.substring(4) : host);
+                } catch (Exception ignored) { assumed = ""; }
+            }
+            if (!assumed.isEmpty()) queries.put(a.homeUrl(), assumed);
             for (String domain : allowedCookieDomains(a)) {
                 String base = domain.startsWith(".")
                         ? domain.substring(1) : domain;
@@ -4480,13 +5788,14 @@ public class MainActivity extends Activity {
                     String domain = c.optString("domain", "")
                             .trim().toLowerCase(Locale.ROOT);
                     if (name.isEmpty() || name.length() > SessionSync.MAX_NAME
+                            || value.isEmpty()
                             || value.length() > SessionSync.MAX_VALUE) {
                         continue;
                     }
                     if (!SessionSync.domainAllowed(domain, allowed)) continue;
                     long expires = c.optLong("expires",
                             c.optLong("expirationDate", 0));
-                    if (expires > 0 && expires <= nowSec) continue;
+                    if (SessionSync.isExpired(expires, nowSec)) continue;
                     String path = c.optString("path", "/");
                     if (!path.startsWith("/")) path = "/";
                     String host = domain.startsWith(".")
@@ -4494,8 +5803,7 @@ public class MainActivity extends Activity {
                     cm.setCookie("https://" + host + path,
                             SessionSync.cookieSetString(name, value, domain,
                                     path,
-                                    expires > 0 ? expires
-                                            : nowSec + 180L * 24 * 3600,
+                                    SessionSync.clampExpires(expires, nowSec),
                                     c.optBoolean("secure", true),
                                     c.optBoolean("httpOnly", false),
                                     c.optString("sameSite", "")));
@@ -4534,6 +5842,7 @@ public class MainActivity extends Activity {
         if (ls == null || view == null || view.getUrl() == null) return;
         try {
             Uri current = Uri.parse(view.getUrl());
+            if (!"https".equals(current.getScheme())) return;
             String origin = current.getScheme() + "://" + current.getHost()
                     + (current.getPort() > 0 ? ":" + current.getPort() : "");
             for (int i = 0; i < ls.length(); i++) {
@@ -4543,7 +5852,8 @@ public class MainActivity extends Activity {
                     continue;
                 }
                 JSONObject items = entry.optJSONObject("items");
-                if (items == null) return;
+                if (items == null || items.length() > 200
+                        || items.toString().length() > 262144) return;
                 view.evaluateJavascript(
                         "(function(){var items=" + items.toString() + ";"
                                 + "try{for(var k in items){"
@@ -4629,16 +5939,21 @@ public class MainActivity extends Activity {
     private void nasUpload() { nasUpload(false); }
 
     private void nasUpload(boolean auto) {
+        if (syncTransferRunning) {
+            if (!auto) toast("同步进行中，请稍候");
+            return;
+        }
         if (!nasConfigured()) {
             if (!auto) { toast("请先完成 NAS 同步设置"); nasSettings(); }
             return;
         }
-        String syncPass = decryptPref("syncPassEnc");
+        String syncPass = decryptPref("syncPassEnc").trim();
         if (syncPass.length() < 8) {
             if (!auto) { toast("请先设置同步密码（至少 8 位）"); nasSettings(); }
             return;
         }
         if (!auto) toast("正在上传同步到 NAS…");
+        syncTransferRunning = true;
         // localStorage (live views) + cookies collected on UI thread,
         // encryption + network on a worker thread.
         collectLocalStorage(lsByAccount -> {
@@ -4666,11 +5981,19 @@ public class MainActivity extends Activity {
                         prefs.edit().putString("syncSignature", syncSignature())
                                 .putLong("syncLocalUpdatedAt", updatedAt)
                                 .putLong("lastBackupAt", System.currentTimeMillis())
+                                .putString("syncLastDevice", "android")
+                                .putString("syncLastError", "")
+                                .putLong("syncNextRetryAt", 0)
                                 .apply();
+                        autoSyncFailures = 0;
                         uiHandler.post(() -> {
                             markSessionsUploaded(sessions);
-                            if (!auto) {
-                                toast("已上传同步到 NAS（" + accounts.size()
+                            if (!auto || syncFeedbackPending) {
+                                syncFeedbackPending = false;
+                                toast("已同步 " + new java.text.SimpleDateFormat(
+                                        "HH:mm", Locale.getDefault())
+                                        .format(new java.util.Date())
+                                        + "（" + accounts.size()
                                         + " 个账号"
                                         + (sessions.length() > 0
                                                 ? "，含 " + sessions.length()
@@ -4678,15 +6001,37 @@ public class MainActivity extends Activity {
                                         + "）");
                             }
                         });
-                    } else if (!auto) {
-                        int finalCode = code;
-                        uiHandler.post(() -> toast("上传失败：NAS 返回 HTTP "
-                                + finalCode + "，请测试连接检查设置"));
+                    } else if (code == 412) {
+                        // Another device uploaded since our last GET:
+                        // merge theirs in, then upload the union.
+                        prefs.edit().putString("syncLastError",
+                                "远端刚被其他设备更新，正在合并后重试").apply();
+                        uiHandler.post(() -> {
+                            if (!auto) toast("远端已更新，正在合并后重新上传…");
+                            // Force one merge round even if auto-sync
+                            // is off, so the manual upload completes.
+                            uiHandler.postDelayed(() -> nasAutoSync(true),
+                                    1_000);
+                        });
+                    } else {
+                        prefs.edit().putString("syncLastError",
+                                syncHttpError(code)).apply();
+                        if (!auto || syncFeedbackPending) {
+                            syncFeedbackPending = false;
+                            int finalCode = code;
+                            uiHandler.post(() -> toast("同步失败："
+                                    + syncHttpError(finalCode)));
+                        }
                     }
                 } catch (Exception e) {
-                    if (!auto) {
-                        uiHandler.post(() -> toast("上传失败：" + e.getMessage()));
+                    prefs.edit().putString("syncLastError",
+                            syncNetError(e)).apply();
+                    if (!auto || syncFeedbackPending) {
+                        syncFeedbackPending = false;
+                        uiHandler.post(() -> toast("同步失败：" + syncNetError(e)));
                     }
+                } finally {
+                    syncTransferRunning = false;
                 }
             }).start();
         });
@@ -4715,10 +6060,12 @@ public class MainActivity extends Activity {
     }
 
     private void nasDownload() {
+        if (syncTransferRunning) { toast("同步进行中，请稍候"); return; }
         if (!nasConfigured()) { toast("请先完成 NAS 同步设置"); nasSettings(); return; }
-        String syncPass = decryptPref("syncPassEnc");
+        String syncPass = decryptPref("syncPassEnc").trim();
         if (syncPass.length() < 8) { toast("请先设置同步密码（至少 8 位）"); nasSettings(); return; }
         toast("正在从 NAS 下载同步…");
+        syncTransferRunning = true;
         new Thread(() -> {
             try {
                 StringBuilder sb = new StringBuilder();
@@ -4727,11 +6074,12 @@ public class MainActivity extends Activity {
                         : webdav("GET", nasFileUrl(), null, sb);
                 if (code == 404) {
                     uiHandler.post(() -> toast(
-                            "NAS 上还没有同步文件，先在任一设备上传一次"));
+                            "NAS 上还没有同步文件。怎么办：先在任一台设备填好三项"
+                                    + "并保存同步，再回来这台保存。"));
                     return;
                 }
                 if (code < 200 || code >= 300) {
-                    uiHandler.post(() -> toast("下载失败：NAS 返回 HTTP " + code));
+                    uiHandler.post(() -> toast("同步失败：" + syncHttpError(code)));
                     return;
                 }
                 String plain = decryptBackup(sb.toString(), syncPass);
@@ -4755,29 +6103,35 @@ public class MainActivity extends Activity {
                     }
                 });
             } catch (Exception e) {
-                uiHandler.post(() -> toast(
-                        "下载失败：同步密码错误或文件损坏（" + e.getMessage() + "）"));
+                uiHandler.post(() -> toast("同步失败：" + SYNC_PASSWORD_ERROR));
+            } finally {
+                syncTransferRunning = false;
             }
         }).start();
     }
 
     private boolean autoSyncRunning;
+    private int autoSyncFailures;
+    private volatile boolean syncTransferRunning;
 
     /**
-     * Auto-sync (pref nasAutoSync, default off): remote newer and no
+     * Auto-sync (pref nasAutoSync, default on): remote newer and no
      * local edits -> download-merge (incl. opted-in login states,
      * notified by toast); local edits or a changed session -> upload.
      * Silent on no-op/failure; never pops a conflict dialog.
      */
-    private void nasAutoSync() {
-        if (autoSyncRunning || prefs == null
-                || !prefs.getBoolean("nasAutoSync", false)
+    private void nasAutoSync() { nasAutoSync(false); }
+
+    private void nasAutoSync(boolean force) {
+        if (autoSyncRunning || syncTransferRunning || prefs == null
+                || (!force && !prefs.getBoolean("nasAutoSync", true))
                 || !nasConfigured()) {
             return;
         }
-        String syncPass = decryptPref("syncPassEnc");
+        String syncPass = decryptPref("syncPassEnc").trim();
         if (syncPass.length() < 8) return;
         autoSyncRunning = true;
+        lastAutoSyncAttemptAt = System.currentTimeMillis();
         new Thread(() -> {
             try {
                 StringBuilder sb = new StringBuilder();
@@ -4788,39 +6142,113 @@ public class MainActivity extends Activity {
                     uiHandler.post(() -> nasUpload(true));
                     return;
                 }
-                if (code < 200 || code >= 300) return;
-                JSONObject root = new JSONObject(
-                        decryptBackup(sb.toString(), syncPass));
+                if (code < 200 || code >= 300) {
+                    // Auth/conflict will not fix themselves: surface in
+                    // the sync menu, retry only transient failures.
+                    prefs.edit().putString("syncLastError",
+                            syncHttpError(code)).apply();
+                    if (syncFeedbackPending) {
+                        syncFeedbackPending = false;
+                        uiHandler.post(() -> toast("同步失败："
+                                + syncHttpError(code)));
+                    }
+                    if (SessionSync.isRetryableStatus(code)) {
+                        scheduleAutoSyncRetry();
+                    }
+                    return;
+                }
+                JSONObject root;
+                try {
+                    root = new JSONObject(
+                            decryptBackup(sb.toString(), syncPass));
+                } catch (Exception decryptError) {
+                    prefs.edit().putString("syncLastError",
+                            SYNC_PASSWORD_ERROR)
+                            .putLong("syncNextRetryAt", 0).apply();
+                    if (syncFeedbackPending) {
+                        syncFeedbackPending = false;
+                        uiHandler.post(() -> toast("同步失败："
+                                + SYNC_PASSWORD_ERROR));
+                    }
+                    return;
+                }
                 long remoteAt = root.optLong("updatedAt", 0);
                 long localAt = prefs.getLong("syncLocalUpdatedAt", 0);
                 String knownSig = prefs.getString("syncSignature", "");
-                boolean localChanged = !knownSig.isEmpty()
-                        && !knownSig.equals(syncSignature());
+                boolean localChanged = (!knownSig.isEmpty()
+                        && !knownSig.equals(syncSignature()));
                 uiHandler.post(() -> {
-                    if (remoteAt > localAt && !localChanged) {
+                    boolean sessionChanged = sessionsChangedSinceUpload();
+                    int plan = SessionSync.planAutoSync(true, remoteAt,
+                            localAt, localChanged || sessionChanged);
+                    if (plan == SessionSync.PLAN_DOWNLOAD) {
                         applySync(root, remoteAt);
-                    } else if (localChanged
-                            || sessionsChangedSinceUpload()) {
+                    } else if (plan == SessionSync.PLAN_MERGE_UPLOAD) {
+                        // Both sides changed: merge remote in (local
+                        // notebook/settings kept), then upload union.
+                        applySync(root, remoteAt, true);
                         nasUpload(true);
+                    } else if (plan == SessionSync.PLAN_UPLOAD) {
+                        nasUpload(true);
+                    } else {
+                        if (!prefs.getString("syncLastError", "").isEmpty()) {
+                            prefs.edit().putString("syncLastError", "")
+                                    .putLong("syncNextRetryAt", 0).apply();
+                            autoSyncFailures = 0;
+                        }
+                        if (syncFeedbackPending) {
+                            syncFeedbackPending = false;
+                            toast("已同步 " + new java.text.SimpleDateFormat(
+                                    "HH:mm", Locale.getDefault())
+                                    .format(new java.util.Date())
+                                    + "，已经是最新");
+                        }
                     }
                 });
-            } catch (Exception ignored) {
-                // Auto-sync stays silent; manual sync surfaces errors.
+            } catch (Exception e) {
+                prefs.edit().putString("syncLastError",
+                        syncNetError(e)).apply();
+                if (syncFeedbackPending) {
+                    syncFeedbackPending = false;
+                    uiHandler.post(() -> toast("同步失败：" + syncNetError(e)));
+                }
+                scheduleAutoSyncRetry();
             } finally {
                 autoSyncRunning = false;
             }
         }).start();
     }
 
+    /** Backoff retry after a transient auto-sync failure (1m→15m). */
+    private void scheduleAutoSyncRetry() {
+        autoSyncFailures++;
+        long delay = Math.min(60_000L << Math.min(autoSyncFailures - 1, 4),
+                15 * 60_000L);
+        prefs.edit().putLong("syncNextRetryAt",
+                System.currentTimeMillis() + delay).apply();
+        uiHandler.removeCallbacks(autoSyncSoon);
+        uiHandler.postDelayed(autoSyncSoon, delay);
+    }
+
     private final Runnable autoSyncTick = new Runnable() {
         @Override public void run() {
             nasAutoSync();
-            uiHandler.postDelayed(this, 30 * 60_000L);
+            uiHandler.postDelayed(this, 5 * 60_000L);
         }
     };
 
     /** Merge by id; remote fields win for matched accounts. */
     private void applySync(JSONObject root, long remoteAt) {
+        applySync(root, remoteAt, false);
+    }
+
+    /**
+     * Merge; when preserveLocal (both sides changed), the local
+     * notebook and settings are kept and the union is uploaded after,
+     * so neither side's edits are silently overwritten.
+     */
+    private void applySync(JSONObject root, long remoteAt,
+                           boolean preserveLocal) {
         applyingSync = true;
         try {
             int added = 0, updated = 0;
@@ -4829,25 +6257,35 @@ public class MainActivity extends Activity {
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject o = arr.optJSONObject(i);
                     if (o == null) continue;
-                    String id = o.optString("id", "");
-                    if (id.isEmpty()) continue;
+                    String id = o.optString("id", "").trim();
+                    if (id.isEmpty() || id.length() > 128) continue;
+                    String remotePlatform = o.optString("platform", "muse");
+                    if (!isKnownPlatform(remotePlatform)) {
+                        remotePlatform = "muse";
+                    }
                     Account a = findAccount(id);
                     if (a == null) {
-                        a = new Account(id, o.optString("name", "好友"),
-                                o.optString("platform", "muse"),
-                                "custom".equals(o.optString("platform"))
-                                        ? o.optString("url", "") : "");
+                        a = new Account(id, "好友", remotePlatform,
+                                "custom".equals(remotePlatform)
+                                        ? sanitizeCustomUrl(
+                                                o.optString("url", "")) : "");
                         accounts.add(a);
                         added++;
                     } else {
                         updated++;
                     }
-                    a.name = o.optString("name", a.name);
-                    a.platform = o.optString("platform", a.platform);
+                    String remoteName = o.optString("name", a.name).trim();
+                    if (!remoteName.isEmpty()) {
+                        a.name = remoteName.length() > 64
+                                ? remoteName.substring(0, 64) : remoteName;
+                    }
+                    a.platform = remotePlatform;
                     // Built-in platforms ignore url (homeUrl); only
                     // custom sites take the remote URL.
                     if ("custom".equals(a.platform)) {
-                        a.url = o.optString("url", a.url);
+                        String cleanUrl = sanitizeCustomUrl(
+                                o.optString("url", a.url));
+                        if (!cleanUrl.isEmpty()) a.url = cleanUrl;
                     }
                     a.pinned = o.optBoolean("pinned", a.pinned);
                     Object tagsRaw = o.opt("tags");
@@ -4858,11 +6296,15 @@ public class MainActivity extends Activity {
                             if (tb.length() > 0) tb.append(",");
                             tb.append(tagArr.optString(t));
                         }
-                        a.tags = tb.toString();
+                        a.tags = Features18.joinTags(
+                                Features18.parseTags(tb.toString()));
                     } else if (tagsRaw instanceof String) {
-                        a.tags = (String) tagsRaw;
+                        a.tags = Features18.joinTags(
+                                Features18.parseTags((String) tagsRaw));
                     }
-                    a.note = o.optString("note", a.note);
+                    String remoteNote = o.optString("note", a.note);
+                    a.note = remoteNote.length() > 2000
+                            ? remoteNote.substring(0, 2000) : remoteNote;
                     if (o.has("syncLoginState")) {
                         a.syncLoginState = o.optBoolean("syncLoginState",
                                 a.syncLoginState);
@@ -4902,7 +6344,7 @@ public class MainActivity extends Activity {
                 }
                 saveJsonArrayPref("phrases18", local);
             }
-            Object notebook = root.opt("notebook");
+            Object notebook = preserveLocal ? null : root.opt("notebook");
             if (notebook instanceof String
                     && !((String) notebook).isEmpty()) {
                 try (FileOutputStream out =
@@ -4931,14 +6373,32 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) { }
                 }
             }
-            JSONObject settings = root.optJSONObject("settings");
+            JSONObject settings = preserveLocal
+                    ? null : root.optJSONObject("settings");
+            boolean recreateForSettings = false;
             if (settings != null) {
                 android.content.SharedPreferences.Editor ed = prefs.edit();
                 if (settings.has("theme")) {
-                    ed.putString("theme", settings.optString("theme", "system"));
+                    String theme = settings.optString("theme", "system");
+                    if (!"dark".equals(theme) && !"light".equals(theme)) {
+                        theme = "system";
+                    }
+                    if (!theme.equals(prefs.getString("theme", "system"))) {
+                        recreateForSettings = true;
+                    }
+                    ed.putString("theme", theme);
+                }
+                if (settings.has("fontScale")) {
+                    double fs = settings.optDouble("fontScale", 1.0);
+                    if (Double.isFinite(fs) && fs >= 0.85 && fs <= 1.28
+                            && Math.abs(fs - fontScale) > 0.001) {
+                        ed.putFloat("fontScale", (float) fs);
+                        recreateForSettings = true;
+                    }
                 }
                 if (settings.has("sortMode")) {
-                    ed.putInt("sortMode", settings.optInt("sortMode", 0));
+                    ed.putInt("sortMode", Math.max(0, Math.min(3,
+                            settings.optInt("sortMode", 0))));
                 }
                 if (settings.has("keepaliveCap")) {
                     maxLiveWebViews = Math.max(1, Math.min(3,
@@ -4954,12 +6414,33 @@ public class MainActivity extends Activity {
             int[] sessionSkipped = {0};
             List<String> sessionsApplied = applySessions(root, sessionSkipped);
             saveAccounts();
-            prefs.edit().putString("syncSignature", syncSignature())
-                    .putLong("syncLocalUpdatedAt",
-                            Math.max(remoteAt, System.currentTimeMillis()))
+            // On a merge (preserveLocal) the union still has to be
+            // uploaded: keep the old signature/watermark so a failed
+            // upload is retried instead of looking already-synced.
+            android.content.SharedPreferences.Editor syncEd = prefs.edit();
+            if (!preserveLocal) {
+                syncEd.putString("syncSignature", syncSignature())
+                        .putLong("syncLocalUpdatedAt",
+                                Math.max(remoteAt,
+                                        System.currentTimeMillis()));
+            }
+            syncEd.putString("syncLastDevice",
+                            root.optString("deviceName",
+                                    root.optString("device", "")))
+                    .putString("syncLastError", "")
+                    .putLong("syncNextRetryAt", 0)
                     .apply();
+            autoSyncFailures = 0;
             refreshAll();
-            toast("同步完成：新增 " + added + " 个账号，更新 " + updated + " 个"
+            if (recreateForSettings && activityAlive()) {
+                // Theme/font from another device: rebuild surfaces
+                // (state restore lands back on the same tab/account).
+                uiHandler.postDelayed(this::recreate, 600);
+            }
+            syncFeedbackPending = false;
+            toast("已同步 " + new java.text.SimpleDateFormat("HH:mm",
+                    Locale.getDefault()).format(new java.util.Date())
+                    + "：新增 " + added + " 个账号，更新 " + updated + " 个"
                     + (sessionsApplied.isEmpty() ? ""
                             : "，已同步登录状态：" + String.join("、",
                                     sessionsApplied) + "（打开即已登录）")
@@ -4968,7 +6449,7 @@ public class MainActivity extends Activity {
                                     + " 个登录状态未应用：本机更新或未开启）"
                             : ""));
         } catch (Exception e) {
-            toast("同步合并失败：" + e.getMessage());
+            toast("同步失败：" + SYNC_PASSWORD_ERROR);
         } finally {
             applyingSync = false;
         }
@@ -4986,6 +6467,8 @@ public class MainActivity extends Activity {
 
     private void showBottomSheet(String title, String[] labels, int[] dangerIndexes,
                                  int[] disabledIndexes, Runnable[] actions) {
+        if (labels == null || actions == null || labels.length == 0
+                || !activityAlive()) return;
         Dialog dialog = new Dialog(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -5028,7 +6511,9 @@ public class MainActivity extends Activity {
             if (!isDisabled) {
                 row.setOnClickListener(v -> {
                     dialog.dismiss();
-                    if (actions[idx] != null) actions[idx].run();
+                    if (idx < actions.length && actions[idx] != null) {
+                        actions[idx].run();
+                    }
                 });
             }
             sheet.addView(row);
@@ -5076,6 +6561,8 @@ public class MainActivity extends Activity {
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.WRAP_CONTENT);
         }
+        // 取消 row must clear the navigation bar (see applySheetInsets).
+        applySheetInsets(dialog, col, 0, 0, 0, 0);
         dialog.show();
     }
 
@@ -5192,6 +6679,70 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------- WebViews
 
+    /** Dark-page CSS injected when the APP is dark (forced dark on a
+     *  light system included): declares color-scheme so scrollbars /
+     *  form controls / sites keying off it go dark, and paints html/body
+     *  #111 so light-only pages (and the pre-paint gap) never flash
+     *  white. Idempotent: re-injection reuses the same <style>. */
+    private static final String DARK_CSS_SCRIPT =
+            "(function(){try{if(/(^|\\.)(challenges\\.cloudflare\\.com|hcaptcha\\.com|recaptcha\\.net)$/i.test(location.hostname))return;"
+            + "var id='ai-pro-dark-css';"
+            + "var st=document.getElementById(id);"
+            + "if(!st){st=document.createElement('style');st.id=id;"
+            + "(document.head||document.documentElement).appendChild(st);}"
+            + "st.textContent=':root{color-scheme:dark!important}'"
+            + "+'html,body{background-color:#111111!important}';"
+            + "var m=document.querySelector('meta[name=color-scheme]');"
+            + "if(!m){m=document.createElement('meta');m.name='color-scheme';"
+            + "(document.head||document.documentElement).appendChild(m);}"
+            + "m.content='dark';"
+            + "}catch(e){}})();";
+
+    private void injectDarkCss(WebView view) {
+        if (!isDark || view == null) return; // light mode untouched
+        try { view.evaluateJavascript(DARK_CSS_SCRIPT, null); }
+        catch (Exception ignored) { }
+    }
+
+    /** Apply the app theme to a WebView: dark surface + forced/algorithmic
+     *  darkening in dark mode, everything explicitly off in light mode.
+     *  Theme switches recreate() the activity (and a system night toggle
+     *  recreates via uiMode not being in configChanges), so fresh views
+     *  pick this up at creation; re-applying to an existing view is
+     *  cheap and covers any path where isDark changed underneath it. */
+    @SuppressLint("RequiresFeature")
+    private void applyWebViewTheme(WebView w) {
+        // Painted before the page loads: kills the white flash.
+        w.setBackgroundColor(isDark ? Color.parseColor("#111111") : Color.WHITE);
+        WebSettings s = w.getSettings();
+        try {
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.ALGORITHMIC_DARKENING)) {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, isDark);
+            }
+        } catch (Exception ignored) { }
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+                // FORCE_DARK_ON (not AUTO): app-forced dark on a light
+                // system must darken the page too.
+                WebSettingsCompat.setForceDark(s, isDark
+                        ? WebSettingsCompat.FORCE_DARK_ON
+                        : WebSettingsCompat.FORCE_DARK_OFF);
+            }
+        } catch (Exception ignored) { }
+        try {
+            if (isDark && WebViewFeature.isFeatureSupported(
+                    WebViewFeature.FORCE_DARK_STRATEGY)) {
+                // Prefer the site's own dark theme (Muse/ChatGPT/...)
+                // over user-agent algorithmic inversion; inversion is
+                // only the fallback for light-only pages.
+                WebSettingsCompat.setForceDarkStrategy(s,
+                        WebSettingsCompat
+                                .DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING);
+            }
+        } catch (Exception ignored) { }
+    }
+
     private WebView obtainWebView(Account account) {
         return obtainWebView(account, null);
     }
@@ -5199,18 +6750,28 @@ public class MainActivity extends Activity {
     @SuppressLint("RequiresFeature")
     private WebView obtainWebView(Account account, String restoreUrl) {
         WebView existing = liveViews.get(account.id);
-        if (existing != null) return existing;
+        if (existing != null) {
+            applyUserAgent(existing, account);
+            existing.getSettings().setMixedContentMode(
+                    "gemini".equals(account.platform)
+                            ? WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            applyWebViewTheme(existing);
+            injectDarkCss(existing);
+            return existing;
+        }
 
         WebView w = new WebView(this);
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             // Must set the profile before any load.
-            WebViewCompat.setProfile(w, "muse-acct-" + account.id);
+            WebViewCompat.setProfile(w, profileName(account));
         }
         WebSettings s = w.getSettings();
-        // Proper Chrome mobile UA (strip "; wv" WebView marker): Google /
-        // Gemini login blocks embedded-WebView UAs.
-        s.setUserAgentString(account.desktopUa ? DESKTOP_UA : mobileChromeUa(w));
-        s.setTextZoom(account.zoomPercent);
+        // Clean Chrome UA + matching client hints (see applyUserAgent):
+        // Google/Gemini login and Cloudflare verification reject
+        // embedded-WebView identities.
+        applyUserAgent(w, account);
+        s.setTextZoom(Math.max(50, Math.min(250, account.zoomPercent)));
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
         s.setLoadWithOverviewMode(true);
@@ -5228,6 +6789,7 @@ public class MainActivity extends Activity {
                 ? WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         applyCacheSettings(w);
+        applyWebViewTheme(w); // before loadUrl: no white flash in dark
         w.setFocusable(true);
         w.setFocusableInTouchMode(true);
         // New-reply bridge: page script reports assistant-reply activity;
@@ -5235,7 +6797,7 @@ public class MainActivity extends Activity {
         w.addJavascriptInterface(new ReplyBridge(account.id), "AiProBridge");
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                ProfileStore.getInstance().getOrCreateProfile("muse-acct-" + account.id)
+                ProfileStore.getInstance().getOrCreateProfile(profileName(account))
                         .getCookieManager().setAcceptThirdPartyCookies(w, true);
             } else {
                 CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
@@ -5247,12 +6809,18 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                injectDarkCss(view);
                 view.evaluateJavascript(IDENTITY_HOOK_SCRIPT, null);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                // Persist this profile's cookies now (login / verification
+                // clearance) instead of hoping for a clean shutdown.
+                try { cookieManagerFor(account).flush(); }
+                catch (Exception ignored) { }
+                injectDarkCss(view); // head/body now exist for sure
                 persistLiveSession();
                 if (webProgress != null && account.id.equals(activeId)) {
                     webProgress.setVisibility(View.GONE);
@@ -5273,6 +6841,7 @@ public class MainActivity extends Activity {
             public void doUpdateVisitedHistory(WebView view, String url,
                     boolean isReload) {
                 super.doUpdateVisitedHistory(view, url, isReload);
+                injectDarkCss(view); // SPA route swaps can drop the style
                 persistLiveSession();
                 // SPA login transition (login page -> app page, no reload).
                 if (isLoginUrl(account, url)) applyNotLoggedIn(account);
@@ -5284,8 +6853,11 @@ public class MainActivity extends Activity {
                                         android.webkit.WebResourceError error) {
                 super.onReceivedError(view, req, error);
                 if (req.isForMainFrame()) {
-                    if (webProgress != null) webProgress.setVisibility(View.GONE);
-                    if (inWebView && account.id.equals(activeId)) {
+                    if (webProgress != null && account.id.equals(activeId)) {
+                        webProgress.setVisibility(View.GONE);
+                    }
+                    if (activityAlive() && inWebView
+                            && account.id.equals(activeId)) {
                         dialog().setTitle("页面加载失败")
                                 .setMessage("「" + displayName(account)
                                         + "」页面没加载出来，请检查网络后重试。")
@@ -5317,26 +6889,7 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
-                String scheme = req.getUrl().getScheme();
-                // https/http stay in this account profile — including
-                // accounts.google.com login, gemini.google.com/app,
-                // NotebookLM/Gems redirects. Never bounce to a browser
-                // (that would lose the account isolation).
-                if ("https".equals(scheme) || "http".equals(scheme)) return false;
-                if ("intent".equals(scheme)) {
-                    try {
-                        Intent parsed = Intent.parseUri(
-                                req.getUrl().toString(), Intent.URI_INTENT_SCHEME);
-                        String fallback = parsed.getStringExtra(
-                                "browser_fallback_url");
-                        if (fallback != null) { view.loadUrl(fallback); return true; }
-                    } catch (Exception ignored) { }
-                    return true;
-                }
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, req.getUrl()));
-                } catch (Exception ignored) { }
-                return true;
+                return handleOverrideUrl(view, req);
             }
         });
         w.setWebChromeClient(new WebChromeClient() {
@@ -5360,47 +6913,13 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
-                runOnUiThread(() -> dialog()
-                        .setTitle("网页请求设备权限")
-                        .setMessage("「" + account.platformLabel() + "」页面请求使用："
-                                + permissionLabels(request.getResources())
-                                + "\n仅在你确认后授予当前页面。")
-                        .setPositiveButton("允许", (d, w2) -> request.grant(request.getResources()))
-                        .setNegativeButton("拒绝", (d, w2) -> request.deny())
-                        .setOnCancelListener(d -> request.deny())
-                        .show());
+                handleWebPermission(account, request);
             }
 
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog,
                                           boolean isUserGesture, android.os.Message resultMsg) {
-                // OAuth popups: load in the same account view so the login
-                // flow stays inside this account's profile.
-                WebView popup = new WebView(MainActivity.this);
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    WebViewCompat.setProfile(popup, "muse-acct-" + account.id);
-                }
-                popup.getSettings().setJavaScriptEnabled(true);
-                popup.getSettings().setDomStorageEnabled(true);
-                popup.getSettings().setUserAgentString(
-                        account.desktopUa ? DESKTOP_UA : mobileChromeUa(popup));
-                applyCacheSettings(popup);
-                try {
-                    cookieManagerFor(account)
-                            .setAcceptThirdPartyCookies(popup, true);
-                } catch (Exception ignored) { }
-                popup.setWebViewClient(new WebViewClient() {
-                    @Override
-                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                        view.loadUrl(r.getUrl().toString());
-                        return true;
-                    }
-                });
-                WebView.WebViewTransport transport =
-                        (WebView.WebViewTransport) resultMsg.obj;
-                transport.setWebView(popup);
-                resultMsg.sendToTarget();
-                return true;
+                return openPopupWindow(account, resultMsg);
             }
         });
 
@@ -5411,26 +6930,17 @@ public class MainActivity extends Activity {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 WebViewCompat.addDocumentStartJavaScript(w, IDENTITY_HOOK_SCRIPT,
                         Collections.singleton("*"));
+                if (isDark) {
+                    // Pre-paint dark surface; onPageStarted/Finished
+                    // re-inject for WebViews without document-start.
+                    WebViewCompat.addDocumentStartJavaScript(w, DARK_CSS_SCRIPT,
+                            Collections.singleton("*"));
+                }
             }
         } catch (Exception ignored) { }
-        w.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
-            try {
-                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-                req.setMimeType(mimeType);
-                req.addRequestHeader("User-Agent", userAgent);
-                String cookies = cookieManagerFor(account).getCookie(url);
-                if (cookies != null) req.addRequestHeader("Cookie", cookies);
-                req.setTitle(URLUtil.guessFileName(url, contentDisposition, mimeType));
-                req.setNotificationVisibility(
-                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                        URLUtil.guessFileName(url, contentDisposition, mimeType));
-                DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-                if (dm != null) { dm.enqueue(req); toast("已开始下载到系统下载目录"); }
-            } catch (Exception e) {
-                toast("下载失败：" + e.getMessage());
-            }
-        });
+        w.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) ->
+                handleDownload(account, url, userAgent,
+                        contentDisposition, mimeType));
         liveViews.put(account.id, w);
         evictOverflow(account.id);
         String target = restoreUrl != null
@@ -5442,6 +6952,306 @@ public class MainActivity extends Activity {
         persistLiveSession();
         applyKeepAlive();
         return w;
+    }
+
+
+    private void handleDownload(Account account, String url,
+                                String userAgent, String contentDisposition,
+                                String mimeType) {
+        try {
+            if (url == null || !(url.startsWith("https://")
+                    || url.startsWith("http://"))) {
+                toast("该下载链接无法直接下载（blob/data 链接请在页面内保存）");
+                return;
+            }
+            String fileName = URLUtil.guessFileName(
+                    url, contentDisposition, mimeType);
+            fileName = new File(fileName == null ? "download" : fileName)
+                    .getName();
+            if (fileName.isEmpty() || fileName.equals(".")
+                    || fileName.equals("..")) fileName = "download";
+            DownloadManager.Request req =
+                    new DownloadManager.Request(Uri.parse(url));
+            req.setMimeType(mimeType);
+            if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
+            String cookies = cookieManagerFor(account).getCookie(url);
+            if (cookies != null) req.addRequestHeader("Cookie", cookies);
+            req.setTitle(fileName);
+            req.setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir(
+                    Environment.DIRECTORY_DOWNLOADS, fileName);
+            DownloadManager dm = (DownloadManager)
+                    getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm != null) {
+                dm.enqueue(req);
+                toast("已开始下载到系统下载目录");
+            }
+        } catch (Exception e) {
+            toast("下载失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * Shared navigation policy for account views and their popups:
+     * http(s) stays inside this account's profile (incl. auth and
+     * verification hosts — bouncing to a browser would lose isolation
+     * and the opener relationship); intent:// uses its fallback; other
+     * schemes go to the system.
+     */
+    private boolean handleOverrideUrl(WebView view, WebResourceRequest req) {
+        String scheme = req.getUrl().getScheme();
+        if ("https".equals(scheme) || "http".equals(scheme)) return false;
+        if ("intent".equals(scheme)) {
+            try {
+                Intent parsed = Intent.parseUri(
+                        req.getUrl().toString(), Intent.URI_INTENT_SCHEME);
+                String fallback = parsed.getStringExtra("browser_fallback_url");
+                if (fallback != null && (fallback.startsWith("https://")
+                        || fallback.startsWith("http://"))) {
+                    view.loadUrl(fallback);
+                }
+            } catch (Exception ignored) { }
+            return true;
+        }
+        // Only benign external schemes leave the app; file/content/
+        // javascript/data/blob/aipro from page content are blocked.
+        if ("tel".equals(scheme) || "mailto".equals(scheme)
+                || "sms".equals(scheme) || "smsto".equals(scheme)
+                || "geo".equals(scheme) || "market".equals(scheme)) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, req.getUrl()));
+            } catch (Exception ignored) { }
+        }
+        return true;
+    }
+
+    /**
+     * window.open popup (OAuth / human verification): a real, visible
+     * child WebView in the SAME account profile, shown as an overlay.
+     * The old implementation never attached the popup to the window and
+     * hijacked every navigation into the opener via loadUrl — the user
+     * could not see or interact with the popup, window.opener /
+     * postMessage and the Referer were destroyed, and verification or
+     * OAuth flows that depend on them simply failed.
+     */
+    @SuppressLint("RequiresFeature")
+    private boolean openPopupWindow(Account account,
+                                    android.os.Message resultMsg) {
+        if (resultMsg == null || resultMsg.obj == null) return false;
+        if (popupOverlays.size() >= 3) {
+            toast("弹窗过多，请先关闭已有弹窗");
+            return false;
+        }
+        WebView popup = new WebView(MainActivity.this);
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            WebViewCompat.setProfile(popup, profileName(account));
+        }
+        WebSettings ps = popup.getSettings();
+        applyUserAgent(popup, account);
+        ps.setJavaScriptEnabled(true);
+        ps.setDomStorageEnabled(true);
+        ps.setDatabaseEnabled(true);
+        ps.setSupportMultipleWindows(true);
+        ps.setJavaScriptCanOpenWindowsAutomatically(true);
+        ps.setLoadWithOverviewMode(true);
+        ps.setUseWideViewPort(true);
+        ps.setMediaPlaybackRequiresUserGesture(true);
+        ps.setMixedContentMode("gemini".equals(account.platform)
+                ? WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        applyCacheSettings(popup);
+        applyWebViewTheme(popup);
+        try {
+            CookieManager cm = cookieManagerFor(account);
+            cm.setAcceptCookie(true);
+            cm.setAcceptThirdPartyCookies(popup, true);
+        } catch (Exception ignored) { }
+        popup.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v,
+                                                    WebResourceRequest r) {
+                return handleOverrideUrl(v, r);
+            }
+
+            @Override
+            public void onPageStarted(WebView v, String url, Bitmap favicon) {
+                super.onPageStarted(v, url, favicon);
+                injectDarkCss(v); // Hark/OAuth popup follows app dark too
+            }
+
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                super.onPageFinished(v, url);
+                injectDarkCss(v);
+                try { cookieManagerFor(account).flush(); }
+                catch (Exception ignored) { }
+            }
+        });
+        popup.setDownloadListener((url, userAgent, contentDisposition,
+                mimeType, contentLength) ->
+                handleDownload(account, url, userAgent,
+                        contentDisposition, mimeType));
+        popup.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog,
+                                          boolean isUserGesture,
+                                          android.os.Message msg) {
+                return openPopupWindow(account, msg);
+            }
+
+            @Override
+            public void onCloseWindow(WebView window) {
+                closePopupOverlay(window);
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view,
+                                             ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                return openFileChooser(callback, params);
+            }
+
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                handleWebPermission(account, request);
+            }
+        });
+        // Visible overlay on the stage, with a close affordance. The
+        // transport handshake below preserves window.opener.
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(isDark ? Color.parseColor("#111111")
+                : Color.WHITE);
+        overlay.addView(popup, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView close = new TextView(this);
+        close.setText("✕");
+        close.setTextSize(18);
+        close.setContentDescription("关闭弹窗");
+        close.setGravity(Gravity.CENTER);
+        close.setMinWidth(dp(48));
+        close.setMinHeight(dp(48));
+        close.setPadding(dp(14), dp(10), dp(14), dp(10));
+        close.setTextColor(isDark ? Color.WHITE : Color.BLACK);
+        close.setOnClickListener(v -> closePopupOverlay(popup));
+        FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        closeLp.gravity = Gravity.TOP | Gravity.END;
+        overlay.addView(close, closeLp);
+        overlay.setTag(popup);
+        popupOverlays.add(overlay);
+        if (stage != null) {
+            stage.addView(overlay, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        WebView.WebViewTransport transport =
+                (WebView.WebViewTransport) resultMsg.obj;
+        transport.setWebView(popup);
+        resultMsg.sendToTarget();
+        return true;
+    }
+
+    private void closePopupOverlay(WebView popup) {
+        for (int i = popupOverlays.size() - 1; i >= 0; i--) {
+            View overlay = popupOverlays.get(i);
+            if (overlay.getTag() == popup) {
+                popupOverlays.remove(i);
+                if (overlay.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) overlay.getParent()).removeView(overlay);
+                }
+            }
+        }
+        try { popup.stopLoading(); popup.destroy(); }
+        catch (Exception ignored) { }
+    }
+
+    private void closeAllPopups() {
+        while (!popupOverlays.isEmpty()) {
+            Object tag = popupOverlays.get(0).getTag();
+            if (tag instanceof WebView) closePopupOverlay((WebView) tag);
+            else popupOverlays.remove(0);
+        }
+    }
+
+    private PermissionRequest pendingWebPermission;
+    private static final int REQ_WEB_PERMISSION = 97;
+
+    /** WebView device permission: show origin + resources, then make
+     *  sure the matching Android runtime permission is actually held
+     *  before granting (granting without it silently failed voice /
+     *  video in chat). */
+    private void handleWebPermission(Account account,
+                                     PermissionRequest request) {
+        runOnUiThread(() -> {
+            if (!activityAlive()) {
+                try { request.deny(); } catch (Exception ignored) { }
+                return;
+            }
+            String origin = request.getOrigin() == null ? ""
+                    : String.valueOf(request.getOrigin());
+            dialog()
+                    .setTitle("网页请求设备权限")
+                    .setMessage("「" + account.platformLabel() + "」页面请求使用："
+                            + permissionLabels(request.getResources())
+                            + (origin.isEmpty() ? "" : "\n来源：" + origin)
+                            + "\n仅在你确认后授予当前页面。")
+                    .setPositiveButton("允许", (d, w2) -> {
+                        List<String> needed = new ArrayList<>();
+                        for (String r : request.getResources()) {
+                            if (r.contains("VIDEO_CAPTURE")
+                                    && checkSelfPermission(
+                                            "android.permission.CAMERA")
+                                            != PackageManager.PERMISSION_GRANTED) {
+                                needed.add("android.permission.CAMERA");
+                            }
+                            if (r.contains("AUDIO_CAPTURE")
+                                    && checkSelfPermission(
+                                            "android.permission.RECORD_AUDIO")
+                                            != PackageManager.PERMISSION_GRANTED) {
+                                needed.add("android.permission.RECORD_AUDIO");
+                            }
+                        }
+                        if (needed.isEmpty()) {
+                            request.grant(request.getResources());
+                        } else {
+                            if (pendingWebPermission != null) {
+                                try { pendingWebPermission.deny(); }
+                                catch (Exception ignored) { }
+                            }
+                            pendingWebPermission = request;
+                            requestPermissions(
+                                    needed.toArray(new String[0]),
+                                    REQ_WEB_PERMISSION);
+                        }
+                    })
+                    .setNegativeButton("拒绝", (d, w2) -> request.deny())
+                    .setOnCancelListener(d -> request.deny())
+                    .show();
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+            String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_WEB_PERMISSION
+                || pendingWebPermission == null) return;
+        PermissionRequest request = pendingWebPermission;
+        pendingWebPermission = null;
+        boolean allGranted = grantResults.length > 0;
+        for (int r : grantResults) {
+            if (r != PackageManager.PERMISSION_GRANTED) allGranted = false;
+        }
+        try {
+            if (allGranted) request.grant(request.getResources());
+            else {
+                request.deny();
+                toast("未授予系统权限，页面无法使用摄像头/麦克风");
+            }
+        } catch (Exception ignored) { }
     }
 
     private String permissionLabels(String[] resources) {
@@ -5466,7 +7276,7 @@ public class MainActivity extends Activity {
             if (eldest == null) break;
             WebView w = liveViews.remove(eldest);
             if (w != null) {
-                stage.removeView(w);
+                if (stage != null) stage.removeView(w);
                 w.stopLoading();
                 if (noWebCache()) {
                     try { w.clearCache(true); } catch (Exception ignored) { }
@@ -5481,13 +7291,18 @@ public class MainActivity extends Activity {
     private void showAccount(String id) {
         Account a = findAccount(id);
         if (a == null) return;
+        String previousActiveId = activeId;
         activeId = id;
         a.lastUsed = System.currentTimeMillis();
         a.openCount++; // 排序「打开次数」用
         saveAccounts();
         updateDynamicShortcuts();
         boolean wasInWebView = inWebView;
+        if (!id.equals(previousActiveId)) closeAllPopups();
         inWebView = true;
+        webRoot.animate().cancel();
+        webRoot.setTranslationX(0);
+        webRoot.setAlpha(1f);
         mainRoot.setVisibility(View.GONE);
         webRoot.setVisibility(View.VISIBLE);
         if (!wasInWebView) { // WeChat push: 200ms ease-out slide-in, no bounce
@@ -5519,8 +7334,16 @@ public class MainActivity extends Activity {
         }
         WebView active = liveViews.get(id);
         if (active != null) {
+            if (webProgress != null) {
+                int prog = active.getProgress();
+                webProgress.setProgress(prog);
+                webProgress.setVisibility(
+                        prog > 0 && prog < 100 ? View.VISIBLE : View.GONE);
+            }
             stage.bringChildToFront(active);
             if (webProgress != null) stage.bringChildToFront(webProgress);
+            applyWebViewTheme(active);
+            injectDarkCss(active);
             active.evaluateJavascript(IDENTITY_HOOK_SCRIPT, null);
             active.evaluateJavascript(REPLY_WATCH_SCRIPT, null);
             active.evaluateJavascript(
@@ -5538,19 +7361,34 @@ public class MainActivity extends Activity {
     private interface NameCallback { void onName(String name); }
 
     private void promptName(String title, String initial, NameCallback cb) {
-        EditText input = formInput(title, false);
-        input.setText(initial);
-        input.setSelection(initial.length());
-        dialog()
+        String fieldLabel = title.contains("网址") ? "站点网址"
+                : title.contains("名称") ? "名称" : "备注名";
+        EditText input = formInput("输入" + fieldLabel, false);
+        String safeInitial = initial == null ? "" : initial;
+        input.setText(safeInitial);
+        input.setSelection(safeInitial.length());
+        AlertDialog nameDialog = dialog()
                 .setTitle(title)
-                .setView(dialogForm(input))
-                .setPositiveButton("确定", (d, w) -> {
-                    String name = input.getText().toString().trim();
-                    if (name.isEmpty()) toast("名称不能为空");
-                    else cb.onName(name);
-                })
+                .setView(dialogForm(labeledField(fieldLabel, input)))
+                .setPositiveButton("确定", null)
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        nameDialog.setOnShowListener(d -> nameDialog
+                .getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String name = input.getText().toString().trim();
+                    if (name.isEmpty()) {
+                        toast("名称不能为空");
+                        return;
+                    }
+                    if (name.length() > 2048) {
+                        toast("内容过长");
+                        return;
+                    }
+                    nameDialog.dismiss();
+                    cb.onName(name);
+                }));
+        nameDialog.show();
     }
 
     private void cyclePlatformFilter() {
@@ -5581,9 +7419,8 @@ public class MainActivity extends Activity {
         String label = PLATFORM_LABELS[platformIndex(platform)];
         if ("custom".equals(platform)) {
             promptName("自定义站点网址", "https://", url -> {
-                String clean = url.startsWith("https://") ? url
-                        : url.startsWith("http://") ? url : "https://" + url;
-                if (Uri.parse(clean).getHost() == null) {
+                String clean = sanitizeCustomUrl(url);
+                if (clean.isEmpty()) {
                     toast("网址格式不正确，请输入完整域名");
                     return;
                 }
@@ -5607,11 +7444,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** WebView profile name for an account; UUID ids pass through
+     *  unchanged (existing profiles), anything else is hashed so a
+     *  synced/imported id with '/' etc. cannot crash setProfile. */
+    private static String profileName(Account a) {
+        String id = a == null || a.id == null ? "" : a.id;
+        if (id.matches("[A-Za-z0-9._-]{1,128}")) return "muse-acct-" + id;
+        return "muse-acct-" + SessionSync.sha256Hex(id).substring(0, 32);
+    }
+
     @SuppressLint("RequiresFeature")
     private CookieManager cookieManagerFor(Account a) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             return ProfileStore.getInstance()
-                    .getOrCreateProfile("muse-acct-" + a.id).getCookieManager();
+                    .getOrCreateProfile(profileName(a)).getCookieManager();
         }
         return CookieManager.getInstance();
     }
@@ -5649,51 +7495,100 @@ public class MainActivity extends Activity {
      *  JSON array. Only domains belonging to this platform are imported
      *  (Muse also accepts .meta.com so Meta account identity works). */
     private int importCookies(Account a, CookieManager cm, String text) {
-        java.util.Set<String> allowed = new java.util.HashSet<>();
-        allowed.add(a.cookieDomain());
-        if ("muse".equals(a.platform)) { allowed.add(".meta.com"); allowed.add(".muse.ai"); }
+        if (text == null) return 0;
+        List<String> allowed = allowedCookieDomains(a);
         int count = 0;
+        long nowSec = System.currentTimeMillis() / 1000L;
         try {
-            if (text.startsWith("[")) {
-                JSONArray arr = new JSONArray(text);
-                for (int i = 0; i < arr.length(); i++) {
+            if (text.trim().startsWith("[")) {
+                JSONArray arr = new JSONArray(text.trim());
+                for (int i = 0; i < arr.length()
+                        && count < SessionSync.MAX_COOKIES; i++) {
                     JSONObject o = arr.optJSONObject(i);
                     if (o == null) continue;
-                    String domain = o.optString("domain", a.cookieDomain());
-                    if (!allowed.contains(domain) && !allowed.contains("." + domain)) continue;
-                    String name = o.optString("name"), value = o.optString("value");
-                    if (name.isEmpty()) continue;
-                    cm.setCookie("https://" + domain.replaceFirst("^\\.", ""),
-                            name + "=" + value + "; Path=" + o.optString("path", "/")
-                                    + "; Secure; Domain=" + domain);
+                    String domain = o.optString("domain", a.cookieDomain())
+                            .trim().toLowerCase(Locale.ROOT);
+                    if (!SessionSync.domainAllowed(domain, allowed)) continue;
+                    String name = SessionSync.sanitizeCookieField(
+                            o.optString("name"));
+                    String value = SessionSync.sanitizeCookieField(
+                            o.optString("value"));
+                    if (name.isEmpty() || value.isEmpty()
+                            || name.length() > SessionSync.MAX_NAME
+                            || value.length() > SessionSync.MAX_VALUE) {
+                        continue;
+                    }
+                    long expires = o.optLong("expirationDate",
+                            o.optLong("expires", 0));
+                    if (SessionSync.isExpired(expires, nowSec)) continue;
+                    String host = domain.startsWith(".")
+                            ? domain.substring(1) : domain;
+                    cm.setCookie("https://" + host + "/",
+                            SessionSync.cookieSetString(name, value, domain,
+                                    o.optString("path", "/"),
+                                    SessionSync.clampExpires(expires, nowSec),
+                                    o.optBoolean("secure", true),
+                                    o.optBoolean("httpOnly", false),
+                                    o.optString("sameSite", "")));
                     count++;
                 }
                 return count;
             }
         } catch (Exception ignored) { }
         boolean netscape = text.contains("\t");
-        for (String line : text.split("\n")) {
-            line = line.trim();
-            if (line.isEmpty() || line.startsWith("#")) continue;
+        for (String rawLine : text.split("\n")) {
+            if (count >= SessionSync.MAX_COOKIES) break;
+            String line = rawLine.trim();
+            if (line.isEmpty()) continue;
+            boolean httpOnly = false;
+            if (line.startsWith("#HttpOnly_")) {
+                httpOnly = true;
+                line = line.substring("#HttpOnly_".length());
+            } else if (line.startsWith("#")) {
+                continue;
+            }
             if (netscape && line.contains("\t")) {
-                String[] f = line.split("\t");
+                String[] f = line.split("\t", -1);
                 if (f.length < 7) continue;
-                String domain = f[0].trim();
-                if (!allowed.contains(domain)) continue;
-                cm.setCookie("https://" + domain.replaceFirst("^\\.", ""),
-                        f[5].trim() + "=" + f[6].trim() + "; Path=" + f[2].trim()
-                                + "; Secure; Domain=" + domain);
+                String domain = f[0].trim().toLowerCase(Locale.ROOT);
+                if (!SessionSync.domainAllowed(domain, allowed)) continue;
+                String name = SessionSync.sanitizeCookieField(f[5]);
+                String value = SessionSync.sanitizeCookieField(f[6]);
+                if (name.isEmpty() || value.isEmpty()) continue;
+                long expires = 0;
+                try { expires = Long.parseLong(f[4].trim()); }
+                catch (Exception ignored) { }
+                if (SessionSync.isExpired(expires, nowSec)) continue;
+                String host = domain.startsWith(".")
+                        ? domain.substring(1) : domain;
+                cm.setCookie("https://" + host + "/",
+                        SessionSync.cookieSetString(name, value, domain,
+                                f[2].trim(),
+                                SessionSync.clampExpires(expires, nowSec),
+                                "TRUE".equalsIgnoreCase(f[3].trim()),
+                                httpOnly, ""));
                 count++;
             } else {
-                String header = line.toLowerCase().startsWith("cookie:")
+                String header = line.toLowerCase(Locale.ROOT)
+                        .startsWith("cookie:")
                         ? line.substring(7).trim() : line;
-                for (String part : header.split(";")) {
-                    String pair = part.trim();
-                    int eq = pair.indexOf('=');
-                    if (eq <= 0) continue;
+                for (Map.Entry<String, String> pair
+                        : SessionSync.parseCookiePairs(header).entrySet()) {
                     String domain = a.cookieDomain();
-                    cm.setCookie(a.homeUrl(), pair + "; Path=/; Secure"
-                            + (domain.isEmpty() ? "" : "; Domain=" + domain));
+                    String name = SessionSync.sanitizeCookieField(pair.getKey());
+                    String value = SessionSync.sanitizeCookieField(pair.getValue());
+                    if (name.isEmpty() || value.isEmpty()) continue;
+                    // Skip attribute-looking pairs pasted from Set-Cookie.
+                    String ln = name.toLowerCase(Locale.ROOT);
+                    if (ln.equals("path") || ln.equals("domain")
+                            || ln.equals("expires") || ln.equals("max-age")
+                            || ln.equals("samesite") || ln.equals("secure")
+                            || ln.equals("httponly")) continue;
+                    cm.setCookie(a.homeUrl(),
+                            SessionSync.cookieSetString(name, value, domain,
+                                    "/", SessionSync.clampExpires(0, nowSec),
+                                    a.homeUrl().startsWith("https://"),
+                                    false, ""));
                     count++;
                 }
             }
@@ -5844,18 +7739,18 @@ public class MainActivity extends Activity {
         saveAccounts();
         WebView w = liveViews.remove(a.id);
         if (w != null) {
-            stage.removeView(w);
+            if (stage != null) stage.removeView(w);
             w.stopLoading();
             w.destroy();
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             try {
                 ProfileStore store = ProfileStore.getInstance();
-                Profile p = store.getProfile("muse-acct-" + a.id);
+                Profile p = store.getProfile(profileName(a));
                 if (p != null) {
                     p.getCookieManager().removeAllCookies(null);
                     p.getWebStorage().deleteAllData();
-                    if (deleting) store.deleteProfile("muse-acct-" + a.id);
+                    if (deleting) store.deleteProfile(profileName(a));
                 }
             } catch (Exception ignored) { }
         } else {
@@ -5869,6 +7764,16 @@ public class MainActivity extends Activity {
 
     private void deleteAccount(Account a) {
         boolean wasOpen = inWebView && a.id.equals(activeId);
+        scheduleReminderQuiet(a, 0);
+        cancelReplyNotification(a);
+        if (a.customAvatarFile != null && !a.customAvatarFile.isEmpty()) {
+            try {
+                new File(new File(getFilesDir(), "avatars"),
+                        new File(a.customAvatarFile).getName()).delete();
+            } catch (Exception ignored) { }
+            a.customAvatarFile = "";
+        }
+        closeAllPopups();
         clearAccountData(a, true);
         accounts.remove(a);
         if (accounts.isEmpty()) {
@@ -5876,7 +7781,25 @@ public class MainActivity extends Activity {
         }
         if (a.id.equals(activeId)) activeId = accounts.get(0).id;
         saveAccounts();
+        shortcutSignature = "";
+        updateDynamicShortcuts();
         if (wasOpen) exitWebView(); else refreshAll();
+    }
+
+    /** Cancel a reminder alarm without toast/UI side effects. */
+    private void scheduleReminderQuiet(Account a, long atMs) {
+        try {
+            Intent intent = new Intent(this, ReminderReceiver.class);
+            intent.putExtra("accountId", a.id);
+            PendingIntent pi = PendingIntent.getBroadcast(this,
+                    a.id.hashCode(), intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                            | PendingIntent.FLAG_IMMUTABLE);
+            AlarmManager am = (AlarmManager)
+                    getSystemService(Context.ALARM_SERVICE);
+            if (am != null) am.cancel(pi);
+        } catch (Exception ignored) { }
+        a.reminderAt = atMs;
     }
 
 
@@ -5890,11 +7813,14 @@ public class MainActivity extends Activity {
         input.setMinLines(10);
         String original = "";
         try {
-            if (notesFile().exists()) original = readAll(new FileInputStream(notesFile()));
+            if (notesFile().exists()) {
+                original = readAll(new FileInputStream(notesFile()),
+                        2 * 1024 * 1024);
+            }
         } catch (Exception ignored) { }
         input.setText(draft != null ? draft : original);
         final String loadedNotes = original;
-        dialog().setTitle("全局笔记本")
+        AlertDialog notesDialog = dialog().setTitle("全局笔记本")
                 .setView(dialogForm(input))
                 .setPositiveButton("保存", (d, w) -> {
                     try (FileOutputStream out = new FileOutputStream(notesFile())) {
@@ -5908,16 +7834,26 @@ public class MainActivity extends Activity {
                     cm.setPrimaryClip(ClipData.newPlainText("notes", input.getText()));
                     toast("已复制，可粘贴到任意账号对话");
                 })
-                .setNegativeButton("关闭", (d, w) -> {
-                    if (!input.getText().toString().equals(loadedNotes)) {
-                        dialog().setTitle("放弃未保存的修改？")
-                                .setMessage("笔记有未保存的修改，关闭将丢失。")
-                                .setPositiveButton("放弃修改", null)
-                                .setNeutralButton("继续编辑", (d2, w2) ->
-                                        openNotes(input.getText().toString()))
-                                .show();
-                    }
-                }).show();
+                .setNegativeButton("关闭", null)
+                .create();
+        Runnable confirmDiscard = () -> {
+            if (!input.getText().toString().equals(loadedNotes)) {
+                dialog().setTitle("放弃未保存的修改？")
+                        .setMessage("笔记有未保存的修改，关闭将丢失。")
+                        .setPositiveButton("放弃修改", null)
+                        .setNeutralButton("继续编辑", (d2, w2) ->
+                                openNotes(input.getText().toString()))
+                        .show();
+            }
+        };
+        notesDialog.setOnShowListener(d -> notesDialog
+                .getButton(AlertDialog.BUTTON_NEGATIVE)
+                .setOnClickListener(v -> {
+                    notesDialog.dismiss();
+                    confirmDiscard.run();
+                }));
+        notesDialog.setOnCancelListener(d -> confirmDiscard.run());
+        notesDialog.show();
     }
 
     // One home per function: tools in 发现, settings in 我, per-account
@@ -5993,6 +7929,7 @@ public class MainActivity extends Activity {
     private interface IndexCallback { void onIndex(int idx); }
 
     private void listDialog(String title, List<String> items, IndexCallback cb) {
+        if (items == null || items.isEmpty() || !activityAlive()) return;
         dialog()
                 .setTitle(title)
                 .setItems(items.toArray(new String[0]), (d, which) -> cb.onIndex(which))
@@ -6014,7 +7951,16 @@ public class MainActivity extends Activity {
         WebView w = liveViews.get(activeId);
         if (w == null || !inWebView) return false;
         String js = "(function(){var t=" + JSONObject.quote(text) + ";"
-                + "var el=document.querySelector('textarea,[contenteditable=true]');"
+                + "var els=[].slice.call(document.querySelectorAll("
+                + "'textarea,[contenteditable=true]')).filter(function(e){"
+                + "var r=e.getBoundingClientRect();"
+                + "var ph=((e.getAttribute('placeholder')||'')+' '"
+                + "+(e.getAttribute('aria-label')||'')).toLowerCase();"
+                + "return r.width>=120&&r.height>=20"
+                + "&&!/search|搜索|password|密码|email|邮箱/.test(ph);});"
+                + "els.sort(function(x,y){return y.getBoundingClientRect().width"
+                + "-x.getBoundingClientRect().width;});"
+                + "var el=els[0];"
                 + "if(!el)return 'none';el.focus();"
                 + "if(el.tagName==='TEXTAREA'){var s=Object.getOwnPropertyDescriptor("
                 + "window.HTMLTextAreaElement.prototype,'value').set;"
@@ -6131,12 +8077,9 @@ public class MainActivity extends Activity {
         col.setPadding(dp(24), dp(8), dp(24), dp(16));
         List<EditText> inputs = new ArrayList<>();
         for (String var : vars) {
-            col.addView(formLabel(var));
             EditText input = formInput("填写「" + var + "」", true);
             input.setMinLines(2);
-            col.addView(input, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            col.addView(labeledField(var, input));
             inputs.add(input);
         }
         ScrollView scroll = new ScrollView(this);
@@ -6263,6 +8206,7 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) { }
                 boolean found = inNotes;
                 uiHandler.post(() -> {
+                    if (!activityAlive()) return;
                     if (found) {
                         items.add("[笔记本] 全局笔记本中有匹配");
                         actions.add(this::openNotes);
@@ -6388,7 +8332,7 @@ public class MainActivity extends Activity {
         saveAccounts();
         WebView w = liveViews.get(a.id);
         if (w != null) {
-            w.getSettings().setUserAgentString(a.desktopUa ? DESKTOP_UA : mobileChromeUa(w));
+            applyUserAgent(w, a);
             w.reload();
         }
         toast(a.desktopUa ? "已开启桌面模式 UA（页面已刷新）" : "已恢复移动 UA");
@@ -6490,7 +8434,7 @@ public class MainActivity extends Activity {
             List<ShortcutInfo> shortcuts = new ArrayList<>();
             for (Account a : top) {
                 Intent i = new Intent(Intent.ACTION_VIEW,
-                        Uri.parse("aipro://account/" + a.id));
+                        Uri.parse("aipro://account/" + Uri.encode(a.id)));
                 i.setPackage(getPackageName());
                 shortcuts.add(new ShortcutInfo.Builder(this, "acct-" + a.id)
                         .setShortLabel(Features18.truncate(displayName(a), 12))
@@ -6522,7 +8466,8 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(24), dp(8), dp(24), dp(16));
         col.addView(input, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView status = label("输入关键词后点「查找」", 13, SECONDARY, false);
         status.setPadding(0, dp(8), 0, dp(8));
         col.addView(status);
@@ -6563,11 +8508,15 @@ public class MainActivity extends Activity {
             row.addView(b);
         }
         col.addView(row);
-        dialog()
+        AlertDialog findDialog = dialog()
                 .setTitle("页内查找")
                 .setView(col)
                 .setNegativeButton("关闭", null)
-                .show();
+                .create();
+        findDialog.setOnDismissListener(d -> {
+            try { w.clearMatches(); } catch (Exception ignored) { }
+        });
+        findDialog.show();
     }
 
     private void exportConversation() {
@@ -6635,7 +8584,9 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
             String finalSavedTo = savedTo;
             File finalCache = cacheFile;
+            bmp.recycle();
             uiHandler.post(() -> {
+                if (!activityAlive()) return;
                 if (finalCache == null || !finalCache.isFile()) {
                     toast("截图保存失败");
                     return;
@@ -6728,15 +8679,35 @@ public class MainActivity extends Activity {
             JSONArray arr = root.optJSONArray("accounts");
             if (arr != null) {
                 for (int i = 0; i < arr.length(); i++) {
-                    JSONObject o = arr.getJSONObject(i);
-                    Account a = new Account(o.getString("id"), o.optString("name", "Muse"),
-                            o.optString("platform", "muse"), o.optString("url", ""));
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String id = o.optString("id", "").trim();
+                    if (id.isEmpty() || id.length() > 128
+                            || findAccount(id) != null) continue;
+                    String platform = o.optString("platform", "muse");
+                    if (!isKnownPlatform(platform)) platform = "muse";
+                    String name = o.optString("name", "Muse").trim();
+                    if (name.isEmpty()) name = "Muse";
+                    Account a = new Account(id, name, platform,
+                            "custom".equals(platform)
+                                    ? sanitizeCustomUrl(o.optString("url", ""))
+                                    : o.optString("url", ""));
                     a.pinned = o.optBoolean("pinned", false);
-                    a.lastUsed = o.optLong("lastUsed", 0);
+                    a.lastUsed = Math.max(0, o.optLong("lastUsed", 0));
                     a.syncedName = emptyToNull(o.optString("syncedName", null));
                     a.avatarFile = emptyToNull(o.optString("avatarFile", null));
+                    if (a.avatarFile != null) {
+                        a.avatarFile = new File(a.avatarFile).getName();
+                    }
                     a.customAvatarFile = o.optString("customAvatarFile", "");
+                    if (!a.customAvatarFile.isEmpty()) {
+                        a.customAvatarFile =
+                                new File(a.customAvatarFile).getName();
+                    }
                     readAccountExtras(a, o);
+                    if (a.tags == null) a.tags = "";
+                    if (a.note == null) a.note = "";
+                    if (a.customName == null) a.customName = "";
                     // Legacy accounts already have an identity: fetched once.
                     if (!a.identityFetched
                             && (hasAvatar(a) || hasSyncedName(a))) {
@@ -6781,9 +8752,45 @@ public class MainActivity extends Activity {
                         .put("sessionLastSyncedAt", a.sessionLastSyncedAt));
             }
             root.put("accounts", arr);
+            // Serialize on the UI thread (small), write off it: the old
+            // version did file write + .bak copy synchronously on
+            // every saveAccounts() — twice per account open, plus
+            // unread/quota/profile callbacks. Bursts coalesce into
+            // one background write; flushSaveAccounts() forces it
+            // before pause/backup-export.
+            pendingAccountsJson = root.toString();
+            accountsSaveGen++;
+            if (!accountsSaveQueued) {
+                accountsSaveQueued = true;
+                uiHandler.postDelayed(this::writeAccountsAsync, 300);
+            }
+            touchSync();
+        } catch (Exception ignored) { }
+    }
+
+    private String pendingAccountsJson;
+    private int accountsSaveGen;
+    private boolean accountsSaveQueued;
+
+    private void writeAccountsAsync() {
+        accountsSaveQueued = false;
+        final String json = pendingAccountsJson;
+        final int gen = accountsSaveGen;
+        if (json == null) return;
+        new Thread(() -> {
+            synchronized (MainActivity.this) {
+                if (gen != accountsSaveGen) return; // superseded/flushed
+                writeAccountsFile(json);
+                if (gen == accountsSaveGen) pendingAccountsJson = null;
+            }
+        }).start();
+    }
+
+    private void writeAccountsFile(String json) {
+        try {
             File tmp = new File(getFilesDir(), "accounts.json.tmp");
             try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write(root.toString().getBytes(StandardCharsets.UTF_8));
+                out.write(json.getBytes(StandardCharsets.UTF_8));
             }
             File dest = new File(getFilesDir(), "accounts.json");
             if (dest.exists()) {
@@ -6795,21 +8802,47 @@ public class MainActivity extends Activity {
             }
             if (!tmp.renameTo(dest)) {
                 try (FileOutputStream out = new FileOutputStream(dest)) {
-                    out.write(root.toString().getBytes(StandardCharsets.UTF_8));
+                    out.write(json.getBytes(StandardCharsets.UTF_8));
                 }
                 tmp.delete();
             }
         } catch (Exception ignored) { }
     }
 
+    /** Force any debounced accounts write to disk (pause / backup). */
+    private void flushSaveAccounts() {
+        String json = pendingAccountsJson;
+        if (json == null) return;
+        accountsSaveGen++; // invalidate in-flight background write
+        pendingAccountsJson = null;
+        synchronized (this) { writeAccountsFile(json); }
+    }
+
     private static String readAll(InputStream in) throws Exception {
+        return readAll(in, 32 * 1024 * 1024);
+    }
+
+    /** Bounded read: NAS/backup/notebook payloads must not OOM the app. */
+    private static String readAll(InputStream in, int maxChars)
+            throws Exception {
+        if (in == null) throw new java.io.IOException("无数据");
         StringBuilder sb = new StringBuilder();
         try (BufferedReader r = new BufferedReader(
                 new InputStreamReader(in, StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            char[] buf = new char[8192];
+            int n;
+            while ((n = r.read(buf)) > 0) {
+                sb.append(buf, 0, n);
+                if (sb.length() > maxChars) {
+                    throw new java.io.IOException("文件过大");
+                }
+            }
         }
         return sb.toString();
+    }
+
+    private boolean activityAlive() {
+        return !isFinishing() && !isDestroyed();
     }
 
     private void toast(String msg) {
@@ -7039,6 +9072,7 @@ public class MainActivity extends Activity {
     // keepalive is on, so process kill / boot tap / task swipe recover
     // background detection without reopening each account by hand.
     private String lastPersistedSession = "";
+    private Runnable heartbeatRunnable;
 
     private void persistLiveSession() {
         if (prefs == null) return;
@@ -7071,7 +9105,7 @@ public class MainActivity extends Activity {
             JSONArray arr = new JSONArray(
                     prefs.getString("liveSession", "[]"));
             int cap = Math.max(1, maxLiveWebViews);
-            int delay = 400;
+            int delay = 1500;
             int restored = 0;
             for (int i = 0; i < arr.length() && restored < cap; i++) {
                 JSONObject o = arr.optJSONObject(i);
@@ -7095,12 +9129,23 @@ public class MainActivity extends Activity {
                     catch (Exception ignored) { }
                     refreshAll();
                 }, delay);
-                delay += 700;
+                delay += 1800;
             }
         } catch (Exception ignored) { }
     }
 
     // ------------------------------------------------------------ lifecycle
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt("tab", currentTab);
+        outState.putBoolean("inWeb", inWebView);
+        outState.putString("activeId", activeId);
+        outState.putString("platformFilter", platformFilter);
+        outState.putString("tagFilter", tagFilter);
+        outState.putString("searchQuery", searchQuery);
+    }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -7117,6 +9162,14 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == REQ_MAAM_IMPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                handleMaamResult(data.getData());
+            } else {
+                pendingMaamPassword = null;
+            }
+            return;
+        }
         if (requestCode == REQ_BACKUP_EXPORT || requestCode == REQ_BACKUP_IMPORT) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 handleBackupResult(requestCode, data.getData());
@@ -7129,6 +9182,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (!popupOverlays.isEmpty()) {
+            Object tag = popupOverlays.get(popupOverlays.size() - 1).getTag();
+            if (tag instanceof WebView) closePopupOverlay((WebView) tag);
+            return;
+        }
         if (inWebView) {
             WebView w = liveViews.get(activeId);
             if (w != null && w.canGoBack()) w.goBack();
@@ -7162,11 +9220,27 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        appForeground = true;
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
-        appForeground = false;
+        // appForeground is driven by onStart/onStop: a dialog, file
+        // picker or permission prompt pauses but is not background,
+        // and must not turn the viewed account's replies into unread.
         CookieManager.getInstance().flush();
+        // Per-account profiles have their own cookie stores; the default
+        // flush above does not persist them.
+        for (String id : liveViews.keySet()) {
+            Account a = findAccount(id);
+            if (a == null) continue;
+            try { cookieManagerFor(a).flush(); } catch (Exception ignored) { }
+        }
         persistLiveSession();
+        flushSaveAccounts();
         if (keepAliveLevel() == KeepAliveService.LEVEL_OFF) {
             // 关： pause pages + timers in background to save battery;
             // background reply detection is off at this level.
@@ -7190,6 +9264,10 @@ public class MainActivity extends Activity {
         super.onResume();
         appForeground = true;
         if (updateManager != null) updateManager.onResume();
+        // Back in foreground: pick up other devices' logins promptly.
+        if (System.currentTimeMillis() - lastAutoSyncAttemptAt >= 60_000) {
+            scheduleAutoSyncSoon(1_500);
+        }
         // Foreground again: timers always resume; FGS (re)start is
         // allowed from here under Android 12+ restrictions.
         for (WebView v : liveViews.values()) {
@@ -7206,12 +9284,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        appForeground = false;
         if (isFinishing() && noWebCache()) clearWebCacheNow();
     }
 
     @Override
     protected void onDestroy() {
-        if (KeepAliveService.heartbeatCallback != null) {
+        if (KeepAliveService.heartbeatCallback == heartbeatRunnable) {
             KeepAliveService.heartbeatCallback = null;
         }
         if (isFinishing()) {
@@ -7222,8 +9301,19 @@ public class MainActivity extends Activity {
             }
         }
         uiHandler.removeCallbacks(autoSyncTick);
+        uiHandler.removeCallbacks(autoSyncSoon);
         for (Runnable r : profileCheckTasks.values()) uiHandler.removeCallbacks(r);
         profileCheckTasks.clear();
+        closeAllPopups();
+        if (filePathCallback != null) {
+            try { filePathCallback.onReceiveValue(null); }
+            catch (Exception ignored) { }
+            filePathCallback = null;
+        }
+        if (pendingWebPermission != null) {
+            try { pendingWebPermission.deny(); } catch (Exception ignored) { }
+            pendingWebPermission = null;
+        }
         for (WebView w : liveViews.values()) {
             w.stopLoading();
             if (noWebCache()) {
@@ -7231,9 +9321,8 @@ public class MainActivity extends Activity {
             }
             w.destroy();
         }
-        if (noWebCache()) {
-            deleteWebViewCacheDirs(new File(getDataDir(), "app_webview"));
-        }
+        // No disk sweep on the UI thread here (ANR on destroy);
+        // startup pruneCacheAsync cleans cache dirs next launch.
         liveViews.clear();
         super.onDestroy();
     }

@@ -13,9 +13,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: nas-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - name: Service tests (stdlib unittest)
@@ -28,17 +33,29 @@ jobs:
         run: |
           test -s nas/dist/AI-Pro-Sync.fpk || { echo "::error::AI-Pro-Sync.fpk missing or empty"; ls -la nas/dist; exit 1; }
           test -s nas/dist/AI-Pro-Sync.fpk.sha256 || { echo "::error::checksum missing"; exit 1; }
+          (cd nas/dist && sha256sum -c AI-Pro-Sync.fpk.sha256)
+          # The version inside the fpk manifest must match the tag, or
+          # fnOS shows/installs a stale-versioned package.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME#v}"
+            ENTRY=$(tar -tzf nas/dist/AI-Pro-Sync.fpk | grep -E '(^|/)manifest$' | head -1)
+            [ -n "$ENTRY" ] || { echo "::error::manifest not found inside fpk"; exit 1; }
+            tar -xzOf nas/dist/AI-Pro-Sync.fpk "$ENTRY" | grep -Eq "^version[[:space:]]*=[[:space:]]*$TAG\b" \
+              || { echo "::error::fpk manifest version != tag $TAG"; tar -xzOf nas/dist/AI-Pro-Sync.fpk "$ENTRY" | grep -i version; exit 1; }
+          fi
           ls -lh nas/dist/
       - uses: actions/upload-artifact@v4
         with:
           name: AI-Pro-Sync-fpk
+          if-no-files-found: error
           path: |
             nas/dist/AI-Pro-Sync.fpk
             nas/dist/AI-Pro-Sync.fpk.sha256
-      - name: Attach to Release
+      - name: Attach to Release (draft until release-gate publishes)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
           fail_on_unmatched_files: true
           files: |
             nas/dist/AI-Pro-Sync.fpk

@@ -9,7 +9,7 @@ AES-256-GCM + PBKDF2 在 AI Pro 客户端完成）。服务器看不到明文、
 
 1. 从 GitHub Release 下载 `AI-Pro-Sync.fpk`（或本地 `bash nas/build-fpk.sh` 生成 `nas/dist/AI-Pro-Sync.fpk`）。
 2. fnOS 应用中心 → 手动安装 → 选择该 .fpk。依赖 `python312` 运行时会按 manifest 自动安装。
-3. 安装向导里设置**访问令牌**（至少 8 位，三端填同一令牌；留空也没关系，
+3. 安装向导里设置**访问令牌**（至少 8 位、向导会校验，三端填同一令牌；留空也没关系，
    之后可在状态页首次设置里生成并保存）。
 4. 桌面出现「AI Pro 同步」图标，点击打开状态/设置页 `http://<nas>:18787/`
    （免令牌打开，不会显示已有令牌）。未设置令牌时页面会引导生成并保存令牌
@@ -30,6 +30,14 @@ AES-256-GCM + PBKDF2 在 AI Pro 客户端完成）。服务器看不到明文、
 - 上传：`PUT /sync`，body 为加密信封 JSON，上限 10 MiB。成功返回 `{ok,size,updated,etag}`。
   建议带 `If-Match: <上次 GET 的 etag>` 做乐观并发：NAS 上已有更新版本时返回 `412`，
   客户端应提示用户先下载合并，避免覆盖。服务端原子写并保留上一版 `.bak`。
+  信封会做形状校验（version 为整数、salt/iv/data 为合理长度的 base64），
+  垃圾上传不会覆盖好文件；version/kdf 本身不限制，新版客户端可经旧 NAS 同步。
+  例外：NAS 上尚无文件时带具体 etag 的 `If-Match` 仍允许创建（NAS 被清空后
+  持旧 etag 的客户端重传不应陷入 412 循环），`If-Match: *` 则返回 `412`。
+  浏览器跨站请求（Origin 与 Host 不一致 / Sec-Fetch-Site: cross-site）对
+  `PUT /sync` 与 `/proxy/*` 写接口一律 `403`，防止局域网浏览器里的恶意网站
+  在未设令牌期间驱动覆盖；原生客户端不带 Origin，不受影响。服务不发 CORS
+  授权头。
 - 下载：`GET /sync` 返回信封 JSON，响应头 `ETag` / `X-AI-Pro-Updated`；
   带 `If-None-Match` 未变化返回 `304`；尚无文件返回 `404`。
 - 元信息：`GET /sync/meta` → `{exists,size,updated,etag,version}`（先查再决定上传/下载）。
@@ -37,7 +45,9 @@ AES-256-GCM + PBKDF2 在 AI Pro 客户端完成）。服务器看不到明文、
 - 状态/设置页：`GET /`（免鉴权 HTML：健康、版本、同步文件存在与否、令牌是否已设置、
   三端填写说明、代理设置表单；永不显示已有令牌，代理状态经令牌鉴权接口加载）。
 - 首次设置令牌：`POST /setup/token` JSON `{"token":"…"}`（16–256 位），
-  仅当尚无令牌且请求来自局域网、带 `X-AI-Pro-Setup: 1` 头时接受，
+  仅当尚无令牌且请求来自局域网（RFC1918/回环/链路本地/ULA，含 Tailscale
+  100.64.0.0/10；经反向代理时以 X-Forwarded-For 首个地址判定，公网客户端
+  不借代理的局域网身份）、带 `X-AI-Pro-Setup: 1` 头时接受，
   写入令牌文件（0600）且不回显令牌；已有令牌时返回 `409`，非局域网/跨站返回 `403`。
 - 错误：`400` 信封格式不对 / `401` 令牌错误 / `412` etag 冲突 / `413` 超过 10 MiB。
 
@@ -63,7 +73,9 @@ AES-256-GCM + PBKDF2 在 AI Pro 客户端完成）。服务器看不到明文、
 
 - `GET /proxy/status` → 模式、脱敏后的代理/订阅地址、节点列表（不含密码）、核心运行状态、上次检测
 - `POST /proxy/config` JSON `{mode,proxy_url,subscription_url,core_path,selected_node}`
-  （`proxy_url`/`subscription_url` 留空=保留原值）
+  （`proxy_url`/`subscription_url` 留空=保留原值，传 `null`=清除已保存值，
+  状态页有对应勾选框；保存时校验代理 scheme 与模式匹配、订阅为 http(s)、
+  core_path 为绝对路径。订阅拉取也只接受 http(s)，不读本地文件）
 - `POST /proxy/subscription/refresh` JSON `{subscription_url?}` → 拉取并解析订阅
 - `POST /proxy/check` JSON `{target?}`（默认 `https://www.google.com/generate_204`）
   → `{ok,http_status,latency_ms,via,at,error?}`，结果同时显示在状态页
@@ -107,10 +119,10 @@ AES-256-GCM + PBKDF2 在 AI Pro 客户端完成）。服务器看不到明文、
 ## 构建与测试
 
 ```bash
-python3 -m unittest discover -s nas/tests -v   # 14 项：同步/鉴权/etag/.bak、根页面免令牌+首次设置令牌、订阅解析、SOCKS5+HTTP 真出站
+python3 -m unittest discover -s nas/tests -v   # 25 项：同步/鉴权/etag/.bak、根页面免令牌+首次设置令牌、跨站拒绝、畸形 Content-Length/chunked、信封校验、订阅解析、SOCKS5+HTTP 真出站
 bash nas/build-fpk.sh                          # 优先官方 fnpack，缺失时自动下载，仍失败用手工 tar.gz 回退
 bash nas/verify-fpk.sh nas/dist/AI-Pro-Sync.fpk
-VERSION=v1.8.7 bash nas/build-fpk.sh           # 按 tag 对齐 manifest 版本
+VERSION=v1.8.9 bash nas/build-fpk.sh           # 按 tag 对齐 manifest+server.py+cmd/main 版本（verify 校验三处一致）
 ```
 
 CI：`.github/workflows/nas.yml`，`v*` tag 构建并把 `AI-Pro-Sync.fpk` + `.sha256`

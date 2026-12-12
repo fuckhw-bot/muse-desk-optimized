@@ -18,7 +18,8 @@
     <color name="accent_text">#0F66E0</color>
     <color name="tab_bg">#F7F7F7</color>
     <color name="search_bg">#FFFFFF</color>
-    <color name="badge_red">#D92D20</color> <!-- white 10sp badge text AA -->
+    <color name="badge_red">#FA5151</color> <!-- WeChat unread red, white 10sp text -->
+    <color name="badge_muted">#B2B2B2</color> <!-- WeChat muted badge gray -->
     <color name="tab_active">#1677FF</color>
     <color name="muse_coral">#B85A42</color>
     <color name="muse_coral_soft">#F6E3DC</color>

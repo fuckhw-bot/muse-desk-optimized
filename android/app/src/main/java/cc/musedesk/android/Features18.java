@@ -28,7 +28,12 @@ final class Features18 {
     }
 
     static String joinTags(List<String> tags) {
-        return String.join(",", tags);
+        if (tags == null) return "";
+        List<String> clean = new ArrayList<>();
+        for (String t : tags) {
+            if (t != null && !t.trim().isEmpty()) clean.add(t.trim());
+        }
+        return String.join(",", clean);
     }
 
     static boolean hasTag(String rawTags, String tag) {
@@ -43,7 +48,10 @@ final class Features18 {
         if (body != null) {
             java.util.regex.Matcher m =
                     java.util.regex.Pattern.compile("\\{\\{\\s*([^{}]+?)\\s*}}").matcher(body);
-            while (m.find()) out.add(m.group(1).trim());
+            while (m.find()) {
+                String v = m.group(1).trim();
+                if (!v.isEmpty()) out.add(v);
+            }
         }
         return new ArrayList<>(out);
     }
@@ -69,6 +77,10 @@ final class Features18 {
                                boolean pinA, long lastA, String nameA, String platA, int openA,
                                boolean pinB, long lastB, String nameB, String platB, int openB) {
         if (pinA != pinB) return pinA ? -1 : 1;
+        nameA = nameA == null ? "" : nameA;
+        nameB = nameB == null ? "" : nameB;
+        platA = platA == null ? "" : platA;
+        platB = platB == null ? "" : platB;
         int c;
         switch (sortMode) {
             case 1:
@@ -93,6 +105,8 @@ final class Features18 {
     // -------------------------------------------------------- reminders
     /** Next occurrence of hour:minute strictly after {@code nowMs}. */
     static long nextAtTime(long nowMs, int hour, int minute) {
+        hour = Math.max(0, Math.min(23, hour));
+        minute = Math.max(0, Math.min(59, minute));
         Calendar c = Calendar.getInstance();
         c.setTimeInMillis(nowMs);
         c.set(Calendar.HOUR_OF_DAY, hour);
@@ -107,11 +121,20 @@ final class Features18 {
     static final int[] ZOOM_STEPS = {75, 90, 100, 110, 125, 150, 200};
 
     static int zoomStep(int current, int dir) {
-        int idx = 2;
+        // Out-of-range stored zoom (corrupt/synced prefs) must step
+        // toward the range, never jump past 100% or move backwards.
+        if (current < ZOOM_STEPS[0]) return ZOOM_STEPS[0];
+        if (current > ZOOM_STEPS[ZOOM_STEPS.length - 1]) {
+            return ZOOM_STEPS[ZOOM_STEPS.length - 1];
+        }
+        int idx = 0;
         for (int i = 0; i < ZOOM_STEPS.length; i++) {
             if (ZOOM_STEPS[i] <= current) idx = i;
         }
-        idx = Math.max(0, Math.min(ZOOM_STEPS.length - 1, idx + (dir > 0 ? 1 : -1)));
+        // Between steps: up goes to the next step, down to the step
+        // at-or-below only when exactly on it (95% -> 90%, not 75%).
+        if (dir > 0) idx = Math.min(ZOOM_STEPS.length - 1, idx + 1);
+        else if (ZOOM_STEPS[idx] == current) idx = Math.max(0, idx - 1);
         return ZOOM_STEPS[idx];
     }
 
@@ -120,7 +143,7 @@ final class Features18 {
     static String deepLinkAccountId(String uri) {
         if (uri == null) return null;
         String prefix = "aipro://account/";
-        if (!uri.startsWith(prefix)) return null;
+        if (!uri.toLowerCase(Locale.ROOT).startsWith(prefix)) return null;
         String id = uri.substring(prefix.length());
         int cut = id.length();
         for (char sep : new char[]{'/', '?', '#'}) {
@@ -133,9 +156,16 @@ final class Features18 {
 
     /** aipro://tab/<0-3> -> tab index, anything else -> -1. */
     static int deepLinkTab(String uri) {
-        if (uri == null || !uri.startsWith("aipro://tab/")) return -1;
+        if (uri == null
+                || !uri.toLowerCase(Locale.ROOT).startsWith("aipro://tab/")) return -1;
         try {
-            int t = Integer.parseInt(uri.substring("aipro://tab/".length()).trim());
+            String rest = uri.substring("aipro://tab/".length()).trim();
+            int cut = rest.length();
+            for (char sep : new char[]{'/', '?', '#'}) {
+                int i = rest.indexOf(sep);
+                if (i >= 0 && i < cut) cut = i;
+            }
+            int t = Integer.parseInt(rest.substring(0, cut).trim());
             return (t >= 0 && t <= 3) ? t : -1;
         } catch (Exception e) {
             return -1;
@@ -161,8 +191,13 @@ final class Features18 {
     // ------------------------------------------------------------- misc
     static String truncate(String s, int max) {
         if (s == null) return "";
+        if (max <= 0) return "";
         String t = s.replaceAll("\\s+", " ").trim();
-        return t.length() <= max ? t : t.substring(0, max) + "…";
+        if (t.length() <= max) return t;
+        int end = max;
+        // Never split a surrogate pair (emoji names/labels).
+        if (end > 0 && Character.isHighSurrogate(t.charAt(end - 1))) end--;
+        return t.substring(0, end) + "…";
     }
 
     /** Whole days between two timestamps (for backup-reminder age). */
@@ -172,7 +207,8 @@ final class Features18 {
     }
 
     static int percentOf(long part, long total) {
-        if (total <= 0) return 0;
-        return (int) Math.round(part * 100.0 / total);
+        if (total <= 0 || part <= 0) return 0;
+        return (int) Math.max(0, Math.min(100,
+                Math.round(part * 100.0 / total)));
     }
 }

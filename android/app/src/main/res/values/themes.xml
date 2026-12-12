@@ -2,8 +2,13 @@
 <resources>
     <style name="Theme.MuseDesk" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#EDEDED</item>
+        <!-- Pre-draw / pre-API-30 fallback only: MainActivity
+             .setupEdgeToEdge() makes both bars transparent on API 30+
+             (app surfaces show through, insets padded exactly once)
+             and re-colours them to the app theme pref below that. -->
         <item name="android:statusBarColor">#EDEDED</item>
         <item name="android:navigationBarColor">#F7F7F7</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:colorAccent">#0F66E0</item>

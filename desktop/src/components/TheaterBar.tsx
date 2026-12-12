@@ -59,6 +59,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
   const [autoRunning, setAutoRunning] = useState(false);
   const [statusText, setStatusText] = useState('建议先点两侧「旁聊 +」再开场，避免混入主聊天');
   const stopRef = useRef(false);
+  const runGenRef = useRef(0);
 
   const primary = accounts.find((a) => a.id === split.primaryId) ?? null;
   const secondary = accounts.find((a) => a.id === split.secondaryId) ?? null;
@@ -124,13 +125,14 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
 
   const waitForStableNewReply = async (
     accountId: string,
-    previousReply: string | null
+    previousReply: string | null,
+    gen: number
   ): Promise<string | null> => {
     let candidate: string | null = null;
     let stableTicks = 0;
     const deadline = Date.now() + 45_000;
 
-    while (!stopRef.current && Date.now() < deadline) {
+    while (!stopRef.current && runGenRef.current === gen && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 1500));
       if (stopRef.current) return null;
       const latest = await window.museDesk.theaterExtractLastReply(accountId);
@@ -180,6 +182,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
     if (busy || autoRunning) return;
 
     stopRef.current = false;
+    const gen = ++runGenRef.current;
     setAutoRunning(true);
     try {
       let speaker = primary;
@@ -197,7 +200,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
       for (let step = 1; step <= totalSteps; step++) {
         if (stopRef.current) break;
         setStatusText(`第 ${Math.ceil(step / 2)}/${rounds} 轮：等待「${(speaker.note?.trim() || speaker.name)}」回复…`);
-        const reply = await waitForStableNewReply(speaker.id, prevReply);
+        const reply = await waitForStableNewReply(speaker.id, prevReply, gen);
         if (stopRef.current) break;
         if (!reply) {
           setStatusText(`等待「${(speaker.note?.trim() || speaker.name)}」回复超时，已自动暂停`);
@@ -223,8 +226,10 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
         prevReply = listenerPrev;
       }
     } finally {
-      stopRef.current = true;
-      setAutoRunning(false);
+      if (runGenRef.current === gen) {
+        stopRef.current = true;
+        setAutoRunning(false);
+      }
     }
   };
 
@@ -295,6 +300,9 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
             if (e.key === 'Enter' && !autoRunning) {
               e.preventDefault();
               void handleStartOpening(false);
+            } else if (e.key === 'Escape' && !autoRunning) {
+              e.preventDefault();
+              onClose();
             }
           }}
           placeholder="输入开场话题（如：猫派和狗派谁更胜一筹？）" aria-label="开场话题"
@@ -350,7 +358,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
             <button
               type="button"
               onClick={() => {
-                stopRef.current = true;
+                stopRef.current = true; runGenRef.current += 1;
                 setAutoRunning(false);
                 setStatusText('已手动停止自动接力');
               }}

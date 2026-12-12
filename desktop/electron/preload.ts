@@ -50,6 +50,7 @@ const api: MuseDeskAPI = {
   fetchProxySubscription: (url: string) =>
     ipcRenderer.invoke('proxy:fetch-subscription', url),
   webdavTest: () => ipcRenderer.invoke('webdav:test'),
+  syncNow: (syncPassword: string) => ipcRenderer.invoke('sync:now', syncPassword),
   webdavSyncUp: (syncPassword: string, force?: boolean) => ipcRenderer.invoke('webdav:sync-up', syncPassword, force),
   webdavSyncDown: (syncPassword: string, force?: boolean) =>
     ipcRenderer.invoke('webdav:sync-down', syncPassword, force),
@@ -104,8 +105,10 @@ const api: MuseDeskAPI = {
 
   testProxy: (proxyUrl: string) => ipcRenderer.invoke('proxy:test', proxyUrl),
 
-  setPin: (pin: string) => ipcRenderer.invoke('privacy:set-pin', pin),
-  clearPin: () => ipcRenderer.invoke('privacy:clear-pin'),
+  setPin: (pin: string, currentPin?: string) =>
+    ipcRenderer.invoke('privacy:set-pin', pin, currentPin) as Promise<{ ok: boolean; error?: string }>,
+  clearPin: (currentPin?: string) =>
+    ipcRenderer.invoke('privacy:clear-pin', currentPin) as Promise<{ ok: boolean; error?: string }>,
   lockApp: () => ipcRenderer.send('privacy:lock'),
   unlockApp: (pin: string) => ipcRenderer.invoke('privacy:unlock', pin),
 
@@ -135,6 +138,8 @@ const api: MuseDeskAPI = {
     ipcRenderer.invoke('config:export-encrypted', password),
   importEncryptedConfig: (jsonText: string, password: string) =>
     ipcRenderer.invoke('config:import-encrypted', jsonText, password),
+  importMaamConfig: (fileText: string, password: string) =>
+    ipcRenderer.invoke('config:import-maam', fileText, password),
 
   getUpdateState: () => ipcRenderer.invoke('update:get-state'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),

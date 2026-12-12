@@ -82,6 +82,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const activeItemRef = (el: HTMLButtonElement | null) => {
+    // Ref callbacks fire on every render; only scroll when the
+    // highlighted index actually changed (tracked via dataset).
+    if (el && el.dataset.scrolledFor !== String(selectedIndex)) {
+      el.dataset.scrolledFor = String(selectedIndex);
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  };
   const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
 
   useEffect(() => {
@@ -325,7 +333,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 key={item.id} id={`cmd-${item.id}`}
                 type="button" tabIndex={-1}
                 role="option" aria-selected={idx === clampedIdx}
-                ref={idx === clampedIdx ? (el) => { el?.scrollIntoView({ block: 'nearest' }); } : undefined}
+                ref={idx === clampedIdx ? activeItemRef : undefined}
                 onMouseEnter={() => setSelectedIndex(idx)}
                 onClick={() => executeItem(item)}
                 className={`w-full min-h-[56px] px-3.5 py-2.5 rounded-[10px] flex items-center justify-between gap-3 text-left transition-colors ${
@@ -337,7 +345,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span className="w-9 h-9 rounded-[10px] bg-[var(--wf-well)] flex items-center justify-center shrink-0 overflow-hidden">
                     {item.avatarUrl ? (
-                      <img src={item.avatarUrl} alt="" className="w-9 h-9 object-cover" />
+                      <img src={item.avatarUrl} alt="" className="w-9 h-9 object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                     ) : item.avatarColor ? (
                       <DefaultMuseAvatar color={item.avatarColor} size={36} className="rounded-[10px]" />
                     ) : (

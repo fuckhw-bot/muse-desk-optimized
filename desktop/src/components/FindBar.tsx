@@ -12,6 +12,7 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
   const [query, setQuery] = useState('');
   const [history, setHistory] = useState<string[]>(loadFindHistory);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [searchedQuery, setSearchedQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -31,12 +32,14 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
   const triggerFind = (forward: boolean, findNext = true) => {
     if (!query.trim()) return;
     setHistory(rememberFind(query));
+    setSearchedQuery(query);
     window.museDesk.findInPage(query, { forward, findNext });
   };
   const runHistory = (term: string) => {
     setQuery(term);
     setHistoryOpen(false);
     setHistory(rememberFind(term));
+    setSearchedQuery(term);
     window.museDesk.findInPage(term, { forward: true, findNext: false });
   };
 
@@ -88,7 +91,7 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
       <div className="flex items-center gap-1 shrink-0">
         {query.trim() && (
           <span className="text-[12px] tabular-nums text-[var(--wf-secondary)] mr-1 shrink-0" role="status">
-            {matchInfo.matches > 0
+            {searchedQuery && searchedQuery === query && matchInfo.matches > 0
               ? `${matchInfo.activeMatchOrdinal} / ${matchInfo.matches}`
               : '0 匹配'}
           </span>

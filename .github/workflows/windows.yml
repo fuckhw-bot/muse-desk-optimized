@@ -4,7 +4,11 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths: ['desktop/**', '.github/workflows/windows.yml']
+    # No paths filter on push: with tags+paths, GitHub may skip the tag
+    # build when desktop/ didn't change in the release commit, and the
+    # Release would silently miss exe/latest.yml (breaking in-app
+    # update). Every tag must produce every asset; release-gate.yml
+    # only publishes once all platforms attached theirs.
   pull_request:
     paths: ['desktop/**']
   workflow_dispatch:
@@ -12,9 +16,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: desktop
@@ -25,25 +34,55 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          VER=$(node -p "require('./package.json').version")
+          echo "tag=$TAG package.json=$VER"
+          [ "$TAG" = "$VER" ] || { echo "::error::Tag $TAG != package.json version $VER (latest.yml would advertise a version that does not match the tag)"; exit 1; }
       - name: Install dependencies
         run: npm ci
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Typecheck and test
+        run: |
+          npm run typecheck
+          npm test
       - name: Build installer and portable
         run: npm run dist
+      - name: Verify update assets (exe + latest.yml + blockmap)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER=$(node -p "require('./package.json').version")
+          ls -la release
+          for f in "release/AI-Pro-Setup-$VER.exe" "release/AI-Pro-Portable-$VER.exe" release/latest.yml; do
+            [ -s "$f" ] || { echo "::error::Missing or empty update asset: $f"; exit 1; }
+          done
+          ls release/*.blockmap >/dev/null || { echo "::error::No .blockmap (differential update metadata)"; exit 1; }
+          # latest.yml is what electron-updater reads: version must match
+          # the package, sha512 must be present, and the referenced
+          # installer file must be the one attached to the Release.
+          grep -Eq "^version: $VER\$" release/latest.yml || { echo "::error::latest.yml version != $VER"; cat release/latest.yml; exit 1; }
+          grep -Eq 'sha512: .+' release/latest.yml || { echo "::error::latest.yml has no sha512"; exit 1; }
+          REF=$(grep -E '^path: ' release/latest.yml | head -1 | sed 's/^path: //;s/\r$//')
+          echo "latest.yml references: $REF"
+          [ -s "release/$REF" ] || { echo "::error::latest.yml references $REF which is not in release/"; exit 1; }
+          cat release/latest.yml
       - uses: actions/upload-artifact@v4
         with:
           name: AI-Pro-Windows
+          if-no-files-found: error
           path: |
             desktop/release/AI-Pro-Setup-*.exe
             desktop/release/AI-Pro-Portable-*.exe
             desktop/release/latest.yml
             desktop/release/*.blockmap
-          if-no-files-found: error
-      - name: Attach to Release
+      - name: Attach to Release (draft until release-gate publishes)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
           fail_on_unmatched_files: true
           files: |
             desktop/release/AI-Pro-Setup-*.exe

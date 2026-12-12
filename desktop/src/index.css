@@ -17,7 +17,9 @@
   --wf-accent-soft: #eaf2ff;
   --wf-bar-muted: #666666;
   --wf-chip: #ededed;
-  --wf-flag: #d93a3e; /* white badge text AA (was #fa5151, 3.30:1) */
+  --wf-flag: #d93a3e; /* error text AA on light (badge red is --wf-badge) */
+  --wf-badge: #fa5151; /* WeChat unread badge red, both themes */
+  --wf-badge-muted: #b8b8b8; /* WeChat muted-conversation dot (no number) */
   --wf-danger-solid: #d93a3e; /* solid danger bg w/ white label, both themes */
   --wf-warning: #9a5b13; /* AA warning text on page/list */
   --wf-scrim: rgba(0, 0, 0, 0.35);
@@ -59,6 +61,8 @@
   --wf-bar-muted: #949494;
   --wf-chip: #2c2c2c;
   --wf-flag: #fa5151;
+  --wf-badge: #fa5151;
+  --wf-badge-muted: #7d7d7d;
   --wf-danger-solid: #d93a3e;
   --wf-warning: #e0a458; /* AA warning text on dark page */
   --wf-scrim: rgba(0, 0, 0, 0.55);
@@ -225,7 +229,19 @@ button:disabled { cursor: not-allowed; }
 }
 
 /* --- 1.8.8 UI detail polish: shared form primitives --- */
-.wf-label { display:block; font-size:13px; font-weight:500; line-height:20px; color:var(--wf-ink); margin-bottom:6px; }
+/* Single-line label: never wraps, so two-column dialog inputs stay on one
+   baseline even when a hint makes one label longer than its neighbour. */
+.wf-label { display:block; height:20px; font-size:13px; font-weight:500; line-height:20px; color:var(--wf-ink); margin-bottom:6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* Fixed-height label row (label + optional action like 测速/刷新): same
+   20px + 6px rhythm as .wf-label, label truncates instead of wrapping. */
+.wf-field-label-row { display:flex; align-items:center; justify-content:space-between; gap:8px; height:20px; margin-bottom:6px; }
+.wf-field-label-row > label { min-width:0; font-size:13px; font-weight:500; line-height:20px; color:var(--wf-ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.wf-field-label-row > button { flex-shrink:0; white-space:nowrap; }
+/* WeChat unread badge: #FA5151 pill, 16px tall, white 10px count centered,
+   single digit is a circle; caller positions it over the avatar corner. */
+.wf-unread-badge { position:absolute; z-index:1; display:inline-flex; align-items:center; justify-content:center; min-width:16px; height:16px; padding:0 5px; border-radius:999px; background:var(--wf-badge); color:#fff; font-size:10px; font-weight:500; line-height:1; font-variant-numeric:tabular-nums; pointer-events:none; }
+/* Muted conversation (免打扰): small gray dot, no number, like WeChat. */
+.wf-unread-dot { position:absolute; z-index:1; width:10px; height:10px; border-radius:999px; background:var(--wf-badge-muted); pointer-events:none; }
 .wf-helper { font-size:12px; line-height:18px; color:var(--wf-tertiary); }
 .wf-field {
   width:100%; height:40px; padding:0 14px; border-radius:10px;
@@ -248,5 +264,8 @@ textarea.wf-field { height:auto; padding:10px 14px; resize:vertical; }
 .wf-switch::after { content:''; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.25); transition:transform 160ms ease-out; }
 .wf-switch[data-on='true'] { background:var(--wf-primary); }
 .wf-switch[data-on='true']::after { transform:translateX(18px); }
+input.peer:focus-visible + .wf-switch { outline:2px solid var(--wf-accent); outline-offset:2px; }
+/* Near-black platform dots (Grok/Kimi) vanish on dark wells. */
+html[data-theme='dark'] .wf-platform-dot { filter:brightness(2.6); }
 .wf-dialog-title { font-size:17px; font-weight:600; line-height:24px; color:var(--wf-ink); letter-spacing:0; }
 .wf-dialog-subtitle { font-size:12px; line-height:18px; color:var(--wf-secondary); margin-top:4px; }

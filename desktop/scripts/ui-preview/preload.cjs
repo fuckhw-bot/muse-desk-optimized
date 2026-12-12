@@ -1,4 +1,5 @@
 const now = Date.now();
+const APP_VERSION = require('../../package.json').version;
 const acct = (id, platform, name, url, color, extra={}) => ({id, platform, name, url, color, avatarText:name[0], note:'', pinned:false, proxyUrl:'', zoomFactor:1, muted:false, createdAt:now-864e5, ...extra});
 const accounts = [
  acct('a1','muse','Muse 主账号','https://claude.ai','coral',{pinned:true,tags:['主力']}),
@@ -15,12 +16,12 @@ const snapshot = {
  settings:{theme:'light',sidebarCollapsed:false,defaultUrl:'https://claude.ai',globalProxyUrl:'',autoHibernateMinutes:30,minimizeToTray:true,globalShortcut:'',muteNotifications:false,autoCheckUpdates:true,enableMica:false,pinHash:'',autoLockMinutes:0,preloadAccounts:false,dynamicAccent:false},
  extensions:[],notes:[],activeAccountId:'a1',
  split:{enabled:false,primaryId:'a1',secondaryId:null,focusedPane:'primary',ratio:0.5},
- resolvedTheme: process.env.SHOT_THEME||'light', isMaximized:false,isAlwaysOnTop:false,isLocked:false,micaActive:false,isMiniMode:false,appVersion:'1.8.0',
+ resolvedTheme: process.env.SHOT_THEME||'light', isMaximized:false,isAlwaysOnTop:false,isLocked:false,micaActive:false,isMiniMode:false,appVersion:APP_VERSION,
 };
 const noop = async()=>undefined;
 const base = {
  getInitialSnapshot: async()=>snapshot,
- getUpdateState: async()=>({status:'idle',currentVersion:'1.8.0',canAutoInstall:false}),
+ getUpdateState: async()=>({status:'idle',currentVersion:APP_VERSION,canAutoInstall:false}),
  onSnapshot:()=>()=>{}, onUpdateState:()=>()=>{}, onDownloadUpdated:()=>()=>{},
  onAccelerator:()=>()=>{}, onContextAction:()=>()=>{}, onFindResult:()=>()=>{}, onDeepLink:()=>()=>{},
  captureStageSnapshot: async()=>null, setOverlayVisible:()=>{}, setStageBounds:()=>{},

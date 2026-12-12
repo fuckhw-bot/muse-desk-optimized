@@ -50,19 +50,101 @@ final class SessionSync {
         return out;
     }
 
-    /** True when domain is an allowed platform domain or subdomain. */
-    static boolean domainAllowed(String domain, List<String> allowed) {
-        if (domain == null || domain.isEmpty()) return false;
+    /**
+     * Cookie domain shape (mirror desktop isValidCookieDomain):
+     * optional leading dot, DNS labels of [a-z0-9-], at least one dot
+     * unless localhost. Rejects single-label suffixes (".com").
+     */
+    static boolean validDomain(String domain) {
+        if (domain == null) return false;
         String host = domain.trim().toLowerCase(Locale.ROOT);
         if (host.startsWith(".")) host = host.substring(1);
-        if (host.isEmpty() || host.contains("/") || host.contains(" ")) {
-            return false;
+        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        if (host.isEmpty() || host.length() > 253) return false;
+        if (host.equals("localhost")) return true;
+        String[] labels = host.split("\\.", -1);
+        if (labels.length < 2) return false;
+        for (String label : labels) {
+            if (label.isEmpty() || label.length() > 63) return false;
+            if (label.startsWith("-") || label.endsWith("-")) return false;
+            for (int i = 0; i < label.length(); i++) {
+                char c = label.charAt(i);
+                boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                        || c == '-';
+                if (!ok) return false;
+            }
         }
+        return true;
+    }
+
+    /** True when domain is an allowed platform domain or subdomain. */
+    static boolean domainAllowed(String domain, List<String> allowed) {
+        if (!validDomain(domain)) return false;
+        String host = domain.trim().toLowerCase(Locale.ROOT);
+        if (host.startsWith(".")) host = host.substring(1);
+        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        if (allowed == null) return false;
         for (String a : allowed) {
-            String base = a.startsWith(".") ? a.substring(1) : a;
-            if (host.equals(base) || host.endsWith("." + base)) return true;
+            if (a == null) continue;
+            String base = a.trim().toLowerCase(Locale.ROOT);
+            if (base.startsWith(".")) base = base.substring(1);
+            if (base.endsWith(".")) base = base.substring(0, base.length() - 1);
+            if (!base.isEmpty()
+                    && (host.equals(base) || host.endsWith("." + base))) {
+                return true;
+            }
         }
         return false;
+    }
+
+    /** Expired cookies are never imported (expires<=0 = session cookie). */
+    static boolean isExpired(long expiresSec, long nowSec) {
+        return expiresSec > 0 && expiresSec <= nowSec;
+    }
+
+    /**
+     * Expiry to write on import: keep a sane remote expiry, replace
+     * missing/absurd (over ~10 years) values with the +180d default so
+     * a hostile payload cannot pin cookies forever.
+     */
+    static long clampExpires(long expiresSec, long nowSec) {
+        long fallback = nowSec + 180L * 24 * 3600;
+        if (expiresSec <= 0) return fallback;
+        if (expiresSec > nowSec + 10L * 365 * 24 * 3600) return fallback;
+        return expiresSec;
+    }
+
+    // --- retry / auto-sync plan (mirror desktop syncPayload.ts) ---
+
+    static final int PLAN_NONE = 0;
+    static final int PLAN_DOWNLOAD = 1;
+    static final int PLAN_UPLOAD = 2;
+    static final int PLAN_MERGE_UPLOAD = 3;
+
+    /** Retry transient failures only; never auth/conflict/other 4xx. */
+    static boolean isRetryableStatus(int status) {
+        return status == 0 || status == 408 || status == 429 || status >= 500;
+    }
+
+    /** Exponential backoff for attempt 0,1,2… (1s,2s,4s… capped 15s). */
+    static long retryDelayMs(int attempt) {
+        int shift = Math.max(0, Math.min(attempt, 4));
+        return Math.min(1000L << shift, 15_000L);
+    }
+
+    /**
+     * One auto-sync round: remote newer + local changed merges then
+     * uploads the union; first sync with an existing remote downloads
+     * instead of pushing starter accounts over it.
+     */
+    static int planAutoSync(boolean remoteExists, long remoteUpdatedAt,
+                            long lastSyncAt, boolean localChanged) {
+        boolean remoteNewer = remoteExists && remoteUpdatedAt > lastSyncAt;
+        if (remoteNewer && lastSyncAt <= 0) return PLAN_DOWNLOAD;
+        if (remoteNewer && localChanged) return PLAN_MERGE_UPLOAD;
+        if (remoteNewer) return PLAN_DOWNLOAD;
+        if (localChanged) return PLAN_UPLOAD;
+        return PLAN_NONE;
     }
 
     /** Parse a CookieManager.getCookie() header into name -> value. */
@@ -70,6 +152,7 @@ final class SessionSync {
         Map<String, String> out = new LinkedHashMap<>();
         if (header == null) return out;
         for (String part : header.split(";")) {
+            if (out.size() >= MAX_COOKIES) break;
             String pair = part.trim();
             int eq = pair.indexOf('=');
             if (eq <= 0) continue;
@@ -95,7 +178,8 @@ final class SessionSync {
     /** Canonical sorted name=value@domain/path lines for hashing. */
     static String canonical(List<String[]> cookies) {
         List<String> lines = new ArrayList<>();
-        for (String[] c : cookies) {
+        if (cookies != null) for (String[] c : cookies) {
+            if (c == null || c.length < 4) continue;
             // c = {name, value, domain, path}
             lines.add(c[0] + "=" + c[1] + "@" + c[2] + c[3]);
         }
@@ -109,6 +193,7 @@ final class SessionSync {
     }
 
     static String sha256Hex(String text) {
+        if (text == null) text = "";
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest(text.getBytes(StandardCharsets.UTF_8));
@@ -137,6 +222,16 @@ final class SessionSync {
                                   String path, long expiresSec,
                                   boolean secure, boolean httpOnly,
                                   String sameSite) {
+        // Synced payloads are untrusted input: a ';' or CRLF in any
+        // field would inject extra cookie attributes (Domain/Expires).
+        name = sanitizeCookieField(name);
+        value = sanitizeCookieField(value);
+        domain = validDomain(domain) ? domain.trim() : "";
+        if (path == null || !path.startsWith("/")
+                || path.contains(";") || path.contains("\r")
+                || path.contains("\n") || path.contains(" ")) {
+            path = "/";
+        }
         StringBuilder sb = new StringBuilder();
         sb.append(name).append('=').append(value);
         if (domain != null && !domain.isEmpty()) {
@@ -161,5 +256,19 @@ final class SessionSync {
             }
         }
         return sb.toString();
+    }
+
+    /** Strip attribute separators / control chars from a cookie field. */
+    static String sanitizeCookieField(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ';' || c == '\r' || c == '\n' || c < 0x20 || c == 0x7f) {
+                continue;
+            }
+            sb.append(c);
+        }
+        return sb.toString().trim();
     }
 }

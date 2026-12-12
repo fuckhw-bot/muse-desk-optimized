@@ -53,6 +53,8 @@ public final class LoginState {
     }
 
     public static State next(State state, Event event) {
+        if (state == null) state = State.UNKNOWN;
+        if (event == null) return state;
         if (event == Event.RESET) return State.UNKNOWN;
         if (event == Event.NOT_LOGGED_IN) return State.NOT_LOGGED_IN;
         switch (state) {
@@ -213,7 +215,8 @@ public final class LoginState {
 
     /** URL alone proves a login page (auth host or login path). */
     public static boolean isLoginUrl(String platform, String url) {
-        if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
+        if (url == null || !(url.regionMatches(true, 0, "http://", 0, 7)
+                || url.regionMatches(true, 0, "https://", 0, 8))) {
             return false;
         }
         String host = hostOf(url);
@@ -236,7 +239,8 @@ public final class LoginState {
 
     /** Decide login state from URL + DOM signals. Pure; unit-tested. */
     public static Verdict classify(String platform, String url, Signals s) {
-        if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
+        if (url == null || !(url.regionMatches(true, 0, "http://", 0, 7)
+                || url.regionMatches(true, 0, "https://", 0, 8))) {
             return Verdict.UNKNOWN;
         }
         if (s == null) s = new Signals();

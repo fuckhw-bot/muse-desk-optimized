@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { assignProxiesRoundRobin, parseProxyList } from '../lib/parsers';
+import { parseSyncStatus } from '../lib/syncPayload';
 import { useModalA11y } from '../lib/useModalA11y';
 import { accountPlatform } from '../types';
 import type { Account, AccountRuntimeState, AppSettings, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
@@ -78,30 +79,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [proxyDraft, setProxyDraft] = useState(settings.globalProxyUrl);
   const [defaultUrlDraft, setDefaultUrlDraft] = useState(settings.defaultUrl);
   const [pinDraft, setPinDraft] = useState('');
+  const [currentPinDraft, setCurrentPinDraft] = useState('');
   const [backupPassword, setBackupPassword] = useState('');
   const [testingProxy, setTestingProxy] = useState(false);
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const maamFileInputRef = useRef<HTMLInputElement>(null);
   const [section, setSection] = useState(initialSection);
   const [storage, setStorage] = useState<StorageUsage | null>(null);
   const [storageFailed, setStorageFailed] = useState(false);
   const [hibernating, setHibernating] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
   const [syncDraft, setSyncDraft] = useState({
-    mode: (settings.syncMode ?? 'webdav') as 'webdav' | 'nas-service',
-    host: settings.webdavHost ?? 'yuanyiwei.top',
+    mode: (settings.syncMode ?? 'nas-service') as 'webdav' | 'nas-service',
+    host: settings.webdavHost ?? '',
     port: settings.webdavPort ?? 5005,
     https: Boolean(settings.webdavHttps),
     path: settings.webdavPath ?? '/',
     url: settings.webdavUrl ?? '',
     user: settings.webdavUser ?? '',
     password: '',
-    nasUrl: settings.nasServiceUrl ?? 'http://yuanyiwei.top:18787',
+    nasUrl: settings.nasServiceUrl ?? '',
     nasToken: '',
   });
   const [syncPassword, setSyncPassword] = useState('');
   const [webdavBusy, setWebdavBusy] = useState('');
+  const [syncAdvanced, setSyncAdvanced] = useState(false);
+  const [autoSyncDraft, setAutoSyncDraft] = useState(true);
+  const [syncResult, setSyncResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [poolText, setPoolText] = useState('');
   const [subUrl, setSubUrl] = useState('');
   const [poolBusy, setPoolBusy] = useState('');
@@ -113,20 +119,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setProxyDraft(settings.globalProxyUrl);
       setDefaultUrlDraft(settings.defaultUrl);
       setPinDraft('');
+      setCurrentPinDraft('');
       setFeedback(null);
       setSyncDraft({
-        mode: settings.syncMode ?? 'webdav',
-        host: settings.webdavHost ?? 'yuanyiwei.top',
+        mode: settings.syncMode ?? 'nas-service',
+        host: settings.webdavHost ?? '',
         port: settings.webdavPort ?? 5005,
         https: Boolean(settings.webdavHttps),
         path: settings.webdavPath ?? '/',
         url: settings.webdavUrl ?? '',
         user: settings.webdavUser ?? '',
         password: '',
-        nasUrl: settings.nasServiceUrl ?? 'http://yuanyiwei.top:18787',
+        nasUrl: settings.nasServiceUrl ?? '',
         nasToken: '',
       });
       setSyncPassword('');
+      setSyncResult(null);
+      setAutoSyncDraft(settings.webdavAutoSync !== false);
+      // Configured WebDAV users land with 高级 open so their fields show.
+      setSyncAdvanced(settings.syncMode === 'webdav' && Boolean(settings.webdavUser));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -136,7 +147,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       void window.museDesk.getStorageUsage().then(setStorage).catch(() => { setStorage(null); setStorageFailed(true); });
     }
   }, [open, section]);
-  useEffect(() => { if (open) setSection(initialSection); }, [open, initialSection]);
+  useEffect(() => {
+    if (!open) return;
+    const known = ['security', 'general', 'appearance', 'performance', 'proxy', 'backup', 'update'];
+    setSection(known.includes(initialSection) ? initialSection : 'general');
+    // Secrets never linger in the form between opens.
+    setBackupPassword('');
+  }, [open, initialSection]);
   const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
   const categories = [
     { id: 'security', label: '账号与安全', Icon: Lock },
@@ -152,16 +169,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const saveSyncSettings = () => onUpdateSettings({
     syncMode: syncDraft.mode,
-    webdavHost: syncDraft.host.trim() || 'yuanyiwei.top',
+    webdavHost: syncDraft.host.trim(),
     webdavPort: syncDraft.port || 5005,
     webdavHttps: syncDraft.https,
     webdavPath: syncDraft.path.trim() || '/',
     webdavUrl: syncDraft.url.trim(),
     webdavUser: syncDraft.user.trim(),
     webdavPassword: syncDraft.password,
-    nasServiceUrl: syncDraft.nasUrl.trim() || 'http://yuanyiwei.top:18787',
+    nasServiceUrl: syncDraft.nasUrl.trim(),
     nasToken: syncDraft.nasToken,
+    webdavAutoSync: autoSyncDraft,
   });
+
+  // The one simple form: save = verify address+token + sync now.
+  // Direction (download/upload/merge) is decided in the main process.
+  const handleSaveAndSync = async () => {
+    if (syncPassword && syncPassword.length < 8) {
+      setSyncResult({ ok: false, text: '同步密码至少 8 位。怎么办：自己定一串 8 位以上的密码，三端填同一个。' });
+      return;
+    }
+    if (!syncPassword && !settings.hasSyncPassword) {
+      setSyncResult({ ok: false, text: '还没填同步密码。怎么办：自己定一串 8 位以上的密码，三端填同一个，再点保存。' });
+      return;
+    }
+    setWebdavBusy('save');
+    setSyncResult(null);
+    try {
+      const saved = await saveSyncSettings();
+      if (!saved.ok) {
+        setSyncResult({ ok: false, text: saved.error || '保存失败，请检查填写内容后重试。' });
+        return;
+      }
+      const res = await window.museDesk.syncNow(syncPassword);
+      if (res.ok) {
+        const time = new Date(res.syncedAt ?? Date.now())
+          .toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+        setSyncResult({ ok: true, text: `已同步 ${time}。之后会自动同步，不用再管。` });
+        setSyncDraft((d) => ({ ...d, nasToken: '', password: '' }));
+        setSyncPassword('');
+      } else {
+        setSyncResult({ ok: false, text: res.error || '同步失败，请检查地址、令牌和同步密码后重试。' });
+      }
+    } finally { setWebdavBusy(''); }
+  };
+
+  const lastSyncTime = settings.lastSyncAt
+    ? new Date(settings.lastSyncAt)
+      .toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+    : '';
 
   const runSync = async (direction: 'up' | 'down') => {
     setWebdavBusy(direction);
@@ -206,13 +261,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleExport = async () => {
     if (!window.confirm('明文配置包含账号备注与代理地址（不含 Cookie）。建议优先使用加密导出。仍要导出明文吗？')) return;
     const json = await window.museDesk.exportConfig();
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ai-pro-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const res = await window.museDesk.saveTextFile(
+      `ai-pro-backup-${new Date().toISOString().slice(0, 10)}.json`, json
+    );
+    if (res.ok) setFeedback('明文配置已导出（不含 Cookie 与 PIN）');
+    else if (res.error !== '已取消') setFeedback(res.error ?? '导出失败');
   };
 
   const handleEncryptedExport = async () => {
@@ -222,14 +275,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     try {
       const json = await window.museDesk.exportEncryptedConfig(backupPassword);
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `ai-pro-backup-encrypted-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setFeedback('加密配置已导出（AES-256-GCM + scrypt）');
+      const res = await window.museDesk.saveTextFile(
+        `ai-pro-backup-encrypted-${new Date().toISOString().slice(0, 10)}.json`, json
+      );
+      if (res.ok) setFeedback('加密配置已导出（AES-256-GCM + scrypt）');
+      else if (res.error !== '已取消') setFeedback(res.error ?? '加密导出失败');
     } catch {
       setFeedback('加密导出失败，请检查密码长度');
     }
@@ -238,6 +288,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 32 * 1024 * 1024) {
+      setFeedback('导入文件过大（>32MB），已拒绝');
+      e.target.value = '';
+      return;
+    }
     if (!window.confirm('导入将覆盖当前账号配置（登录态不受影响），继续吗？')) {
       e.target.value = '';
       return;
@@ -251,6 +306,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       res.ok ? `已成功导入 ${res.count ?? 0} 个账号配置` : res.error || '导入失败'
     );
     e.target.value = '';
+  };
+
+  const handleImportMaamFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 64 * 1024 * 1024) {
+      setFeedback('导入文件过大（>64MB），已拒绝');
+      return;
+    }
+    if (!window.confirm(
+      '从叠号导入将增量合并账号、代理、群聊记录、笔记与模板（不删除现有数据），'
+      + '备份中的 Cookie 登录态会写入对应账号的隔离空间。继续吗？'
+    )) return;
+    const text = await file.text();
+    const res = await window.museDesk.importMaamConfig(text, backupPassword);
+    if (!res.ok) {
+      setFeedback(res.error || '叠号导入失败');
+      return;
+    }
+    const parts = [
+      `新增 ${res.addedAccounts} 个账号`,
+      res.updatedAccounts ? `更新 ${res.updatedAccounts} 个` : '',
+      res.cookieCount
+        ? `恢复 ${res.cookieAccounts} 个账号登录态（${res.cookieCount} 条 Cookie）` : '',
+      res.proxiesApplied ? `应用 ${res.proxiesApplied} 个代理` : '',
+      res.groupsImported ? `群聊记录 ${res.groupsImported} 个（存入笔记本）` : '',
+      res.notesImported ? `笔记 ${res.notesImported} 条` : '',
+      res.promptsImported ? `模板 ${res.promptsImported} 条` : '',
+      ...res.warnings,
+    ].filter(Boolean);
+    setFeedback(`叠号导入完成：${parts.join('；')}`);
   };
 
   return (
@@ -402,7 +489,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {updateState.status === 'downloading' && (
               <div className="space-y-1">
-                <div className="h-1.5 w-full rounded-full bg-[var(--wf-well)] overflow-hidden">
+                <div className="h-1.5 w-full rounded-full bg-[var(--wf-well)] overflow-hidden" role="progressbar" aria-label="更新下载进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(updateState.downloadPercent ?? 0)}>
                   <div
                     className="h-full rounded-full bg-[var(--wf-accent)] transition-[width] duration-200 ease-out"
                     style={{ width: `${updateState.downloadPercent ?? 0}%` }}
@@ -825,9 +912,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </label>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
+            {/* Fixed-height single-line label rows: inputs share a baseline
+                even if the longer proxy label would wrap in its column. */}
+            <div className="grid grid-cols-2 gap-4 items-start">
+              <div className="min-w-0">
+                <label className="flex items-center h-5 text-[13px] font-medium leading-5 text-[var(--wf-secondary)] mb-2 whitespace-nowrap overflow-hidden text-ellipsis">
                   全局唤出快捷键
                 </label>
                 <input
@@ -838,9 +927,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] placeholder:text-[var(--wf-tertiary)] text-[var(--wf-ink)] outline-none select-text"
                 />
               </div>
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-[13px] font-medium text-[var(--wf-secondary)]">
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-2 h-5 mb-2">
+                  <label className="min-w-0 text-[13px] font-medium leading-5 text-[var(--wf-secondary)] whitespace-nowrap overflow-hidden text-ellipsis" title="全局默认代理（留空走系统）">
                     全局默认代理（留空走系统）
                   </label>
                   <button
@@ -855,7 +944,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         setTestingProxy(false);
                       }
                     }}
-                    className="inline-flex items-center gap-1 px-1 py-0.5 -my-0.5 text-[12px] font-medium text-[var(--wf-accent)] hover:underline disabled:opacity-50"
+                    className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 px-1 py-0.5 -my-0.5 text-[12px] font-medium text-[var(--wf-accent)] hover:underline disabled:opacity-50"
                   >
                     <Activity className="w-3 h-3" />
                     {testingProxy ? '测速中…' : '测速'}
@@ -910,6 +999,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </div>
 
+            {settings.pinHash && (
+              <input
+                type="password" aria-label="当前 PIN" autoComplete="current-password"
+                value={currentPinDraft}
+                onChange={(e) => setCurrentPinDraft(e.target.value)}
+                placeholder="当前 PIN（修改/关闭时必填）…"
+                className="w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] placeholder:text-[var(--wf-tertiary)] text-[var(--wf-ink)] outline-none select-text"
+              />
+            )}
             <div className="flex items-center gap-2">
               <input
                 type="password" aria-label="隐私锁 PIN" autoComplete="new-password"
@@ -923,9 +1021,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 disabled={pinDraft.trim().length < 4}
                 title={pinDraft.trim().length < 4 ? 'PIN 至少 4 位' : undefined}
                 onClick={async () => {
-                  await window.museDesk.setPin(pinDraft);
-                  setPinDraft('');
-                  setFeedback('隐私锁 PIN 已保存');
+                  const res = await window.museDesk.setPin(pinDraft, currentPinDraft);
+                  if (res.ok) {
+                    setPinDraft('');
+                    setCurrentPinDraft('');
+                    setFeedback('隐私锁 PIN 已保存');
+                  } else {
+                    setFeedback(res.error ?? 'PIN 保存失败');
+                  }
                 }}
                 className="wf-press h-10 px-5 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] disabled:opacity-40"
               >
@@ -936,8 +1039,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   onClick={async () => {
                     if (!window.confirm('关闭隐私锁？之后打开应用不再需要 PIN。')) return;
-                    await window.museDesk.clearPin();
-                    setFeedback('隐私锁已关闭');
+                    const res = await window.museDesk.clearPin(currentPinDraft);
+                    if (res.ok) {
+                      setCurrentPinDraft('');
+                      setFeedback('隐私锁已关闭');
+                    } else {
+                      setFeedback(res.error ?? '关闭隐私锁失败');
+                    }
                   }}
                   className="wf-press h-10 px-5 rounded-full text-[13px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-danger-solid)]/12 hover:text-[var(--wf-flag)] text-[var(--wf-secondary)]"
                 >
@@ -1013,6 +1121,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="hidden"
               />
             </div>
+            <button
+              type="button"
+              onClick={() => maamFileInputRef.current?.click()}
+              className="wf-press w-full h-10 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] flex items-center justify-center gap-1.5"
+            >
+              <Upload className="w-3.5 h-3.5 text-[var(--wf-accent)]" />
+              从叠号导入（.maam 加密备份 / 明文 JSON，增量合并）
+            </button>
+            <input
+              ref={maamFileInputRef}
+              type="file"
+              accept=".maam,application/json,.json,text/plain"
+              onChange={(e) => void handleImportMaamFile(e)}
+              className="hidden"
+            />
+            <p className="text-[12px] text-[var(--wf-tertiary)] leading-relaxed">
+              叠号 .maam 需先在上方填入叠号的同步口令；导入合并账号、代理、Cookie 登录态、群聊记录、笔记与模板，不覆盖现有数据。
+            </p>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -1043,175 +1169,222 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               完整环境 .zip 含全部登录态且未加密，等同账号凭证，请只存放在可信位置；日常迁移优先用加密配置导出。
             </p>
             <div className="pt-4 border-t border-[var(--wf-hairline)] space-y-3">
-              <p className="text-[13px] font-medium text-[var(--wf-secondary)]">NAS 三端同步（加密）</p>
-              <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
-                同步账号配置、提示词、笔记本与安全设置；逐账号开启「同步登录状态」后，
-                该账号 Cookie 也随同步加密传输，其他设备免重新登录。
-                数据先用同步密码加密（AES-256-GCM）再上传，NAS 上只有密文文件
-                ai-pro-sync.enc.json。WebDAV 密码、NAS 令牌与同步密码只存系统安全存储。
-              </p>
-              <div className="p-1 rounded-full bg-[var(--wf-well)] grid grid-cols-2 gap-1">
-                {([
-                  { id: 'webdav', label: 'WebDAV' },
-                  { id: 'nas-service', label: 'NAS 服务' },
-                ] as const).map((item) => (
-                  <button key={item.id} type="button" aria-pressed={syncDraft.mode === item.id}
-                    onClick={() => setSyncDraft((d) => ({ ...d, mode: item.id }))}
-                    className={`h-10 rounded-full text-[13px] transition-colors ${
-                      syncDraft.mode === item.id
-                        ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-medium shadow-xs'
-                        : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
-                    }`}>
-                    {item.label}
-                  </button>
-                ))}
-              </div>
+              <p className="text-[13px] font-medium text-[var(--wf-secondary)]">NAS 同步</p>
+              {/* One clear status line, plain Chinese. */}
+              {syncResult ? (
+                <p role="status" className={`text-[13px] leading-relaxed ${syncResult.ok ? 'text-[var(--wf-accent)]' : 'text-[var(--wf-flag)]'}`}>
+                  {syncResult.ok ? '✅ ' : '❌ '}{syncResult.text}
+                </p>
+              ) : settings.lastSyncError ? (
+                <p className="text-[13px] leading-relaxed text-[var(--wf-flag)]">
+                  ❌ 同步失败：{settings.lastSyncError}
+                </p>
+              ) : settings.lastSyncAt ? (
+                <p className="text-[13px] leading-relaxed text-[var(--wf-accent)]">
+                  ✅ 已同步 {lastSyncTime}
+                  {(() => {
+                    const st = parseSyncStatus(settings.lastSyncNotice);
+                    const dev = st.deviceName || st.device;
+                    return dev ? ` · ${dev}` : '';
+                  })()}
+                  {autoSyncDraft ? ' · 自动同步已开启' : ''}
+                </p>
+              ) : (
+                <p className="text-[13px] leading-relaxed text-[var(--wf-tertiary)]">
+                  还没同步过。填下面三项，点保存即可，之后自动同步。
+                </p>
+              )}
 
-              {syncDraft.mode === 'webdav' ? (
+              {syncDraft.mode === 'nas-service' ? (
                 <>
-                  <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
-                    飞牛 fnOS：先在 fnOS 里开启 WebDAV 服务（文件管理/远程访问相关设置中启用），
-                    记下端口（默认 5005，HTTPS 为 5006）与共享文件夹路径，再填下方账号密码。
-                    预设主机 yuanyiwei.top，可改。
-                  </p>
-                  <div className="grid grid-cols-[1fr_110px] gap-2">
-                    <input type="text" value={syncDraft.host}
-                      onChange={(e) => setSyncDraft((d) => ({ ...d, host: e.target.value }))}
-                      placeholder="主机，如 yuanyiwei.top" aria-label="WebDAV 主机"
-                      className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
-                    <input type="number" value={syncDraft.port}
-                      onChange={(e) => setSyncDraft((d) => ({ ...d, port: Number(e.target.value) || 5005 }))}
-                      placeholder="5005" aria-label="WebDAV 端口"
-                      className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                  <div>
+                    <label htmlFor="sync-nas-url" className="text-[13px] text-[var(--wf-ink)]">1. NAS 地址</label>
+                    <input id="sync-nas-url" type="text" value={syncDraft.nasUrl}
+                      onChange={(e) => setSyncDraft((d) => ({ ...d, nasUrl: e.target.value }))}
+                      placeholder="http://192.168.1.10:18787（你的 NAS 地址）" aria-label="NAS 地址" autoComplete="off" spellCheck={false}
+                      className="mt-1.5 w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                    <p className="mt-1 text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                      在飞牛打开「AI Pro 同步」应用，状态页上复制地址粘贴到这里。
+                    </p>
+                    {/^http:\/\//i.test(syncDraft.nasUrl.trim())
+                      && !/^http:\/\/(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(syncDraft.nasUrl.trim()) && (
+                      <p className="mt-1 text-[12px] leading-relaxed text-[var(--wf-flag)]">
+                        注意：这是公网 HTTP 地址，访问令牌将以明文传输。建议改用 HTTPS 或仅在局域网/VPN 内同步。
+                      </p>
+                    )}
                   </div>
-                  <div className="grid grid-cols-[1fr_auto] gap-2 items-center">
-                    <input type="text" value={syncDraft.path}
-                      onChange={(e) => setSyncDraft((d) => ({ ...d, path: e.target.value }))}
-                      placeholder="路径，如 /dav/共享文件夹/" aria-label="WebDAV 路径"
-                      className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
-                    <label className="flex items-center gap-1.5 text-[13px] text-[var(--wf-secondary)] cursor-pointer">
-                      <input type="checkbox" checked={syncDraft.https}
-                        onChange={(e) => setSyncDraft((d) => ({
-                          ...d, https: e.target.checked,
-                          port: e.target.checked && d.port === 5005 ? 5006
-                            : !e.target.checked && d.port === 5006 ? 5005 : d.port,
-                        }))}
-                        className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
-                      HTTPS
-                    </label>
-                  </div>
-                  <input type="text" value={syncDraft.url}
-                    onChange={(e) => setSyncDraft((d) => ({ ...d, url: e.target.value }))}
-                    placeholder="完整 WebDAV 地址（可选，填了则覆盖上方主机/端口/路径）"
-                    aria-label="WebDAV 完整地址"
-                    className="w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
-                  <div className="grid grid-cols-2 gap-2">
-                    <input type="text" value={syncDraft.user}
-                      onChange={(e) => setSyncDraft((d) => ({ ...d, user: e.target.value }))}
-                      placeholder="WebDAV 账号" aria-label="WebDAV 账号" autoComplete="off"
-                      className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
-                    <input type="password" value={syncDraft.password}
-                      onChange={(e) => setSyncDraft((d) => ({ ...d, password: e.target.value }))}
-                      placeholder={settings.hasWebdavPassword ? 'WebDAV 密码（已保存，留空不改）' : 'WebDAV 密码'}
-                      aria-label="WebDAV 密码" autoComplete="off"
-                      className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                  <div>
+                    <label htmlFor="sync-nas-token" className="text-[13px] text-[var(--wf-ink)]">2. 访问令牌</label>
+                    <input id="sync-nas-token" type="password" value={syncDraft.nasToken}
+                      onChange={(e) => setSyncDraft((d) => ({ ...d, nasToken: e.target.value }))}
+                      placeholder={settings.hasNasToken ? '已保存，留空不改' : '粘贴 NAS 状态页生成的那串令牌'}
+                      aria-label="访问令牌" autoComplete="off" spellCheck={false}
+                      className="mt-1.5 w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                    <p className="mt-1 text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                      NAS 状态页首次打开会生成令牌，复制过来；三端填同一个。
+                    </p>
                   </div>
                 </>
               ) : (
-                <>
-                  <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
-                    AI Pro NAS 服务（fnOS .fpk 应用）：预设 http://yuanyiwei.top:18787，
-                    健康检查 /health，同步 /sync。令牌可选。
-                  </p>
-                  <input type="text" value={syncDraft.nasUrl}
-                    onChange={(e) => setSyncDraft((d) => ({ ...d, nasUrl: e.target.value }))}
-                    placeholder="http://yuanyiwei.top:18787" aria-label="NAS 服务地址"
-                    className="w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
-                  <input type="password" value={syncDraft.nasToken}
-                    onChange={(e) => setSyncDraft((d) => ({ ...d, nasToken: e.target.value }))}
-                    placeholder={settings.hasNasToken ? '访问令牌（已保存，留空不改）' : '访问令牌（可选）'}
-                    aria-label="NAS 服务令牌" autoComplete="off"
-                    className="w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
-                </>
-              )}
-
-              <input type="password" value={syncPassword}
-                onChange={(e) => setSyncPassword(e.target.value)}
-                placeholder={settings.hasSyncPassword
-                  ? '同步加密密码（已保存，留空使用已保存的；三端需一致）'
-                  : '同步加密密码（至少 8 位，三端需一致）'}
-                aria-label="同步加密密码" autoComplete="off"
-                className="w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
-
-              <label className="flex items-center justify-between gap-4 py-2 cursor-pointer">
-                <span className="text-[13px] text-[var(--wf-ink)]">
-                  自动同步（启动与每 30 分钟；需已保存同步密码）
-                </span>
-                <input type="checkbox" checked={Boolean(settings.webdavAutoSync)}
-                  onChange={async (e) => {
-                    await saveSyncSettings();
-                    await onUpdateSettings({ webdavAutoSync: e.target.checked });
-                  }}
-                  className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
-              </label>
-              <label className="flex items-center justify-between gap-4 py-2 cursor-pointer">
-                <span className="text-[13px] text-[var(--wf-ink)]">
-                  同步登录状态（本机总开关；仍需逐账号在编辑朋友中开启）
-                  <span className="block text-[12px] leading-relaxed text-[var(--wf-flag)] mt-1">
-                    Cookie 等同密码：NAS 文件已加密，但同步密码勿泄露。关闭后本机不发送也不接收任何登录状态。
-                  </span>
-                </span>
-                <input type="checkbox" checked={settings.syncLoginStateEnabled !== false}
-                  onChange={async (e) => {
-                    await saveSyncSettings();
-                    await onUpdateSettings({ syncLoginStateEnabled: e.target.checked });
-                  }}
-                  className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
-              </label>
-              {(settings.lastSyncAt || settings.lastSyncError || settings.lastSyncNotice) ? (
                 <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
-                  {settings.lastSyncAt
-                    ? `上次同步：${new Date(settings.lastSyncAt).toLocaleString('zh-CN')}`
-                    : ''}
-                  {settings.lastSyncError ? ` · ${settings.lastSyncError}` : ''}
-                  {settings.lastSyncNotice ? ` · ${settings.lastSyncNotice}` : ''}
+                  当前用 WebDAV 同步（账号在下方高级设置里）。想更省事，可在高级设置切回「NAS 服务」，
+                  只需地址 + 令牌 + 同步密码。
                 </p>
-              ) : null}
-
-              <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={webdavBusy !== ''}
-                  onClick={async () => {
-                    const res = await saveSyncSettings();
-                    setFeedback(res.ok ? '同步设置已保存' : res.error || '保存失败');
-                  }}
-                  className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
-                  保存同步设置
-                </button>
-                <button type="button" disabled={webdavBusy !== ''}
-                  onClick={async () => {
-                    setWebdavBusy('test');
-                    try {
-                      await saveSyncSettings();
-                      const res = await window.museDesk.webdavTest();
-                      setFeedback(res.ok ? '连接正常' : `连接失败：${res.error || ''}`);
-                    } finally { setWebdavBusy(''); }
-                  }}
-                  className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
-                  {webdavBusy === 'test' ? '测试中…' : '测试连接'}
-                </button>
-                <button type="button"
-                  disabled={webdavBusy !== '' || (syncPassword.length > 0 && syncPassword.length < 8)}
-                  onClick={() => void runSync('up')}
-                  className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium disabled:opacity-50">
-                  {webdavBusy === 'up' ? '上传中…' : '加密上传'}
-                </button>
-                <button type="button"
-                  disabled={webdavBusy !== '' || (syncPassword.length > 0 && syncPassword.length < 8)}
-                  onClick={() => void runSync('down')}
-                  className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
-                  {webdavBusy === 'down' ? '下载中…' : '下载并合并'}
-                </button>
+              )}
+              <div>
+                <label htmlFor="sync-password" className="text-[13px] text-[var(--wf-ink)]">
+                  {syncDraft.mode === 'nas-service' ? '3. 同步密码' : '同步密码'}
+                </label>
+                <input id="sync-password" type="password" value={syncPassword}
+                  onChange={(e) => setSyncPassword(e.target.value)}
+                  placeholder={settings.hasSyncPassword ? '已保存，留空不改' : '自己定一串 8 位以上，三端填同一个'}
+                  aria-label="同步密码" autoComplete="off"
+                  className="mt-1.5 w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                <p className="mt-1 text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                  数据先用同步密码加密再存到 NAS，NAS 上只有密文。密码忘了无法找回，请记好。
+                </p>
               </div>
+
+              <button type="button" disabled={webdavBusy !== ''}
+                onClick={() => void handleSaveAndSync()}
+                className="wf-press w-full h-11 rounded-full bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[14px] font-medium disabled:opacity-50">
+                {webdavBusy === 'save' ? '正在连接 NAS 并同步…' : '保存并立即同步'}
+              </button>
+              <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                保存时会自动测试连接并同步一次；之后启动、改动后和每 5 分钟自动同步，
+                不用手动上传下载。
+              </p>
+
+              <button type="button" aria-expanded={syncAdvanced}
+                onClick={() => setSyncAdvanced((v) => !v)}
+                className="wf-press h-9 px-3 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] text-[var(--wf-secondary)]">
+                {syncAdvanced ? '收起高级设置' : '高级设置（WebDAV / 手动同步）'}
+              </button>
+
+              {syncAdvanced ? (
+                <div className="space-y-3 rounded-xl bg-[var(--wf-well)]/50 px-4 py-4">
+                  <div className="p-1 rounded-full bg-[var(--wf-well)] grid grid-cols-2 gap-1">
+                    {([
+                      { id: 'nas-service', label: 'NAS 服务（推荐）' },
+                      { id: 'webdav', label: 'WebDAV' },
+                    ] as const).map((item) => (
+                      <button key={item.id} type="button" aria-pressed={syncDraft.mode === item.id}
+                        onClick={() => setSyncDraft((d) => ({ ...d, mode: item.id }))}
+                        className={`h-10 rounded-full text-[13px] transition-colors ${
+                          syncDraft.mode === item.id
+                            ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-medium shadow-xs'
+                            : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
+                        }`}>
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                  {syncDraft.mode === 'webdav' ? (
+                    <>
+                      <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                        飞牛 fnOS 先开启 WebDAV 服务（默认端口 5005，HTTPS 5006），
+                        再填主机、路径与飞牛账号密码。
+                      </p>
+                      <div className="grid grid-cols-[1fr_110px] gap-2">
+                        <input type="text" value={syncDraft.host}
+                          onChange={(e) => setSyncDraft((d) => ({ ...d, host: e.target.value }))}
+                          placeholder="主机，如 nas.example.com 或 192.168.1.10" aria-label="WebDAV 主机"
+                          className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                        <input type="number" value={syncDraft.port}
+                          onChange={(e) => setSyncDraft((d) => ({ ...d, port: e.target.value === '' ? 0 : Math.min(65535, Math.max(0, Number(e.target.value) || 0)) }))}
+                          placeholder="5005" aria-label="WebDAV 端口"
+                          className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                      </div>
+                      <div className="grid grid-cols-[1fr_auto] gap-2 items-center">
+                        <input type="text" value={syncDraft.path}
+                          onChange={(e) => setSyncDraft((d) => ({ ...d, path: e.target.value }))}
+                          placeholder="路径，如 /dav/共享文件夹/" aria-label="WebDAV 路径"
+                          className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                        <label className="flex items-center gap-1.5 text-[13px] text-[var(--wf-secondary)] cursor-pointer">
+                          <input type="checkbox" checked={syncDraft.https}
+                            onChange={(e) => setSyncDraft((d) => ({
+                              ...d, https: e.target.checked,
+                              port: e.target.checked && d.port === 5005 ? 5006
+                                : !e.target.checked && d.port === 5006 ? 5005 : d.port,
+                            }))}
+                            className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
+                          HTTPS
+                        </label>
+                      </div>
+                      <input type="text" value={syncDraft.url}
+                        onChange={(e) => setSyncDraft((d) => ({ ...d, url: e.target.value }))}
+                        placeholder="完整 WebDAV 地址（可选，填了则覆盖上方主机/端口/路径）"
+                        aria-label="WebDAV 完整地址"
+                        className="w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                      <div className="grid grid-cols-2 gap-2">
+                        <input type="text" value={syncDraft.user}
+                          onChange={(e) => setSyncDraft((d) => ({ ...d, user: e.target.value }))}
+                          placeholder="WebDAV 账号" aria-label="WebDAV 账号" autoComplete="off"
+                          className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                        <input type="password" value={syncDraft.password}
+                          onChange={(e) => setSyncDraft((d) => ({ ...d, password: e.target.value }))}
+                          placeholder={settings.hasWebdavPassword ? 'WebDAV 密码（已保存，留空不改）' : 'WebDAV 密码'}
+                          aria-label="WebDAV 密码" autoComplete="off"
+                          className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
+                      </div>
+                    </>
+                  ) : null}
+                  <label className="flex items-center justify-between gap-4 py-1 cursor-pointer">
+                    <span className="text-[13px] text-[var(--wf-ink)]">
+                      自动同步（默认开：启动、改动后、每 5 分钟）
+                    </span>
+                    <input type="checkbox" checked={autoSyncDraft}
+                      onChange={async (e) => {
+                        setAutoSyncDraft(e.target.checked);
+                        await onUpdateSettings({ webdavAutoSync: e.target.checked });
+                      }}
+                      className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
+                  </label>
+                  <label className="flex items-center justify-between gap-4 py-1 cursor-pointer">
+                    <span className="text-[13px] text-[var(--wf-ink)]">
+                      同步登录状态（本机总开关；仍需逐账号在编辑朋友中开启）
+                      <span className="block text-[12px] leading-relaxed text-[var(--wf-flag)] mt-1">
+                        Cookie 等同密码：NAS 文件已加密，但同步密码勿泄露。关闭后本机不发送也不接收任何登录状态。
+                      </span>
+                    </span>
+                    <input type="checkbox" checked={settings.syncLoginStateEnabled !== false}
+                      onChange={async (e) => {
+                        await onUpdateSettings({ syncLoginStateEnabled: e.target.checked });
+                      }}
+                      className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" disabled={webdavBusy !== ''}
+                      onClick={async () => {
+                        setWebdavBusy('test');
+                        try {
+                          await saveSyncSettings();
+                          const res = await window.museDesk.webdavTest();
+                          setFeedback(res.ok ? '✅ 连接正常，令牌也正确' : `❌ ${res.error || '连接失败'}`);
+                        } finally { setWebdavBusy(''); }
+                      }}
+                      className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                      {webdavBusy === 'test' ? '测试中…' : '测试连接'}
+                    </button>
+                    <button type="button"
+                      disabled={webdavBusy !== '' || (syncPassword.length > 0 && syncPassword.length < 8)}
+                      onClick={() => void runSync('up')}
+                      className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                      {webdavBusy === 'up' ? '上传中…' : '手动上传'}
+                    </button>
+                    <button type="button"
+                      disabled={webdavBusy !== '' || (syncPassword.length > 0 && syncPassword.length < 8)}
+                      onClick={() => void runSync('down')}
+                      className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                      {webdavBusy === 'down' ? '下载中…' : '手动下载合并'}
+                    </button>
+                  </div>
+                  <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                    同步账号配置、提示词、笔记本与安全设置；逐账号开启「同步登录状态」后
+                    Cookie 也随加密文件传输。令牌、WebDAV 密码与同步密码只存系统安全存储。
+                  </p>
+                </div>
+              ) : null}
             </div>
 
           </section>
@@ -1281,14 +1454,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={async () => {
                         setPoolBusy('test');
                         try {
-                          for (const proxy of parsed.proxies) {
+                          for (const proxy of parsed.proxies.slice(0, 50)) {
                             const r = await window.museDesk.testProxy(proxy.url);
                             setPoolResults((prev) => ({ ...prev, [proxy.url]: r }));
                           }
                         } finally { setPoolBusy(''); }
                       }}
                       className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
-                      {poolBusy === 'test' ? '逐个测速中…' : '全部测速'}
+                      {poolBusy === 'test' ? '逐个测速中…' : parsed.proxies.length > 50 ? '测速前 50 个' : '全部测速'}
                     </button>
                     <label className="flex items-center gap-1.5 text-[13px] text-[var(--wf-secondary)] cursor-pointer">
                       <input type="checkbox" checked={onlyEmptyProxy}

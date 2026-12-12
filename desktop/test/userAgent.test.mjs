@@ -1,0 +1,65 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  alignClientHintHeaders,
+  chromeVersionFromUa,
+  cleanUserAgent,
+  isVerificationUrl,
+} from '../src/lib/userAgent.ts';
+
+const RAW_WIN =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) AIPro/1.8.8 Chrome/130.0.6723.191 Electron/33.4.11 Safari/537.36';
+const RAW_MAC =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) MuseDesk/1.6.0 Chrome/130.0.6723.191 Electron/33.4.11 Safari/537.36';
+
+test('cleanUserAgent drops AIPro/Electron tokens, keeps real platform+Chrome version', () => {
+  assert.equal(
+    cleanUserAgent(RAW_WIN),
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.191 Safari/537.36'
+  );
+  assert.equal(
+    cleanUserAgent(RAW_MAC),
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.191 Safari/537.36'
+  );
+  assert.ok(!/AIPro|Electron|MuseDesk/i.test(cleanUserAgent(RAW_WIN)));
+  assert.equal(chromeVersionFromUa(RAW_WIN), '130.0.6723.191');
+});
+
+test('alignClientHintHeaders pins UA and aligns Sec-CH-UA with it', () => {
+  const ua = cleanUserAgent(RAW_WIN);
+  const out = alignClientHintHeaders(
+    {
+      'User-Agent': RAW_WIN,
+      'sec-ch-ua': '"Electron";v="33", "Chromium";v="128", "Not?A_Brand";v="99"',
+      'sec-ch-ua-mobile': '?1',
+      'sec-ch-ua-platform': '"Linux"',
+      'sec-ch-ua-full-version-list':
+        '"Chromium";v="128.0.0.0", "Not?A_Brand";v="99.0.0.0"',
+      Referer: 'https://hark.com/login',
+    },
+    ua
+  );
+  assert.equal(out['User-Agent'], ua);
+  assert.equal(out['sec-ch-ua'], '"Chromium";v="130", "Not?A_Brand";v="99"');
+  assert.equal(out['sec-ch-ua-mobile'], '?0');
+  assert.equal(out['sec-ch-ua-platform'], '"Windows"');
+  assert.equal(
+    out['sec-ch-ua-full-version-list'],
+    '"Chromium";v="130.0.6723.191", "Not?A_Brand";v="99.0.0.0"'
+  );
+  // Unrelated headers (incl. Referer) pass through untouched.
+  assert.equal(out.Referer, 'https://hark.com/login');
+});
+
+test('alignClientHintHeaders adds no hints Chromium did not send', () => {
+  const ua = cleanUserAgent(RAW_MAC);
+  const out = alignClientHintHeaders({ Accept: 'text/html' }, ua);
+  assert.deepEqual(Object.keys(out).sort(), ['Accept', 'User-Agent']);
+});
+
+test('verification hosts are recognised, app hosts are not', () => {
+  assert.ok(isVerificationUrl('https://challenges.cloudflare.com/turnstile/v0/api.js'));
+  assert.ok(isVerificationUrl('https://newassets.hcaptcha.com/captcha/v1/x'));
+  assert.ok(!isVerificationUrl('https://hark.com/login'));
+  assert.ok(!isVerificationUrl('not a url'));
+});
