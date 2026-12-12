@@ -1,84 +1,188 @@
-# AI Pro 同步服务（飞牛 fnOS .fpk）
+# AI Pro（飞牛 fnOS .fpk）：完整多账号网页端 + 四端同步中枢
 
-三端同步的 NAS 端：只保存**客户端加密后**的同步文件 `ai-pro-sync.enc.json`
-（信封 `{format:"mh-encrypted-backup",version:1,kdf:"pbkdf2-sha256-120k",salt,iv,data}`，
-AES-256-GCM + PBKDF2 在 AI Pro 客户端完成）。服务器看不到明文、同步密码与账号凭据，
-日志不记录文件内容/令牌/订阅链接。WebDAV 同步方式保持不变，本服务是并行可选通道。
+fnOS 上的 AI Pro 不再只是同步服务，而是与手机/桌面同级的**第四端**：
+打开桌面「AI Pro」图标（`http://<nas>:18787/`）就是完整多账号客户端——
+微信式蓝白界面（消息 / 平台 / 发现 / 我），账号像联系人一样排列，
+点开即聊天，副标题显示剩余额度与重置时间。
+
+两条数据面刻意分开，不要混淆：
+
+| 数据面 | 内容 | NAS 能看到什么 |
+|---|---|---|
+| 四端同步中枢 | Android / Windows / macOS 三端同步的 `ai-pro-sync.enc.json`（信封 `{format:"mh-encrypted-backup",version:1,kdf:"pbkdf2-sha256-120k",salt,iv,data}`，AES-256-GCM + PBKDF2 在客户端完成） | 只有密文与大小/更新时间；看不到明文、同步密码，也分不清是哪一端最后上传 |
+| NAS 网页端账号 | 本页添加的账号存 `accounts.json`（0600） | 导入的 Cookie 是**登录凭据**，由本服务持有，用于代理聊天与查额度；永不回显浏览器、永不进日志/导出。**不会自动并入三端加密同步文件**（NAS 解不开它）；迁移用「平台 → 导出清单」（不含 Cookie）再逐个导入 Cookie |
+
+包名仍为 `ai-pro-sync`（保证升级与数据目录延续），显示名改为「AI Pro」。
+WebDAV 同步方式保持不变，本服务是并行可选通道。
+
+## 功能
+
+- **账号**：Muse（muse.ai）、Hark（hark.com）、ChatGPT、Claude、Gemini、
+  Grok、DeepSeek、Kimi、通义千问、豆包、Perplexity、Copilot 与自定义站点；
+  同一平台可加多个。添加/改名/备注/删除、搜索与筛选（有提醒/未导入/额度低）、
+  清单导入导出（不含 Cookie）。
+- **Cookie 导入**：Cookie 头字符串、导出 JSON 数组（EditThisCookie 风格）、
+  JSON 对象、Netscape `cookies.txt`；域名与平台不符的条目拒绝（防把凭据
+  发给仿冒站）。替换或合并，清除亦可。
+- **聊天（反向代理）**：`/chat/<账号id>/…` 与 `/chat/<账号id>/__host/<域名>/…`。
+  直连 `http://<nas>:18787` 时，每个账号的聊天 iframe 使用**独立端口
+  origin**（18800–18879 按需监听，`POST /api/accounts/<id>/chat-session`
+  分配）：该 origin 上只有本账号的 `/chat` 路径，平台 JS 读不到本页
+  token/父页面，也调不到管理 API 与其他账号（跨源 + Origin 校验拦截）；
+  会话 Cookie 因忽略端口仍可达。经 HTTPS/反向代理访问或端口不通时回退
+  同源 `/chat` 并在界面提示（隔离较弱）。
+  服务端注入该账号 Cookie，上游 `Set-Cookie` 被截获存回该账号 jar、
+  **不下发浏览器**，账号间 Cookie 隔离；剥离 CSP / X-Frame-Options / HSTS，
+  改写绝对与根相对 URL、重定向，注入脚本把 fetch/XHR/WebSocket/EventSource/
+  sendBeacon/history/链接拉回代理路径，并按账号命名空间隔离
+  localStorage/sessionStorage/IndexedDB/document.cookie。支持 SSE 流式、
+  WebSocket 升级中继、上传（请求体上限 32 MiB，非流式上传）。
+  出站经本应用代理/机场；代理配置坏掉时明确报错，**不偷偷直连**。
+  也可「官网打开」——那是浏览器自身登录，不隔离，界面上有标注。
+- **额度**：叠号同款方法——服务端用存储的 Cookie 直连平台 API（经本应用
+  代理），不是 iframe 抓取。ChatGPT 走 `/backend-api/wham/usage` +
+  `/backend-api/me`，Claude 走 `/api/organizations/{id}/usage`
+  （5 小时/7 天窗口）；Muse、Hark 等**没有已确认的公开额度接口**，
+  探候选身份/用量路径，无信号就明说「额度接口无信号」，不编数字。
+  首次探到身份时自动给账号命名（用户改过的名字不覆盖）。
+  结果缓存并显示剩余 %、重置时间、套餐。
+- **额度/登录提醒**：「发现」页汇总 + 消息页提醒条 + 导航徽标。额度剩余
+  低于阈值（默认 20%，「我 → 提醒设置」可调）、登录失效/被风控、Cookie
+  过期、额度数据过期都会提醒并给出处理入口。浏览器通知可选开启，
+  **仅本页打开时**在刷新额度后弹出，NAS 不做后台推送。
+- **健康检查**：「发现」页检查服务、令牌、同步文件（含多久没更新）、
+  账号与提醒、代理模式、存储空间；「深度检测」额外经代理真实出站一次。
+- **登录修复**：每个账号可诊断（Cookie 缺失/过期、上次探测 401/403、
+  无信号原因），在线诊断真实请求平台与额度接口；修复动作：重新导入
+  Cookie、打开聊天试登、官网确认、清除 Cookie 重来、刷新额度。
+- **数据总览**：账号数、已导入 Cookie 数、额度正常数、提醒数、同步文件、
+  四端状态、各账号额度条。
+- **设置**：访问令牌（首次生成/验证/锁定）、提醒阈值、本应用代理/机场、
+  安全与能力边界说明。「我」页是设置中心，不重复功能入口。
+
+## 诚实的能力边界（重要）
+
+- **登录**：可靠方式是浏览器登录后导入 Cookie。代理页里邮箱/密码登录
+  可能成功（登录态会存回 NAS）；**通行密钥（Passkey）与 OAuth 弹窗登录
+  大概率不行**（origin 不是平台域名）。平台对 NAS/代理出口 IP 的风控
+  （403、验证码、Cloudflare）无法绕过，只能换节点或重新导入 Cookie。
+- **SPA 兼容**：路径前缀反代是尽力而为。写死绝对 API 域名（不在平台
+  允许列表内）、Service Worker（已主动禁用，防跨账号缓存）、DRM、
+  某些 WebSocket/推送通道、超大文本资源（>8 MiB 不改写）可能使个别
+  平台页面功能不全。此时「官网打开」或手机/桌面端仍可用。
+- **存储隔离**：独立端口 origin 下各账号浏览器存储天然隔离，注入脚本
+  再做一层命名空间；同源回退模式下只靠命名空间，绕过脚本的页面代码
+  可能读到同 origin 数据。fnOS 是否放行 18800–18879 端口未真机验证，
+  不通时自动回退同源并提示。
+- **额度接口**：Muse/Hark/Gemini/Grok 等平台额度未确认，显示无信号是
+  真实状态，不是 bug 掩盖；接口变更时 ChatGPT/Claude 也可能暂时无信号。
+- **Cookie 安全**：`accounts.json` 是 0600 明文 JSON（与 `proxy.json`
+  里订阅密钥同一模型）。拿到应用数据目录的人就能冒用这些账号——
+  务必设置访问令牌、不要把 18787 映射公网、卸载选删除时 Cookie 一并删。
+- **同步**：NAS 网页端账号与三端加密同步不自动合并（见上表）。
+  健康检查里的同步状态只能看到密文文件元信息。
+- 本服务是局域网明文 HTTP：外网请走 VPN / FN Connect / 反向代理 HTTPS。
 
 ## 安装（fnOS）
 
-1. 从 GitHub Release 下载 `AI-Pro-Sync.fpk`（或本地 `bash nas/build-fpk.sh` 生成 `nas/dist/AI-Pro-Sync.fpk`）。
-2. fnOS 应用中心 → 手动安装 → 选择该 .fpk。依赖 `python312` 运行时会按 manifest 自动安装。
-3. 安装向导里设置**访问令牌**（至少 8 位、向导会校验，三端填同一令牌；留空也没关系，
-   之后可在状态页首次设置里生成并保存）。
-4. 桌面出现「AI Pro 同步」图标，点击打开状态/设置页 `http://<nas>:18787/`
-   （免令牌打开，不会显示已有令牌）。未设置令牌时页面会引导生成并保存令牌
-   （仅限局域网、仅未设置时可保存一次，保存后不再显示，请复制到密码管理器）；
-   页面上有三端填写说明（AI Pro「设置 → NAS同步」填本页地址 + 同一令牌）。
-   管理代理设置时在页面填入令牌即可（只存本标签页 sessionStorage）。
-5. 修改令牌：系统设置 → 应用设置 → AI Pro 同步（留空=不修改）；网页不能查看或覆盖已有令牌。
+1. 从 GitHub Release 下载 `AI-Pro-Sync.fpk`（或本地 `bash nas/build-fpk.sh`
+   生成 `nas/dist/AI-Pro-Sync.fpk`；文件名保留旧名以兼容更新通道）。
+2. fnOS 应用中心 → 手动安装 → 选择该 .fpk。依赖 `python312` 按 manifest
+   自动安装。
+3. 安装向导里设置**访问令牌**（至少 8 位；它同时保护同步文件与网页端
+   账号；留空也可以，之后在「我」页首次设置里生成）。
+4. 桌面出现「AI Pro」图标，点击打开 `http://<nas>:18787/`：输入令牌进入
+   （令牌只存本标签页 sessionStorage，并换 HttpOnly 会话 Cookie 供聊天
+   iframe 使用）。未设置令牌时页面引导生成；未设置期间账号功能仅限局域网。
+5. 修改令牌：系统设置 → 应用设置 → AI Pro（留空=不修改）；网页不能查看
+   或覆盖已有令牌。
 
-数据位置：应用 `var/data/`（`ai-pro-sync.enc.json` + `.bak` 上一版 + `proxy.json`），
-卸载默认保留，卸载向导可选删除。令牌存应用 `etc/token`（0600）。
+数据位置：应用 `var/data/`（`ai-pro-sync.enc.json` + `.bak`、
+`accounts.json`、`settings.json`、`proxy.json`），卸载默认保留，
+卸载向导可选删除（含 Cookie）。令牌存应用 `etc/token`（0600）。
 
-## 客户端对接规格（Android / Windows / macOS）
+## 接口规格
 
-- Base URL：`http://<nas>:18787`（局域网 IP 或域名，如 `http://yuanyiwei.top:18787`；
-  本服务是明文 HTTP，**不要把 18787 映射到公网**，外网请走 VPN/FN Connect/反向代理 HTTPS。
-  密文本身即使被截获也解不开，但令牌与元数据需要保护。）
-- 鉴权头：`Authorization: Bearer <令牌>`（或 `X-AI-Pro-Token: <令牌>`）；未设令牌时可不带。
-- 上传：`PUT /sync`，body 为加密信封 JSON，上限 10 MiB。成功返回 `{ok,size,updated,etag}`。
-  建议带 `If-Match: <上次 GET 的 etag>` 做乐观并发：NAS 上已有更新版本时返回 `412`，
-  客户端应提示用户先下载合并，避免覆盖。服务端原子写并保留上一版 `.bak`。
-  信封会做形状校验（version 为整数、salt/iv/data 为合理长度的 base64），
-  垃圾上传不会覆盖好文件；version/kdf 本身不限制，新版客户端可经旧 NAS 同步。
-  例外：NAS 上尚无文件时带具体 etag 的 `If-Match` 仍允许创建（NAS 被清空后
-  持旧 etag 的客户端重传不应陷入 412 循环），`If-Match: *` 则返回 `412`。
-  浏览器跨站请求（Origin 与 Host 不一致 / Sec-Fetch-Site: cross-site）对
-  `PUT /sync` 与 `/proxy/*` 写接口一律 `403`，防止局域网浏览器里的恶意网站
-  在未设令牌期间驱动覆盖；原生客户端不带 Origin，不受影响。服务不发 CORS
-  授权头。
-- 下载：`GET /sync` 返回信封 JSON，响应头 `ETag` / `X-AI-Pro-Updated`；
-  带 `If-None-Match` 未变化返回 `304`；尚无文件返回 `404`。
-- 元信息：`GET /sync/meta` → `{exists,size,updated,etag,version}`（先查再决定上传/下载）。
-- 健康检查：`GET /health`（免鉴权，仅 `{ok,service,version}`）。
-- 状态/设置页：`GET /`（免鉴权 HTML：健康、版本、同步文件存在与否、令牌是否已设置、
-  三端填写说明、代理设置表单；永不显示已有令牌，代理状态经令牌鉴权接口加载）。
-- 首次设置令牌：`POST /setup/token` JSON `{"token":"…"}`（16–256 位），
-  仅当尚无令牌且请求来自局域网（RFC1918/回环/链路本地/ULA，含 Tailscale
-  100.64.0.0/10；经反向代理时以 X-Forwarded-For 首个地址判定，公网客户端
-  不借代理的局域网身份）、带 `X-AI-Pro-Setup: 1` 头时接受，
-  写入令牌文件（0600）且不回显令牌；已有令牌时返回 `409`，非局域网/跨站返回 `403`。
-- 错误：`400` 信封格式不对 / `401` 令牌错误 / `412` etag 冲突 / `413` 超过 10 MiB。
+鉴权：`Authorization: Bearer <令牌>`；网页端另可 `POST /api/session`
+`{"token":"…"}` 换 HttpOnly 会话 Cookie（12 小时，SameSite=Lax），
+聊天 iframe 与 `/api/*` 接受会话 Cookie。未设令牌时：同步/代理沿用旧
+规则，**账号/聊天/设置接口仅限局域网**。跨站写请求（Origin 不符 /
+`Sec-Fetch-Site: cross-site`）一律 403；不发 CORS 授权头。
+
+同步（不变）：
+
+- `PUT /sync` 上传加密信封（上限 10 MiB，`If-Match` 乐观并发，412 冲突，
+  原子写 + `.bak`，信封形状校验）；`GET /sync` 下载（ETag/304/404）；
+  `GET /sync/meta` 元信息；`GET /health` 免鉴权健康（`{ok,service,version,token_set}`）。
+- `POST /setup/token` 首次设置令牌（仅未设置、仅局域网、`X-AI-Pro-Setup: 1`，
+  不回显；已有令牌 409）。
+- 错误：400 格式 / 401 令牌 / 403 跨站或非局域网 / 412 etag / 413 过大。
+
+网页端账号与运营：
+
+- `GET /` 完整网页端外壳（免令牌打开，不含账号数据、不含已有令牌）。
+- `GET /api/overview` 总览（账号、提醒、设置、健康、四端、同步与代理状态）；
+  `GET /api/platforms` 平台列表；`GET /api/alerts` 提醒；
+  `GET|POST /api/health-check`（POST `{"deep":true}` 含代理真实出站）。
+- `GET|POST /api/accounts` 列表/添加 `{platform,name,note,custom_url,cookies?}`；
+  `PATCH|DELETE /api/accounts/<id>`；`POST|DELETE /api/accounts/<id>/cookies`
+  `{cookies,mode:"replace"|"merge"}`；`POST /api/accounts/<id>/quota` 刷新额度；
+  `GET|POST /api/accounts/<id>/diagnose`（POST `{"live":true}` 在线诊断）；
+  `POST /api/accounts/<id>/repair` `{action:"clear_cookies"|"clear_quota"|"clear_both"}`；
+  `POST /api/quota/refresh-all` 逐个刷新；
+  `POST /api/accounts/<id>/chat-session` 分配独立聊天 origin 端口。
+- `GET /api/accounts/export` 清单导出（**不含 Cookie**）；
+  `POST /api/accounts/import` 清单导入。
+- `GET|PUT /api/settings` 提醒阈值 `{quota_alert_remaining_percent,quota_stale_hours}`。
+- `GET|POST|PUT|PATCH|DELETE /chat/<id>/…` 聊天反向代理（见上）；
+  目标域名必须在该账号平台允许列表内，直连时校验解析 IP 为公网
+  （防 SSRF 探测内网；经代理时由代理解析，靠域名允许列表约束）。
+  本地测试可用环境变量 `AI_PRO_ALLOW_PRIVATE_UPSTREAM=1` 放行回环假上游，
+  fpk 的 `cmd/main` 不会设置它。
 
 ## 本应用代理（仅本应用）
 
-代理只影响**本服务自己的出站请求**（连通性检测等），不改 NAS 系统代理、
-不影响其他应用与国内流量。设置在状态页表单（令牌保护；无令牌时仅局域网可改），
-存数据目录 `proxy.json`（0600），密钥不回显、不进日志/仓库。
+代理影响**本服务自己的全部出站**（聊天代理、额度、连通性检测），不改
+NAS 系统代理、不影响其他应用。设置在「我 → 本应用代理/机场」（令牌保护），
+存 `proxy.json`（0600），密钥不回显、不进日志/仓库。
 
 | 模式 | 无核心时 | 说明 |
 |---|---|---|
 | 直连 `none` | ✅ | 默认 |
-| SOCKS5 `socks5://[user:pass@]host:port` | ✅ 真出站 | 本服务用标准库实现 SOCKS5 隧道（含账号密码鉴权） |
-| HTTP `http://[user:pass@]host:port` | ✅ 真出站 | 本服务实现 HTTP CONNECT 隧道（含 Basic 鉴权） |
-| 机场订阅 `subscription` | ⚠️ 只解析 | 解析 Clash YAML / sing-box JSON / base64 的 ss·vmess·trojan·vless 链接并列出节点；**真正走流量需要 sing-box 核心** |
+| SOCKS5 `socks5://[user:pass@]host:port` | ✅ 真出站 | 标准库实现 SOCKS5 隧道（含鉴权） |
+| HTTP `http://[user:pass@]host:port` | ✅ 真出站 | HTTP CONNECT 隧道（含 Basic 鉴权） |
+| 机场订阅 `subscription` | ⚠️ 只解析 | 解析 Clash YAML / sing-box JSON / base64 的 ss·vmess·trojan·vless 并列出节点；**真正走流量需要 sing-box 核心** |
 
-订阅 + 核心：把 sing-box 二进制放到 NAS 上，在状态页填其绝对路径（`core_path`）并选节点，
-本服务会生成 sing-box 配置（0600）、以本地 SOCKS5 `127.0.0.1:18788` 拉起它，
-本应用出站经它走所选节点；改设置/停服务时自动停核心。未填核心路径时检测会明确报错，
-不会假装成功。本包**不内置** sing-box（体积/架构/来源 unverified，需用户自备对应架构二进制）。
+订阅 + 核心：把 sing-box 二进制放到 NAS 上，在设置里填绝对路径
+（`core_path`）并选节点，本服务生成配置（0600）、以本地 SOCKS5
+`127.0.0.1:18788` 拉起它，聊天与额度经它走所选节点；改设置/停服务时
+自动停核心。未填核心路径时聊天/额度会明确报错，不会假装直连。
+本包**不内置** sing-box（体积/架构/来源 unverified，需自备对应架构二进制）。
 
-代理接口（均需令牌，状态页表单同源调用）：
+代理接口（令牌保护）：`GET /proxy/status`、`POST /proxy/config`、
+`POST /proxy/subscription/refresh`、`POST /proxy/check`，语义与此前一致
+（密钥留空=保留、传 `null`=清除、保存时校验格式）。
 
-- `GET /proxy/status` → 模式、脱敏后的代理/订阅地址、节点列表（不含密码）、核心运行状态、上次检测
-- `POST /proxy/config` JSON `{mode,proxy_url,subscription_url,core_path,selected_node}`
-  （`proxy_url`/`subscription_url` 留空=保留原值，传 `null`=清除已保存值，
-  状态页有对应勾选框；保存时校验代理 scheme 与模式匹配、订阅为 http(s)、
-  core_path 为绝对路径。订阅拉取也只接受 http(s)，不读本地文件）
-- `POST /proxy/subscription/refresh` JSON `{subscription_url?}` → 拉取并解析订阅
-- `POST /proxy/check` JSON `{target?}`（默认 `https://www.google.com/generate_204`）
-  → `{ok,http_status,latency_ms,via,at,error?}`，结果同时显示在状态页
+## 界面设计（所用已装技能）
+
+方向：「蓝白微信式操作台」——60% 中性底色、蓝色只用于主按钮/选中/关键
+徽标；令牌化间距（4 阶梯）、圆角（8/12/16/999 同心）、字阶
+（12/13/14/16/20/28）、等宽数字、44px 触控、按压 scale .96、
+150–220ms ease-out、尊重 `prefers-reduced-motion`、深色非纯黑、
+统一描边 SVG 图标、无渐变发光与 emoji 图标。
+性能：无重动画——仅 120–200ms 的 opacity/颜色/小位移过渡与加载 spinner，
+无 backdrop-filter/模糊/视差/无限动画（spinner 除外），尊重
+`prefers-reduced-motion`；零外部资源（单文件内联 CSS/JS/SVG），
+长账号列表用 `content-visibility` 跳过屏外行，搜索防抖，
+隐藏 Tab 不渲染，聊天 iframe 仅打开时加载。桌面消息页双栏
+（列表 + 账号详情），移动端底部导航。
+
+实际使用的已装设计技能：`design_aesthetics`（配色/令牌/去模板感）、
+`ui_layout_typography`（间距/层级/三栏与列表密度）、`impeccable`
+（评审顺序：层级→间距→排版→配色→组件→状态→动效）、
+`make_interfaces_feel_better`（同心圆角、按压反馈、tabular-nums、
+图标描边、动效克制）、`material_design_3_ui`（语义色彩角色与组件状态）。
+`frontend_design` 在本机是截断桩，未作为依据。
 
 ## fpk 格式调研结论（来源见下）
 
@@ -119,24 +223,29 @@ AES-256-GCM + PBKDF2 在 AI Pro 客户端完成）。服务器看不到明文、
 ## 构建与测试
 
 ```bash
-python3 -m unittest discover -s nas/tests -v   # 25 项：同步/鉴权/etag/.bak、根页面免令牌+首次设置令牌、跨站拒绝、畸形 Content-Length/chunked、信封校验、订阅解析、SOCKS5+HTTP 真出站
+python3 -m unittest discover -s nas/tests -v   # 同步/鉴权/etag、账号 CRUD 与 Cookie 导入、会话、额度解析（ChatGPT/Claude/无信号/401）、提醒/健康/诊断修复、聊天反代隔离/改写/SSE/WebSocket、订阅解析、SOCKS5+HTTP 真出站
 bash nas/build-fpk.sh                          # 优先官方 fnpack，缺失时自动下载，仍失败用手工 tar.gz 回退
 bash nas/verify-fpk.sh nas/dist/AI-Pro-Sync.fpk
-VERSION=v1.8.9 bash nas/build-fpk.sh           # 按 tag 对齐 manifest+server.py+cmd/main 版本（verify 校验三处一致）
+VERSION=vX.Y.Z bash nas/build-fpk.sh           # 按 tag 对齐 manifest+server.py+cmd/main 版本（verify 校验三处一致）
 ```
 
 CI：`.github/workflows/nas.yml`，`v*` tag 构建并把 `AI-Pro-Sync.fpk` + `.sha256`
-附加到 GitHub Release（softprops，与现有 android/windows/macos workflow 同款）。
+附加到 GitHub Release。
 
 ## 未在真机 fnOS 验证（unverified）
 
-- 未在真实 fnOS（yuanyiwei.top）上安装：手动安装流程、python312 依赖自动安装、
-  `platform=all` 在该机型/系统版本是否接受、桌面图标与状态页打开方式。
-- wizard password 字段留空、config 向导改令牌后 callback 是否按预期触发（服务每次请求
-  现读令牌文件，改完即生效，不依赖重启）。
-- `config/resource` 为 `{}` 时应用中心是否完全无警告（fnpack 构建接受 ≠ 安装器接受）。
-- sing-box 核心联动（生成配置/拉起/停）只做了配置生成单测，未用真实 sing-box 二进制与
-  真实机场节点验证；Clash YAML 只解析顶层 `proxies:` 的标量字段（ws-opts 等嵌套选项忽略，
-  复杂节点可能需 sing-box JSON 订阅）。
-- 手工 tar.gz 回退包与 fnpack 包布局一致且通过同一 verify，但未用 fnOS 安装器验证；
-  正式发布走 CI 的 fnpack 路径。
+- 未在真实 fnOS 上安装本版：手动安装/升级流程、python312 依赖、
+  `platform=all`、桌面图标打开方式（新标签还是 fnOS 内嵌窗口；
+  若内嵌跨源 iframe，根页 `frame-ancestors 'none'` 可能拦截，需真机确认）。
+- 真实平台聊天反代未验证：Muse/Hark/ChatGPT 等 SPA 在路径前缀代理下的
+  实际可用程度、登录流程、风控拦截情况，都需真机 + 真账号验证；
+  本地只用假上游测了隔离/改写/流式/WebSocket 机制。
+- Muse/Hark 等额度接口为候选探测，未用真实账号验证有无信号；
+  ChatGPT/Claude 接口形状按已知网页端接口实现，未用真实 Cookie 验证。
+- wizard 改令牌后 callback 触发、卸载删除含 accounts.json 的实际效果。
+- sing-box 核心联动只做配置生成单测，未用真实二进制与节点验证；
+  Clash YAML 只解析顶层 `proxies:` 标量字段。
+- 手工 tar.gz 回退包与 fnpack 包布局一致且通过同一 verify，
+  未用 fnOS 安装器验证；正式发布走 CI 的 fnpack 路径。
+- 界面未做浏览器截图 QA（本机无可用浏览器渲染环境），只做了 JS 语法与
+  接口级验证；桌面/移动实际观感需真机确认。

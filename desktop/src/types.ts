@@ -189,7 +189,7 @@ export interface Account {
   /** Cached quota label from logged-in page probe (never fabricated). */
   quotaLabel?: string;
   quotaCheckedAt?: number;
-  /** Local-only: why the last quota probe found nothing (subtitle). */
+  /** Why the last quota probe found nothing (subtitle; syncs four-end). */
   quotaUnknownReason?: QuotaReason;
   createdAt: number;
 }
@@ -493,6 +493,8 @@ export interface MuseDeskAPI {
   /** Force a quota check now (native HTTP first, page probe fallback);
    *  resolves with the diagnostics recorded for the account. */
   refreshQuota: (accountId: string) => Promise<QuotaDiagnostics | undefined>;
+  /** Wake account + open its platform login page. */
+  repairLogin: (accountId: string) => Promise<{ ok: boolean; error?: string }>;
 
   addNote: (draft: NoteDraft) => Promise<NoteItem>;
   updateNote: (id: string, patch: Partial<NoteItem>) => Promise<void>;

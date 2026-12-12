@@ -519,10 +519,6 @@ const AccountsTab: React.FC<{
           <button type="button" className={btnCls}
             onClick={() => { setSelected(new Set(filtered.map((a) => a.id))); setConfirmDelete(false); }}>全选当前列表</button>
           <button type="button" className={btnCls} onClick={() => { setSelected(new Set()); setConfirmDelete(false); }}>清空选择</button>
-          <button type="button" className={btnCls} onClick={async () => {
-            const res = await window.museDesk.checkAllLoginStatus();
-            say(`登录检查完成：${res.checked} 个在线视图，${res.needsLogin} 个待登录，${res.sleeping} 个待机`);
-          }}>检查全部登录状态</button>
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           {filtered.map((a) => (
@@ -754,7 +750,7 @@ export const OnboardingModal: React.FC<{ open: boolean; onClose: () => void }> =
   if (!open) return null;
   const steps = [
     { title: '账号就是好友', body: '左侧「消息」是账号列表，「通讯录」按平台分组。点「添加朋友」可加入 Muse、Hark、ChatGPT、DeepSeek 等 20+ 平台账号，每个账号登录态完全隔离。' },
-    { title: '发现页工具箱', body: '「发现」里有提示词库、对话导出、账号标签/批量操作、网络诊断等工具；群聊编排可让多个账号并行或接力回答同一问题。' },
+    { title: '发现页工具箱', body: '「发现」里有提示词库、对话导出、账号标签/批量操作、网络诊断等工具；群聊可让多个账号并行或接力回答同一问题。' },
     { title: '快捷键提速', body: 'Ctrl/Cmd+K 打开命令面板搜一切，Ctrl+1…9 切账号，Ctrl+\\ 双账号分屏，Alt+Shift+M 全局显示/隐藏窗口。' },
     { title: '数据都在本机', body: '账号与笔记只存本机；可在设置里加密导出配置，或开启工具箱里的自动备份。祝使用愉快！' },
   ];

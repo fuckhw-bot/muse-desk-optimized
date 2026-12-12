@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { NotebookPen, Play, Square, X } from 'lucide-react';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
+import { PlatformIcon } from './PlatformIcon';
 import type { Account } from '../types';
 import { useModalA11y } from '../lib/useModalA11y';
 
@@ -155,9 +156,9 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
       return;
     }
     await window.museDesk.addNote({
-      title: `群聊编排：${prompt.trim().slice(0, 40)}`,
+      title: `群聊：${prompt.trim().slice(0, 40)}`,
       body: done.map((r) => `## ${r.name}\n\n${r.reply}`).join('\n\n'),
-      tags: ['群聊编排'],
+      tags: ['群聊'],
       pinned: false,
     });
     setFeedback(`已把 ${done.length} 条回复保存到笔记本`);
@@ -189,13 +190,13 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="群聊编排"
+        aria-label="群聊"
         tabIndex={-1}
         className="w-full max-w-[720px] max-h-[88vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop"
       >
         <div className="px-6 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between gap-4 shrink-0">
           <div>
-            <h2 className="text-[17px] font-semibold leading-tight text-[var(--wf-ink)]">群聊编排</h2>
+            <h2 className="text-[17px] font-semibold leading-tight text-[var(--wf-ink)]">群聊</h2>
             <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
               网页自动化版：把同一问题发给多个账号并回收回复。Muse
               选择器精确，其他平台为尽力而为的启发式抓取，可能失败或超时。
@@ -257,8 +258,10 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
                       : 'border-[var(--wf-hairline)] bg-[var(--wf-list)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
                   }`}
                 >
-                  {acct.note?.trim() || acct.name} ·{' '}
-                  {PLATFORM_LABEL[accountPlatform(acct)]}
+                  <span className="inline-flex items-center gap-1.5">
+                    <PlatformIcon platform={accountPlatform(acct)} className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{acct.note?.trim() || acct.name} · {PLATFORM_LABEL[accountPlatform(acct)]}</span>
+                  </span>
                 </button>
               ))}
               {accounts.length === 0 && (

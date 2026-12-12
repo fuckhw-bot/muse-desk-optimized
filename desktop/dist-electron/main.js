@@ -966,7 +966,11 @@ function buildSyncPayload(input) {
       pinned: Boolean(a.pinned),
       tags: [...a.tags ?? []],
       note: a.note ?? "",
-      syncLoginState: Boolean(a.syncLoginState)
+      syncLoginState: Boolean(a.syncLoginState),
+      ...a.avatarUrl && /^https:\/\//i.test(a.avatarUrl) ? { avatarUrl: a.avatarUrl.slice(0, 2048) } : {},
+      ...a.quotaLabel ? { quotaLabel: a.quotaLabel.slice(0, 120) } : {},
+      ...a.quotaCheckedAt ? { quotaCheckedAt: a.quotaCheckedAt } : {},
+      ...a.quotaUnknownReason ? { quotaUnknownReason: a.quotaUnknownReason } : {}
     })),
     prompts: input.prompts.map((p) => ({ ...p })),
     notebook: input.notes.map((n) => ({ ...n, tags: [...n.tags] })),
@@ -1005,7 +1009,12 @@ function parseSyncPayload(jsonText) {
       // Desktop tags are an array; Android historically a comma string.
       tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string").slice(0, 12) : typeof item.tags === "string" ? item.tags.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 12) : [],
       note: capString(item.note, IMPORT_CAPS.note),
-      ...typeof item.syncLoginState === "boolean" ? { syncLoginState: item.syncLoginState } : {}
+      ...typeof item.syncLoginState === "boolean" ? { syncLoginState: item.syncLoginState } : {},
+      ...typeof item.avatarUrl === "string" && /^https:\/\//i.test(item.avatarUrl) ? { avatarUrl: item.avatarUrl.slice(0, 2048) } : {},
+      // Other ends may call the quota line quotaText.
+      ...str(item.quotaLabel) || str(item.quotaText) ? { quotaLabel: capString(str(item.quotaLabel) || str(item.quotaText), 120) } : {},
+      ...num(item.quotaCheckedAt) > 0 ? { quotaCheckedAt: Math.floor(num(item.quotaCheckedAt)) } : {},
+      ...str(item.quotaUnknownReason) ? { quotaUnknownReason: str(item.quotaUnknownReason).slice(0, 32) } : {}
     });
   }
   const accounts = dedupeById(parsedAccounts, IMPORT_CAPS.accounts);
@@ -1251,7 +1260,11 @@ function legacyConfigToSyncPayload(jsonText) {
         url: a.url,
         pinned: a.pinned,
         tags: a.tags,
-        note: a.note
+        note: a.note,
+        avatarUrl: a.avatarUrl,
+        quotaLabel: a.quotaLabel,
+        quotaCheckedAt: a.quotaCheckedAt,
+        quotaUnknownReason: a.quotaUnknownReason
       })),
       prompts: [],
       notebook: Array.isArray(raw.notes) ? raw.notes : [],
@@ -1283,7 +1296,15 @@ function mergeSyncPayload(local, remote, makeAccount) {
       tags: [...sync.tags],
       note: sync.note,
       // Opt-in flag travels with the account (old payloads keep local).
-      syncLoginState: sync.syncLoginState ?? existing.syncLoginState
+      syncLoginState: sync.syncLoginState ?? existing.syncLoginState,
+      avatarUrl: existing.customAvatar ? existing.avatarUrl : sync.avatarUrl ?? existing.avatarUrl,
+      // Quota: whichever end checked most recently wins; an older
+      // snapshot never overwrites a fresher local reading.
+      ...(sync.quotaCheckedAt ?? 0) > (existing.quotaCheckedAt ?? 0) ? {
+        quotaLabel: sync.quotaLabel,
+        quotaCheckedAt: sync.quotaCheckedAt,
+        quotaUnknownReason: sync.quotaLabel ? void 0 : sync.quotaUnknownReason
+      } : {}
     };
     updated += 1;
   }
@@ -2385,6 +2406,10 @@ var ConfigStore = class {
         url: sync.url,
         color: colors[(this.data.accounts.length + Math.floor(Math.random() * colors.length)) % colors.length],
         avatarText: sync.name.slice(0, 1).toUpperCase() || "?",
+        avatarUrl: sync.avatarUrl,
+        quotaLabel: sync.quotaLabel,
+        quotaCheckedAt: sync.quotaCheckedAt,
+        quotaUnknownReason: sync.quotaUnknownReason,
         note: sync.note,
         pinned: sync.pinned,
         proxyUrl: "",
@@ -2443,6 +2468,16 @@ var ConfigStore = class {
         avatarUrl: existing.customAvatar ? existing.avatarUrl : incoming.avatarUrl ?? existing.avatarUrl,
         proxyUrl: incoming.proxyUrl || existing.proxyUrl,
         quotaLabel: incoming.quotaLabel ?? existing.quotaLabel,
+        profileNameConfidence: Math.max(
+          existing.profileNameConfidence ?? 0,
+          incoming.profileNameConfidence ?? 0
+        ) || void 0,
+        profileAvatarConfidence: Math.max(
+          existing.profileAvatarConfidence ?? 0,
+          incoming.profileAvatarConfidence ?? 0
+        ) || void 0,
+        // Re-import also cleans any legacy source-app tag.
+        tags: [...new Set([...existing.tags ?? [], ...incoming.tags ?? []].filter((t) => t !== "\u53E0\u53F7\u5BFC\u5165"))].slice(0, 12),
         memo: existing.memo || incoming.memo
       };
       this.data.accounts = this.data.accounts.map((a) => a.id === merged.id ? merged : a);
@@ -2482,7 +2517,7 @@ var ConfigStore = class {
     try {
       const parsed = JSON.parse(jsonText);
       if (!Array.isArray(parsed.accounts)) {
-        return { ok: false, error: "\u914D\u7F6E\u6587\u4EF6\u4E2D\u7F3A\u5C11 accounts \u6570\u7EC4\uFF1A\u82E5\u8FD9\u662F\u53E0\u53F7 .maam \u5907\u4EFD\uFF0C\u8BF7\u586B\u5165\u53E0\u53F7\u540C\u6B65\u53E3\u4EE4\u540E\u7528\u300C\u4ECE\u53E0\u53F7\u5BFC\u5165\u300D\uFF08\u6216\u76F4\u63A5\u7528\u300C\u5BFC\u5165\u914D\u7F6E JSON\u300D\u9009\u8BE5\u6587\u4EF6\uFF0C\u4F1A\u81EA\u52A8\u8BC6\u522B\uFF09\uFF1B\u82E5\u662F AI Pro \u914D\u7F6E\uFF0C\u8BF7\u786E\u8BA4\u6587\u4EF6\u5B8C\u6574\u672A\u635F\u574F" };
+        return { ok: false, error: "\u914D\u7F6E\u6587\u4EF6\u4E2D\u7F3A\u5C11 accounts \u6570\u7EC4\uFF1A\u82E5\u8FD9\u662F .maam \u5907\u4EFD\uFF0C\u8BF7\u586B\u5165\u539F\u540C\u6B65\u53E3\u4EE4\u540E\u7528\u300C\u5BFC\u5165\u914D\u7F6E / \u5907\u4EFD\u300D\uFF08\u6216\u76F4\u63A5\u7528\u300C\u5BFC\u5165\u914D\u7F6E JSON\u300D\u9009\u8BE5\u6587\u4EF6\uFF0C\u4F1A\u81EA\u52A8\u8BC6\u522B\uFF09\uFF1B\u82E5\u662F AI Pro \u914D\u7F6E\uFF0C\u8BF7\u786E\u8BA4\u6587\u4EF6\u5B8C\u6574\u672A\u635F\u574F" };
       }
       const imported = dedupeById(parsed.accounts.slice(0, IMPORT_CAPS.accounts).map((item, idx) => ({
         id: typeof item.id === "string" && item.id ? item.id : import_node_crypto3.default.randomUUID(),
@@ -2507,7 +2542,7 @@ var ConfigStore = class {
         proxyUrl: typeof item.proxyUrl === "string" ? item.proxyUrl : "",
         zoomFactor: clampZoom(item.zoomFactor),
         muted: Boolean(item.muted),
-        tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string").slice(0, 12) : void 0,
+        tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string" && t !== "\u53E0\u53F7\u5BFC\u5165").slice(0, 12) : void 0,
         group: typeof item.group === "string" ? item.group : void 0,
         memo: typeof item.memo === "string" ? item.memo.slice(0, IMPORT_CAPS.memo) : void 0,
         syncLoginState: Boolean(item.syncLoginState),
@@ -2747,7 +2782,12 @@ function normalizeAccount(raw, mapKey) {
   const obj = asObj(normalizeValue(a, false));
   if (!Object.keys(obj).length) return raw;
   if (!asStr(obj.uuid) && asStr(obj.id)) obj.uuid = obj.id;
-  if (!asStr(obj.alias) && asStr(obj.name)) obj.alias = obj.name;
+  if (!asStr(obj.alias)) {
+    obj.alias = asStr(obj.displayName) || asStr(obj.nickname) || asStr(obj.name);
+  }
+  if (!asStr(obj.avatarUrl)) {
+    obj.avatarUrl = asStr(obj.avatar) || asStr(obj.profileAvatarUrl) || asStr(obj.avatarImageUrl) || asStr(obj.imageUrl);
+  }
   if (!asStr(obj.providerId) && asStr(obj.provider)) {
     obj.providerId = obj.provider;
   }
@@ -2780,9 +2820,9 @@ function classifyMaamInput(text) {
 }
 function validatePassphrase(raw) {
   const pass = (raw ?? "").trim();
-  if ([...pass].length < 4) throw new Error("\u53E0\u53F7\u540C\u6B65\u53E3\u4EE4\u81F3\u5C11\u9700\u8981 4 \u4E2A\u5B57\u7B26");
+  if ([...pass].length < 4) throw new Error("\u539F\u540C\u6B65\u53E3\u4EE4\u81F3\u5C11\u9700\u8981 4 \u4E2A\u5B57\u7B26");
   if (Buffer.byteLength(pass, "utf-8") > 256) {
-    throw new Error("\u53E0\u53F7\u540C\u6B65\u53E3\u4EE4\u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 256 \u5B57\u8282");
+    throw new Error("\u539F\u540C\u6B65\u53E3\u4EE4\u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 256 \u5B57\u8282");
   }
   return pass;
 }
@@ -2802,27 +2842,27 @@ function algoName(v) {
 }
 async function decryptMaamBundle(text, passphrase) {
   const trimmed = (text ?? "").trim();
-  if (!trimmed) throw new Error("\u53E0\u53F7\u5907\u4EFD\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A");
+  if (!trimmed) throw new Error("\u5907\u4EFD\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A");
   if (Buffer.byteLength(trimmed, "utf-8") > MAX_TEXT_BYTES) {
-    throw new Error("\u53E0\u53F7\u5907\u4EFD\u6587\u4EF6\u8FC7\u5927\uFF08\u8D85\u8FC7 16MB\uFF09");
+    throw new Error("\u5907\u4EFD\u6587\u4EF6\u8FC7\u5927\uFF08\u8D85\u8FC7 16MB\uFF09");
   }
   const env = findMaamEnvelope(trimmed);
   if (!env) {
     throw new Error(
-      "\u672A\u8BC6\u522B\u4E3A\u53E0\u53F7 .maam \u52A0\u5BC6\u5907\u4EFD\uFF1A\u8BF7\u786E\u8BA4\u9009\u62E9\u7684\u662F\u53E0\u53F7\u5BFC\u51FA\u7684 .maam \u6587\u4EF6\uFF0C\u5E76\u5728\u4E0A\u65B9\u586B\u5165\u53E0\u53F7\u7684\u540C\u6B65\u53E3\u4EE4\u540E\u7528\u300C\u4ECE\u53E0\u53F7\u5BFC\u5165\u300D"
+      "\u672A\u8BC6\u522B\u4E3A .maam \u52A0\u5BC6\u5907\u4EFD\uFF1A\u8BF7\u786E\u8BA4\u9009\u62E9\u7684\u662F\u5BFC\u51FA\u7684 .maam \u6587\u4EF6\uFF0C\u5E76\u5728\u4E0A\u65B9\u586B\u5165\u539F\u540C\u6B65\u53E3\u4EE4\u540E\u7528\u300C\u5BFC\u5165\u914D\u7F6E / \u5907\u4EFD\u300D"
     );
   }
   const pass = validatePassphrase(passphrase);
   const version = env.version;
   if (version !== void 0 && version !== 1 && version !== "1") {
-    throw new Error("\u4E0D\u652F\u6301\u7684\u53E0\u53F7\u5907\u4EFD\u7248\u672C");
+    throw new Error("\u4E0D\u652F\u6301\u7684\u5907\u4EFD\u7248\u672C");
   }
   if (env.cipher !== void 0 && algoName(env.cipher) !== "aes256gcm" || env.kdf !== void 0 && !algoName(env.kdf).startsWith("pbkdf2sha256")) {
-    throw new Error("\u4E0D\u652F\u6301\u7684\u53E0\u53F7\u52A0\u5BC6\u7B97\u6CD5");
+    throw new Error("\u4E0D\u652F\u6301\u7684\u5907\u4EFD\u52A0\u5BC6\u7B97\u6CD5");
   }
   const iterations = asNum(env.iterations) || asNum(env.iterationCount) || asNum(env.kdfIterations) || asNum(env.rounds) || 12e4;
   if (iterations < 1e4 || iterations > 1e6) {
-    throw new Error("\u53E0\u53F7\u5907\u4EFD\u52A0\u5BC6\u53C2\u6570\u65E0\u6548");
+    throw new Error("\u5907\u4EFD\u52A0\u5BC6\u53C2\u6570\u65E0\u6548");
   }
   const salt = decodeBase64Loose(
     firstString(env, ["saltB64", "salt_b64", "salt"])
@@ -2839,7 +2879,7 @@ async function decryptMaamBundle(text, passphrase) {
     "data"
   ]));
   if (salt.length < 8 || nonce.length !== 12 || raw.length <= 16) {
-    throw new Error("\u53E0\u53F7\u5907\u4EFD\u6570\u636E\u635F\u574F");
+    throw new Error("\u5907\u4EFD\u6570\u636E\u635F\u574F");
   }
   const key = await pbkdf2Async2(pass, salt, iterations);
   const decipher = import_node_crypto4.default.createDecipheriv("aes-256-gcm", key, nonce);
@@ -2851,28 +2891,28 @@ async function decryptMaamBundle(text, passphrase) {
       decipher.final()
     ]).toString("utf-8");
   } catch {
-    throw new Error("\u53E0\u53F7\u540C\u6B65\u53E3\u4EE4\u9519\u8BEF\u6216\u5907\u4EFD\u6587\u4EF6\u5DF2\u635F\u574F");
+    throw new Error("\u539F\u540C\u6B65\u53E3\u4EE4\u9519\u8BEF\u6216\u5907\u4EFD\u6587\u4EF6\u5DF2\u635F\u574F");
   }
   const payload = unwrapMaamValue(parseTextToValue(plain));
   if (!payload || isMaamEnvelopeObj(payload)) {
-    throw new Error("\u53E0\u53F7\u5907\u4EFD\u5185\u5BB9\u89E3\u6790\u5931\u8D25");
+    throw new Error("\u5907\u4EFD\u5185\u5BB9\u89E3\u6790\u5931\u8D25");
   }
   return normalizeMaamPayload(payload);
 }
 function parseMaamPlain(text) {
   const trimmed = (text ?? "").trim();
   if (Buffer.byteLength(trimmed, "utf-8") > MAX_TEXT_BYTES) {
-    throw new Error("\u53E0\u53F7\u5BFC\u51FA\u6587\u4EF6\u8FC7\u5927\uFF08\u8D85\u8FC7 16MB\uFF09");
+    throw new Error("\u5BFC\u51FA\u6587\u4EF6\u8FC7\u5927\uFF08\u8D85\u8FC7 16MB\uFF09");
   }
   if (isMaamEnvelope(trimmed)) {
     throw new Error(
-      "\u8FD9\u662F\u53E0\u53F7\u52A0\u5BC6\u5907\u4EFD\uFF08.maam\uFF09\uFF1A\u8BF7\u5148\u5728\u4E0A\u65B9\u586B\u5165\u53E0\u53F7\u7684\u540C\u6B65\u53E3\u4EE4\uFF0C\u518D\u7528\u300C\u4ECE\u53E0\u53F7\u5BFC\u5165\u300D\u9009\u62E9\u8BE5\u6587\u4EF6"
+      "\u8FD9\u662F\u52A0\u5BC6\u5907\u4EFD\uFF08.maam\uFF09\uFF1A\u8BF7\u5148\u5728\u4E0A\u65B9\u586B\u5165\u539F\u540C\u6B65\u53E3\u4EE4\uFF0C\u518D\u7528\u300C\u5BFC\u5165\u914D\u7F6E / \u5907\u4EFD\u300D\u9009\u62E9\u8BE5\u6587\u4EF6"
     );
   }
   const payload = unwrapMaamPlain(trimmed);
   if (!payload || !Array.isArray(payload.accounts)) {
     throw new Error(
-      "\u672A\u8BC6\u522B\u4E3A\u53E0\u53F7\u5BFC\u51FA\uFF08\u7F3A\u5C11 accounts \u8D26\u53F7\u5217\u8868\uFF09\uFF1A\u8BF7\u786E\u8BA4\u6587\u4EF6\u662F\u53E0\u53F7\u5BFC\u51FA\u7684 .maam \u52A0\u5BC6\u5907\u4EFD\uFF08\u9700\u586B\u540C\u6B65\u53E3\u4EE4\uFF09\u6216\u660E\u6587 JSON\uFF0C\u5E76\u7528\u300C\u4ECE\u53E0\u53F7\u5BFC\u5165\u300D\uFF1B\u82E5\u662F AI Pro \u914D\u7F6E\u6587\u4EF6\uFF0C\u8BF7\u7528\u300C\u5BFC\u5165\u914D\u7F6E JSON\u300D"
+      "\u672A\u8BC6\u522B\u4E3A\u5916\u90E8\u5BFC\u51FA\uFF08\u7F3A\u5C11 accounts \u8D26\u53F7\u5217\u8868\uFF09\uFF1A\u8BF7\u786E\u8BA4\u6587\u4EF6\u662F\u5BFC\u51FA\u7684 .maam \u52A0\u5BC6\u5907\u4EFD\uFF08\u9700\u586B\u539F\u540C\u6B65\u53E3\u4EE4\uFF09\u6216\u660E\u6587 JSON\uFF0C\u5E76\u7528\u300C\u5BFC\u5165\u914D\u7F6E / \u5907\u4EFD\u300D\uFF1B\u82E5\u662F AI Pro \u914D\u7F6E\u6587\u4EF6\uFF0C\u8BF7\u7528\u300C\u5BFC\u5165\u914D\u7F6E JSON\u300D"
     );
   }
   return payload;
@@ -2999,7 +3039,7 @@ function groupToNote(group, nameBySourceKey, now) {
   const name = asStr(group.name).trim() || "\u672A\u547D\u540D\u7FA4\u804A";
   const members = asArr(group.members).map((m) => memberLabel(asObj(m), nameBySourceKey));
   const lines = [
-    `> \u4ECE\u53E0\u53F7\u5BFC\u5165\u7684\u7FA4\u804A\uFF08\u6210\u5458 ${members.length} \u4E2A\uFF09\u3002AI Pro \u7FA4\u804A\u4E3A\u4E34\u65F6\u7FA4\u53D1\uFF0C\u5386\u53F2\u8BB0\u5F55\u4FDD\u5B58\u5728\u6B64\u7B14\u8BB0\u3002`,
+    `> \u5BFC\u5165\u7684\u7FA4\u804A\uFF08\u6210\u5458 ${members.length} \u4E2A\uFF09\u3002AI Pro \u7FA4\u804A\u4E3A\u4E34\u65F6\u7FA4\u53D1\uFF0C\u5386\u53F2\u8BB0\u5F55\u4FDD\u5B58\u5728\u6B64\u7B14\u8BB0\u3002`,
     "",
     `\u6210\u5458\uFF1A${members.join("\u3001") || "\uFF08\u65E0\uFF09"}`
   ];
@@ -3028,7 +3068,7 @@ function groupToNote(group, nameBySourceKey, now) {
     id: `maam-group-${safeIdPart(asStr(group.id) || name)}`.slice(0, 160),
     title: `\u7FA4\u804A\u5BFC\u5165\uFF1A${name}`.slice(0, 120),
     body: lines.join("\n").slice(0, 2e5),
-    tags: ["\u53E0\u53F7\u5BFC\u5165", "\u7FA4\u804A"],
+    tags: ["\u7FA4\u804A"],
     pinned: false,
     createdAt: created,
     updatedAt: now
@@ -3091,7 +3131,7 @@ function mapMaamPayload(rawPayload, now = Date.now()) {
       return;
     }
     const alias = asStr(a.alias).trim().slice(0, 64);
-    const name = alias || `${PLATFORM_LABEL[platform]} \u5BFC\u5165 ${idx + 1}`;
+    const name = alias || `${PLATFORM_LABEL[platform]} ${idx + 1}`;
     nameBySourceKey.set(`${providerId}:${uuid}`, name);
     let proxyUrl2 = usableProxy(asStr(a.proxyUrl));
     if (asStr(a.proxyUrl).trim() && !proxyUrl2) unsupportedProxies += 1;
@@ -3115,13 +3155,18 @@ function mapMaamPayload(rawPayload, now = Date.now()) {
       color: COLORS[idx % COLORS.length],
       avatarText: [...name][0]?.toUpperCase() ?? "?",
       avatarUrl: avatarUrl || void 0,
+      // Imported identity is authoritative until a real post-login
+      // fetch (equal/higher confidence) replaces it — never a weak
+      // page scrape, and never tagged with its source app.
+      profileNameConfidence: alias ? 90 : void 0,
+      profileAvatarConfidence: avatarUrl ? 90 : void 0,
       note: "",
       pinned: false,
       proxyUrl: proxyUrl2,
       zoomFactor: 1,
       muted: false,
-      tags: ["\u53E0\u53F7\u5BFC\u5165"],
-      memo: timezone ? `\u53E0\u53F7\u65F6\u533A\uFF1A${timezone.slice(0, 64)}` : void 0,
+      tags: [...new Set(asArr(a.tags).map(asStr).filter((t) => t && t !== "\u53E0\u53F7\u5BFC\u5165"))].slice(0, 12),
+      memo: timezone ? `\u65F6\u533A\uFF1A${timezone.slice(0, 64)}` : void 0,
       quotaLabel: quotaText || void 0,
       createdAt: asNum(a.createdAtMs) || now + idx
     };
@@ -3159,10 +3204,9 @@ function mapMaamPayload(rawPayload, now = Date.now()) {
     if (!title && !body.trim()) continue;
     notes.push({
       id: `maam-note-${safeIdPart(asStr(n.id) || title)}`.slice(0, 160),
-      title: (title || "\u53E0\u53F7\u7B14\u8BB0").slice(0, 120),
+      title: (title || "\u5BFC\u5165\u7B14\u8BB0").slice(0, 120),
       body: body.slice(0, 2e5),
       tags: [.../* @__PURE__ */ new Set([
-        "\u53E0\u53F7\u5BFC\u5165",
         ...asArr(n.tags).map(asStr).filter(Boolean).slice(0, 11)
       ])],
       pinned: Boolean(n.pinned),
@@ -3185,7 +3229,7 @@ function mapMaamPayload(rawPayload, now = Date.now()) {
       id: `maam-prompt-${safeIdPart(asStr(p.id) || title)}`.slice(0, 160),
       title: title.slice(0, 120),
       body: body.slice(0, 5e4),
-      category: "\u53E0\u53F7\u5BFC\u5165",
+      category: "",
       pinned: false,
       useCount: 0,
       updatedAt: now
@@ -4165,6 +4209,25 @@ function parseQuotaPayload(text) {
   if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"LOW"/i.test(text)) return "\u989D\u5EA6\u504F\u4F4E";
   return topup ? `\u9644\u52A0\u989D\u5EA6 ${topup}`.slice(0, 64) : null;
 }
+function quotaRemainingPercent(label) {
+  if (!label) return null;
+  if (/已用尽|额度已用完|depleted/i.test(label)) return 0;
+  const left = label.match(/剩余\s*(\d+(?:\.\d+)?)\s*%/);
+  if (left) return Math.max(0, Math.min(100, Number(left[1])));
+  const frac = label.match(/剩余\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+  if (frac && Number(frac[2]) > 0) {
+    return Math.max(0, Math.min(100, Number(frac[1]) / Number(frac[2]) * 100));
+  }
+  const used = label.match(/已用\s*(\d+(?:\.\d+)?)\s*%/);
+  if (used) return Math.max(0, Math.min(100, 100 - Number(used[1])));
+  return null;
+}
+function quotaAlertLevel(label) {
+  const pct = quotaRemainingPercent(label);
+  if (pct === null) return null;
+  if (pct <= 0) return "exhausted";
+  return pct <= 20 ? "low" : null;
+}
 function parseQuotaProbe(r) {
   if (!r) return null;
   for (const p of r.payloads ?? []) {
@@ -4436,6 +4499,7 @@ var NATIVE_QUOTA_ORIGIN = {
   hark: "https://app.hark.com",
   chatgpt: "https://chatgpt.com"
 };
+var NATIVE_QUOTA_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 var DEFAULT_MUSE_SUB_ACTION_ID = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
 var discoveredActionId = null;
 function museHeaders() {
@@ -4607,6 +4671,7 @@ function parseMuseSubscriptionRsc(text) {
     if (rowValue) return rowValue.slice(0, 72);
     if (usage.quotaStatus === "DEPLETED") return "\u5DF2\u7528\u5C3D";
     if (usage.quotaStatus === "LOW") return "\u989D\u5EA6\u504F\u4F4E";
+    if (usage.state) return "\u989D\u5EA6\u5145\u8DB3";
   }
   return parseQuotaPayload(text);
 }
@@ -4694,7 +4759,7 @@ async function request(ctx, url, init = {}, diagLabel) {
     const res = await ctx.fetchFn(url, {
       ...init,
       headers: {
-        ...ctx.userAgent ? { "User-Agent": ctx.userAgent } : {},
+        "User-Agent": NATIVE_QUOTA_UA,
         ...ctx.cookieHeader ? { Cookie: ctx.cookieHeader } : {},
         ...init.headers ?? {}
       }
@@ -6470,6 +6535,7 @@ var ViewManager = class {
   stageBounds = { x: 0, y: 0, width: 0, height: 0 };
   overlayVisible = false;
   hibernateTimer = null;
+  quotaAllTimer = null;
   metricsTimer = null;
   cooldownTimer = null;
   profilePollTimer = null;
@@ -6510,6 +6576,13 @@ var ViewManager = class {
     this.metricsTimer = setInterval(() => this.refreshMemoryMetrics(), 3e4);
     this.cooldownTimer = setInterval(() => this.checkCooldowns(), 3e4);
     this.profilePollTimer = setInterval(() => this.pollVisibleAccountProfiles(), 3e4);
+    const quotaAll = () => {
+      void this.refreshAllNativeQuota();
+    };
+    const quotaKickoff = setTimeout(quotaAll, 5e3);
+    quotaKickoff.unref?.();
+    this.quotaAllTimer = setInterval(quotaAll, 15 * 6e4);
+    this.quotaAllTimer.unref?.();
     this.applyNativeThemeSource();
     import_electron8.nativeTheme.on("updated", () => {
       this.applyThemeToAllViews();
@@ -7015,20 +7088,16 @@ var ViewManager = class {
       rt.quotaDiag = diag;
       rt.quotaCheckedAt = diag.at;
       if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
-      const patch = {};
-      if (label && accountQuotaChanged(this.store.getAccount(accountId), label)) {
-        patch.quotaLabel = label;
-      }
+      const patch = { quotaCheckedAt: diag.at };
+      const labelChanged = Boolean(label) && accountQuotaChanged(this.store.getAccount(accountId), label);
+      if (labelChanged) patch.quotaLabel = label;
       if (label) {
         if (account.quotaUnknownReason) patch.quotaUnknownReason = void 0;
-        if (Object.keys(patch).length > 0) patch.quotaCheckedAt = diag.at;
       } else if (account.quotaUnknownReason !== diag.reason) {
         patch.quotaUnknownReason = diag.reason;
-        patch.quotaCheckedAt = diag.at;
       }
-      if (Object.keys(patch).length > 0) {
-        this.store.updateAccount(accountId, patch, { touch: false });
-      }
+      this.store.updateAccount(accountId, patch, { touch: labelChanged });
+      if (labelChanged) this.maybeQuotaAlert(account, label);
       this.emitSnapshot();
       return diag;
     };
@@ -7152,6 +7221,16 @@ var ViewManager = class {
    * After a login verdict, a pre-login diagnostic （未登录/页面未就绪）
    * must not suppress probing for 15 minutes: force one fresh probe.
    */
+  /** Background native quota sweep over all native-platform accounts. */
+  async refreshAllNativeQuota() {
+    if (this.mainWindow.isDestroyed()) return;
+    for (const acct of this.store.getAccounts()) {
+      if (!isNativeQuotaPlatform(accountPlatform(acct))) continue;
+      const last = this.lastQuotaAt.get(acct.id) ?? 0;
+      if (Date.now() - last < 9e5) continue;
+      await this.refreshQuota(acct.id, true).catch(() => void 0);
+    }
+  }
   refreshQuotaAfterLoginCheck(accountId) {
     const reason = this.runtime.get(accountId)?.quotaDiag?.reason;
     void this.refreshQuota(
@@ -8980,6 +9059,41 @@ var ViewManager = class {
     this.emitSnapshot();
     return { checked, needsLogin, sleeping };
   }
+  /** Quota alert: notify once per transition into low/exhausted
+   *  (label changed), respecting mute + lock like reply notices. */
+  maybeQuotaAlert(account, label) {
+    const level = quotaAlertLevel(label);
+    if (!level) return;
+    if (quotaAlertLevel(account.quotaLabel) === level) return;
+    if (this.getWindowFlags().isLocked) return;
+    if (this.store.getSettings().muteNotifications || account.muted) return;
+    if (!import_electron8.Notification.isSupported()) return;
+    const name = account.note?.trim() || account.name;
+    const n = new import_electron8.Notification({
+      title: level === "exhausted" ? `${name} \u989D\u5EA6\u5DF2\u7528\u5C3D` : `${name} \u989D\u5EA6\u504F\u4F4E`,
+      body: label,
+      silent: false
+    });
+    n.on("click", () => {
+      if (this.mainWindow.isDestroyed()) return;
+      if (this.mainWindow.isMinimized()) this.mainWindow.restore();
+      this.mainWindow.show();
+      this.mainWindow.focus();
+      void this.activateAccount(account.id);
+    });
+    n.show();
+  }
+  /** Login repair: wake the account and land on its platform login
+   *  page (email/phone path; Hark/Google-blocked callers route to
+   *  Cookie import in the renderer instead). */
+  async repairLogin(accountId) {
+    const account = this.store.getAccount(accountId);
+    if (!account) return { ok: false, error: "\u8D26\u53F7\u4E0D\u5B58\u5728" };
+    await this.activateAccount(accountId);
+    const loginUrl = platformLoginUrl(accountPlatform(account), account.url);
+    this.navigate(loginUrl, accountId);
+    return { ok: true };
+  }
   addNote(draft) {
     const note = this.store.addNote(draft);
     this.emitSnapshot();
@@ -9382,6 +9496,7 @@ var ViewManager = class {
     if (this.metricsTimer) clearInterval(this.metricsTimer);
     if (this.cooldownTimer) clearInterval(this.cooldownTimer);
     if (this.profilePollTimer) clearInterval(this.profilePollTimer);
+    if (this.quotaAllTimer) clearInterval(this.quotaAllTimer);
     if (this.snapshotTimer) clearTimeout(this.snapshotTimer);
     this.hibernateTimer = null;
     this.metricsTimer = null;
@@ -10625,6 +10740,7 @@ function registerIpcHandlers() {
   import_electron9.ipcMain.handle("proxy:test", (_e, proxyUrl2) => testProxy(proxyUrl2));
   import_electron9.ipcMain.handle("account:check-login-status", () => viewManager.checkAllLoginStatus());
   import_electron9.ipcMain.handle("account:refresh-quota", (_e, accountId) => viewManager.refreshQuota(accountId, true));
+  import_electron9.ipcMain.handle("account:repair-login", (_e, accountId) => isLocked ? { ok: false, error: "\u5E94\u7528\u5DF2\u9501\u5B9A" } : viewManager.repairLogin(accountId));
   import_electron9.ipcMain.handle("notes:add", (_e, draft) => viewManager.addNote(draft));
   import_electron9.ipcMain.handle(
     "notes:update",
@@ -10830,7 +10946,7 @@ function registerIpcHandlers() {
           ...empty,
           skippedAccounts: mapped.skippedAccounts,
           warnings: mapped.warnings,
-          error: "\u53E0\u53F7\u5907\u4EFD\u4E2D\u6CA1\u6709\u53EF\u5BFC\u5165\u7684\u8D26\u53F7/\u7B14\u8BB0/\u6A21\u677F"
+          error: "\u5907\u4EFD\u4E2D\u6CA1\u6709\u53EF\u5BFC\u5165\u7684\u8D26\u53F7/\u7B14\u8BB0/\u6A21\u677F"
         };
       }
       const applied = store.applyMaamImport(mapped);
@@ -10863,7 +10979,7 @@ function registerIpcHandlers() {
     } catch (err) {
       return {
         ...empty,
-        error: err instanceof Error ? err.message : "\u53E0\u53F7\u5BFC\u5165\u5931\u8D25"
+        error: err instanceof Error ? err.message : "\u5BFC\u5165\u5931\u8D25"
       };
     }
   };

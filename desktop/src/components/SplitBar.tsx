@@ -53,7 +53,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
         >
           {label}
         </span>
-        <AccountAvatar avatarUrl={acct.avatarUrl} color={acct.color}
+        <AccountAvatar platform={acct.platform} avatarUrl={acct.avatarUrl} color={acct.color}
           size={16} alt={acct.name} className="rounded-[4px]" />
         <span className="text-[13px] font-medium truncate">{acct.note?.trim() || acct.name}</span>
         <span className="text-[11px] font-medium px-1.5 py-px rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">

@@ -685,6 +685,10 @@ export class ConfigStore {
         url: sync.url,
         color: colors[(this.data.accounts.length + Math.floor(Math.random() * colors.length)) % colors.length],
         avatarText: sync.name.slice(0, 1).toUpperCase() || '?',
+        avatarUrl: sync.avatarUrl,
+        quotaLabel: sync.quotaLabel,
+        quotaCheckedAt: sync.quotaCheckedAt,
+        quotaUnknownReason: sync.quotaUnknownReason as Account['quotaUnknownReason'],
         note: sync.note,
         pinned: sync.pinned,
         proxyUrl: '',
@@ -753,6 +757,15 @@ export class ConfigStore {
           ? existing.avatarUrl : (incoming.avatarUrl ?? existing.avatarUrl),
         proxyUrl: incoming.proxyUrl || existing.proxyUrl,
         quotaLabel: incoming.quotaLabel ?? existing.quotaLabel,
+        profileNameConfidence: Math.max(
+          existing.profileNameConfidence ?? 0,
+          incoming.profileNameConfidence ?? 0) || undefined,
+        profileAvatarConfidence: Math.max(
+          existing.profileAvatarConfidence ?? 0,
+          incoming.profileAvatarConfidence ?? 0) || undefined,
+        // Re-import also cleans any legacy source-app tag.
+        tags: [...new Set([...(existing.tags ?? []), ...(incoming.tags ?? [])]
+          .filter((t) => t !== '叠号导入'))].slice(0, 12),
         memo: existing.memo || incoming.memo,
       };
       this.data.accounts = this.data.accounts.map((a) =>
@@ -804,7 +817,7 @@ export class ConfigStore {
       };
       if (!Array.isArray(parsed.accounts)) {
         return { ok: false, error: '配置文件中缺少 accounts 数组：'
-          + '若这是叠号 .maam 备份，请填入叠号同步口令后用「从叠号导入」'
+          + '若这是 .maam 备份，请填入原同步口令后用「导入配置 / 备份」'
           + '（或直接用「导入配置 JSON」选该文件，会自动识别）；'
           + '若是 AI Pro 配置，请确认文件完整未损坏' };
       }
@@ -847,7 +860,7 @@ export class ConfigStore {
         zoomFactor: clampZoom(item.zoomFactor),
         muted: Boolean(item.muted),
         tags: Array.isArray(item.tags)
-          ? item.tags.filter((t): t is string => typeof t === 'string').slice(0, 12)
+          ? item.tags.filter((t): t is string => typeof t === 'string' && t !== '叠号导入').slice(0, 12)
           : undefined,
         group: typeof item.group === 'string' ? item.group : undefined,
         memo: typeof item.memo === 'string' ? item.memo.slice(0, IMPORT_CAPS.memo) : undefined,

@@ -296,7 +296,13 @@ function normalizeAccount(raw: unknown, mapKey: string): unknown {
   const obj = asObj(normalizeValue(a, false));
   if (!Object.keys(obj).length) return raw;
   if (!asStr(obj.uuid) && asStr(obj.id)) obj.uuid = obj.id;
-  if (!asStr(obj.alias) && asStr(obj.name)) obj.alias = obj.name;
+  if (!asStr(obj.alias)) {
+    obj.alias = asStr(obj.displayName) || asStr(obj.nickname) || asStr(obj.name);
+  }
+  if (!asStr(obj.avatarUrl)) {
+    obj.avatarUrl = asStr(obj.avatar) || asStr(obj.profileAvatarUrl)
+      || asStr(obj.avatarImageUrl) || asStr(obj.imageUrl);
+  }
   if (!asStr(obj.providerId) && asStr(obj.provider)) {
     obj.providerId = obj.provider;
   }
@@ -346,9 +352,9 @@ export function classifyMaamInput(text: string): 'envelope' | 'plain' | null {
 function validatePassphrase(raw: string): string {
   // Upstream trims and requires >= 4 chars (validate_sync_passphrase).
   const pass = (raw ?? '').trim();
-  if ([...pass].length < 4) throw new Error('叠号同步口令至少需要 4 个字符');
+  if ([...pass].length < 4) throw new Error('原同步口令至少需要 4 个字符');
   if (Buffer.byteLength(pass, 'utf-8') > 256) {
-    throw new Error('叠号同步口令长度不能超过 256 字节');
+    throw new Error('原同步口令长度不能超过 256 字节');
   }
   return pass;
 }
@@ -379,31 +385,31 @@ export async function decryptMaamBundle(
   text: string, passphrase: string
 ): Promise<Obj> {
   const trimmed = (text ?? '').trim();
-  if (!trimmed) throw new Error('叠号备份内容不能为空');
+  if (!trimmed) throw new Error('备份内容不能为空');
   if (Buffer.byteLength(trimmed, 'utf-8') > MAX_TEXT_BYTES) {
-    throw new Error('叠号备份文件过大（超过 16MB）');
+    throw new Error('备份文件过大（超过 16MB）');
   }
   const env = findMaamEnvelope(trimmed);
   if (!env) {
     throw new Error(
-      '未识别为叠号 .maam 加密备份：请确认选择的是叠号导出的 .maam 文件，'
-      + '并在上方填入叠号的同步口令后用「从叠号导入」'
+      '未识别为 .maam 加密备份：请确认选择的是导出的 .maam 文件，'
+      + '并在上方填入原同步口令后用「导入配置 / 备份」'
     );
   }
   const pass = validatePassphrase(passphrase);
   const version = env.version;
   if (version !== undefined && version !== 1 && version !== '1') {
-    throw new Error('不支持的叠号备份版本');
+    throw new Error('不支持的备份版本');
   }
   if ((env.cipher !== undefined && algoName(env.cipher) !== 'aes256gcm')
     || (env.kdf !== undefined && !algoName(env.kdf).startsWith('pbkdf2sha256'))) {
-    throw new Error('不支持的叠号加密算法');
+    throw new Error('不支持的备份加密算法');
   }
   const iterations = asNum(env.iterations)
     || asNum(env.iterationCount) || asNum(env.kdfIterations)
     || asNum(env.rounds) || 120_000;
   if (iterations < 10_000 || iterations > 1_000_000) {
-    throw new Error('叠号备份加密参数无效');
+    throw new Error('备份加密参数无效');
   }
   const salt = decodeBase64Loose(
     firstString(env, ['saltB64', 'salt_b64', 'salt']));
@@ -414,7 +420,7 @@ export async function decryptMaamBundle(
     'encrypted', 'data',
   ]));
   if (salt.length < 8 || nonce.length !== 12 || raw.length <= 16) {
-    throw new Error('叠号备份数据损坏');
+    throw new Error('备份数据损坏');
   }
   const key = await pbkdf2Async(pass, salt, iterations);
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
@@ -426,11 +432,11 @@ export async function decryptMaamBundle(
       decipher.final(),
     ]).toString('utf-8');
   } catch {
-    throw new Error('叠号同步口令错误或备份文件已损坏');
+    throw new Error('原同步口令错误或备份文件已损坏');
   }
   const payload = unwrapMaamValue(parseTextToValue(plain));
   if (!payload || isMaamEnvelopeObj(payload)) {
-    throw new Error('叠号备份内容解析失败');
+    throw new Error('备份内容解析失败');
   }
   return normalizeMaamPayload(payload);
 }
@@ -473,19 +479,19 @@ export async function encryptMaamBundle(
 export function parseMaamPlain(text: string): Obj {
   const trimmed = (text ?? '').trim();
   if (Buffer.byteLength(trimmed, 'utf-8') > MAX_TEXT_BYTES) {
-    throw new Error('叠号导出文件过大（超过 16MB）');
+    throw new Error('导出文件过大（超过 16MB）');
   }
   if (isMaamEnvelope(trimmed)) {
     throw new Error(
-      '这是叠号加密备份（.maam）：请先在上方填入叠号的同步口令，'
-      + '再用「从叠号导入」选择该文件'
+      '这是加密备份（.maam）：请先在上方填入原同步口令，'
+      + '再用「导入配置 / 备份」选择该文件'
     );
   }
   const payload = unwrapMaamPlain(trimmed);
   if (!payload || !Array.isArray(payload.accounts)) {
     throw new Error(
-      '未识别为叠号导出（缺少 accounts 账号列表）：请确认文件是叠号导出的 '
-      + '.maam 加密备份（需填同步口令）或明文 JSON，并用「从叠号导入」；'
+      '未识别为外部导出（缺少 accounts 账号列表）：请确认文件是导出的 '
+      + '.maam 加密备份（需填原同步口令）或明文 JSON，并用「导入配置 / 备份」；'
       + '若是 AI Pro 配置文件，请用「导入配置 JSON」'
     );
   }
@@ -637,7 +643,7 @@ function groupToNote(
   const members = asArr(group.members).map((m) =>
     memberLabel(asObj(m), nameBySourceKey));
   const lines: string[] = [
-    `> 从叠号导入的群聊（成员 ${members.length} 个）。AI Pro 群聊为临时群发，历史记录保存在此笔记。`,
+    `> 导入的群聊（成员 ${members.length} 个）。AI Pro 群聊为临时群发，历史记录保存在此笔记。`,
     '',
     `成员：${members.join('、') || '（无）'}`,
   ];
@@ -672,7 +678,7 @@ function groupToNote(
     id: `maam-group-${safeIdPart(asStr(group.id) || name)}`.slice(0, 160),
     title: `群聊导入：${name}`.slice(0, 120),
     body: lines.join('\n').slice(0, 200_000),
-    tags: ['叠号导入', '群聊'],
+    tags: ['群聊'],
     pinned: false,
     createdAt: created,
     updatedAt: now,
@@ -737,7 +743,7 @@ export function mapMaamPayload(
       return;
     }
     const alias = asStr(a.alias).trim().slice(0, 64);
-    const name = alias || `${PLATFORM_LABEL[platform]} 导入 ${idx + 1}`;
+    const name = alias || `${PLATFORM_LABEL[platform]} ${idx + 1}`;
     nameBySourceKey.set(`${providerId}:${uuid}`, name);
 
     let proxyUrl = usableProxy(asStr(a.proxyUrl));
@@ -763,13 +769,19 @@ export function mapMaamPayload(
       color: COLORS[idx % COLORS.length],
       avatarText: [...name][0]?.toUpperCase() ?? '?',
       avatarUrl: avatarUrl || undefined,
+      // Imported identity is authoritative until a real post-login
+      // fetch (equal/higher confidence) replaces it — never a weak
+      // page scrape, and never tagged with its source app.
+      profileNameConfidence: alias ? 90 : undefined,
+      profileAvatarConfidence: avatarUrl ? 90 : undefined,
       note: '',
       pinned: false,
       proxyUrl,
       zoomFactor: 1,
       muted: false,
-      tags: ['叠号导入'],
-      memo: timezone ? `叠号时区：${timezone.slice(0, 64)}` : undefined,
+      tags: [...new Set(asArr(a.tags).map(asStr)
+        .filter((t) => t && t !== '叠号导入'))].slice(0, 12),
+      memo: timezone ? `时区：${timezone.slice(0, 64)}` : undefined,
       quotaLabel: quotaText || undefined,
       createdAt: asNum(a.createdAtMs) || now + idx,
     };
@@ -811,10 +823,9 @@ export function mapMaamPayload(
     if (!title && !body.trim()) continue;
     notes.push({
       id: `maam-note-${safeIdPart(asStr(n.id) || title)}`.slice(0, 160),
-      title: (title || '叠号笔记').slice(0, 120),
+      title: (title || '导入笔记').slice(0, 120),
       body: body.slice(0, 200_000),
       tags: [...new Set([
-        '叠号导入',
         ...asArr(n.tags).map(asStr).filter(Boolean).slice(0, 11),
       ])],
       pinned: Boolean(n.pinned),
@@ -839,7 +850,7 @@ export function mapMaamPayload(
       id: `maam-prompt-${safeIdPart(asStr(p.id) || title)}`.slice(0, 160),
       title: title.slice(0, 120),
       body: body.slice(0, 50_000),
-      category: '叠号导入',
+      category: '',
       pinned: false,
       useCount: 0,
       updatedAt: now,

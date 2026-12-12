@@ -36,7 +36,7 @@ echo "checksum declared=$declared actual=$actual"
 [ "$declared" = "$actual" ] || { echo "ERROR: checksum != md5(app.tgz)"; exit 1; }
 mkdir -p "$WORK/inner"; tar -xzf "$WORK/app.tgz" -C "$WORK/inner"
 echo "== app.tgz contents =="; (cd "$WORK/inner" && find . -type f | sort)
-for f in server.py ui/config ui/images/icon_64.png ui/images/icon_256.png; do
+for f in server.py webui.html ui/config ui/images/icon_64.png ui/images/icon_256.png; do
     test -f "$WORK/inner/$f" || { echo "ERROR: app.tgz missing $f"; exit 1; }
 done
 python3 -c "import sys; compile(open(sys.argv[1]).read(), 'server.py', 'exec')" \
@@ -72,15 +72,22 @@ for root, dirs, files in os.walk(w):
     assert "__pycache__" not in dirs, root
     for f in files:
         assert not f.endswith(".pyc"), f
-        assert f not in ("token", "proxy.json", "ai-pro-sync.enc.json",
-                         "ai-pro-sync.enc.json.bak", "sing-box.json"), f
+        assert f not in ("token", "proxy.json", "accounts.json",
+                         "settings.json", "ai-pro-sync.enc.json",
+                         "ai-pro-sync.enc.json.bak", "sing-box.json",
+                         "sing-box.log"), f
 # In-package version fallbacks must agree with the manifest.
 server = open(f"{w}/inner/server.py").read()
 m = re.search(r'^VERSION = .*or "([0-9.]+)"', server, re.M)
 assert m and m.group(1) == manifest_version, (m and m.group(1), manifest_version)
 main = open(f"{w}/cmd/main").read()
 assert "TRIM_APPVER:-%s" % manifest_version in main, "cmd/main fallback version"
-print("JSON configs + icons + no-secrets + version consistency OK")
+webui = open(f"{w}/inner/webui.html", encoding="utf-8").read()
+for needle in ("chat-frame", "四端同步中枢", "健康检查", "修复登录", "添加账号"):
+    assert needle in webui, needle
+manifest = open(f"{w}/manifest", encoding="utf-8").read()
+assert "display_name" in manifest and "= AI Pro" in manifest, manifest
+print("JSON configs + icons + webui + no-secrets + version consistency OK")
 EOF
 for s in "$WORK"/cmd/*; do
     test -x "$s" || { echo "ERROR: cmd script not executable: $s"; exit 1; }

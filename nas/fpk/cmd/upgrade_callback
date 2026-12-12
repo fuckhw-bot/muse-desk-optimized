@@ -5,7 +5,7 @@ if [ -z "${TRIM_PKGETC}" ] || [ -z "${TRIM_PKGVAR}" ]; then exit 1; fi
 mkdir -p "${TRIM_PKGETC}" "${TRIM_PKGVAR}/data" 2>/dev/null
 if [ -n "${wizard_token}" ]; then
     if [ "${#wizard_token}" -lt 8 ]; then
-        [ -n "${TRIM_TEMP_LOGFILE}" ] && echo "AI Pro 同步：访问令牌至少 8 位，请重新设置（建议 16 位以上随机字符串，三端填同一令牌）。" > "${TRIM_TEMP_LOGFILE}"
+        [ -n "${TRIM_TEMP_LOGFILE}" ] && echo "AI Pro：访问令牌至少 8 位，请重新设置（建议 16 位以上随机字符串，三端填同一令牌）。" > "${TRIM_TEMP_LOGFILE}"
         exit 1
     fi
     printf '%s' "${wizard_token}" > "${TRIM_PKGETC}/token"

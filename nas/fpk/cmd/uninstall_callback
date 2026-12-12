@@ -1,10 +1,12 @@
 #!/bin/bash
-# wizard_data_action=delete 时才删同步数据与代理配置；默认保留（var 目录系统本身也保留）。
+# wizard_data_action=delete 时才删同步数据、账号（含 Cookie）与代理配置；默认保留（var 目录系统本身也保留）。
 if [ "${wizard_data_action}" = "delete" ]; then
     if [ -n "${TRIM_PKGVAR}" ]; then
         rm -f "${TRIM_PKGVAR}/data/ai-pro-sync.enc.json" \
               "${TRIM_PKGVAR}/data/ai-pro-sync.enc.json.bak" \
               "${TRIM_PKGVAR}/data/proxy.json" \
+              "${TRIM_PKGVAR}/data/accounts.json" \
+              "${TRIM_PKGVAR}/data/settings.json" \
               "${TRIM_PKGVAR}/data/sing-box.json" \
               "${TRIM_PKGVAR}/data/sing-box.log" \
               "${TRIM_PKGVAR}/data/token" \

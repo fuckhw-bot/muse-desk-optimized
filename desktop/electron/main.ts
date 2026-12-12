@@ -1514,6 +1514,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('account:check-login-status', () => viewManager.checkAllLoginStatus());
   ipcMain.handle('account:refresh-quota', (_e, accountId: string) =>
     viewManager.refreshQuota(accountId, true));
+  ipcMain.handle('account:repair-login', (_e, accountId: string) =>
+    isLocked ? { ok: false, error: '应用已锁定' } : viewManager.repairLogin(accountId));
   ipcMain.handle('notes:add', (_e, draft: NoteDraft) => viewManager.addNote(draft));
   ipcMain.handle('notes:update', (_e, id: string, patch: Partial<NoteItem>) =>
     viewManager.updateNote(id, patch)
@@ -1723,7 +1725,7 @@ function registerIpcHandlers(): void {
             ...empty,
             skippedAccounts: mapped.skippedAccounts,
             warnings: mapped.warnings,
-            error: '叠号备份中没有可导入的账号/笔记/模板',
+            error: '备份中没有可导入的账号/笔记/模板',
           };
         }
         const applied = store.applyMaamImport(mapped);
@@ -1755,7 +1757,7 @@ function registerIpcHandlers(): void {
       } catch (err) {
         return {
           ...empty,
-          error: err instanceof Error ? err.message : '叠号导入失败',
+          error: err instanceof Error ? err.message : '导入失败',
         };
       }
   };

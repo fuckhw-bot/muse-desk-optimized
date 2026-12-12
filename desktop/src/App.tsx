@@ -459,35 +459,7 @@ export const App: React.FC = () => {
     );
   }, [snapshot]);
 
-  // Dynamic Portrait Accent per focused Muse
-  useEffect(() => {
-    const rootStyle = document.documentElement.style;
-    if (!snapshot || !snapshot.settings.dynamicAccent || !focusedAccount) {
-      rootStyle.removeProperty('--wf-accent');
-      rootStyle.removeProperty('--wf-accent-hover');
-      rootStyle.removeProperty('--wf-accent-soft');
-      return;
-    }
-    const isDark = snapshot.resolvedTheme === 'dark';
-    const hex = isDark
-      ? focusedAccount.accentHexDark
-      : focusedAccount.accentHexLight;
-    if (!hex) {
-      rootStyle.removeProperty('--wf-accent');
-      rootStyle.removeProperty('--wf-accent-hover');
-      rootStyle.removeProperty('--wf-accent-soft');
-      return;
-    }
-    rootStyle.setProperty('--wf-accent', hex);
-    rootStyle.setProperty('--wf-accent-hover', hex);
-    rootStyle.setProperty('--wf-accent-soft', `${hex}24`);
-  }, [
-    snapshot?.settings.dynamicAccent,
-    snapshot?.resolvedTheme,
-    focusedAccount?.id,
-    focusedAccount?.accentHexLight,
-    focusedAccount?.accentHexDark,
-  ]);
+  // Blue accent is fixed (60-30-10): no per-account accent drift.
 
   if (!snapshot) {
     return (
@@ -586,17 +558,12 @@ export const App: React.FC = () => {
             onOpenExtensions={() =>
               void openModalWithBackdrop(() => setExtensionsModalOpen(true))
             }
-            onOpenCommandPalette={() =>
-              void openModalWithBackdrop(() => setCommandPaletteOpen(true))
-            }
             onOpenNotes={() => void openModalWithBackdrop(() => setNotesOpen(true))}
             onOpenBroadcast={() =>
               void openModalWithBackdrop(() => setBroadcastOpen(true))
             }
             onOpenToolbox={openToolbox}
             onExpandSidebar={() => void window.museDesk.updateSettings({ sidebarCollapsed: false })}
-            hideDiscoverTheater={Boolean(snapshot.settings.hideDiscoverTheater)}
-            hideDiscoverSkills={Boolean(snapshot.settings.hideDiscoverSkills)}
           />
         )}
 
@@ -744,6 +711,17 @@ export const App: React.FC = () => {
         }}
         onDownloadUpdate={() => window.museDesk.downloadUpdate()}
         onInstallUpdate={() => window.museDesk.installUpdate()}
+        onRepairLogin={(acct, mode) => {
+          setSettingsModalOpen(false);
+          if (mode === 'cookie') {
+            setEditingAccount(acct);
+            setAccountModalFocusCookie(true);
+            void openModalWithBackdrop(() => setAccountModalOpen(true));
+          } else {
+            void window.museDesk.repairLogin(acct.id)
+              .then((res) => { if (!res.ok) showToast(res.error || '修复登录失败'); });
+          }
+        }}
       />
       </React.Suspense>)}
 

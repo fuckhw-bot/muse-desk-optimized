@@ -19,6 +19,8 @@ find "$WORK/pkg" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
 find "$WORK/pkg" -name '*.pyc' -delete
 # Never ship runtime state/secrets that may sit in a dev checkout.
 rm -f "$WORK/pkg/app/token" "$WORK/pkg/app/proxy.json" \
+      "$WORK/pkg/app/accounts.json" "$WORK/pkg/app/settings.json" \
+      "$WORK/pkg/app/sing-box.json" "$WORK/pkg/app/sing-box.log" \
       "$WORK/pkg/app/ai-pro-sync.enc.json" "$WORK/pkg/app/ai-pro-sync.enc.json.bak"
 chmod +x "$WORK/pkg/cmd/"*
 

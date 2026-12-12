@@ -1,7 +1,7 @@
 {
     ".url": {
         "ai-pro-sync.Application": {
-            "title": "AI Pro 同步",
+            "title": "AI Pro",
             "icon": "images/icon_{0}.png",
             "type": "url",
             "protocol": "http",

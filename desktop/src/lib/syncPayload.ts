@@ -9,7 +9,8 @@
  * 明文（本文件）：
  *   { syncVersion:1, updatedAt:epochMs, device:"android"|"windows"|"macos",
  *     deviceName?:string（可选，旧端忽略；仅用于状态显示）,
- *     accounts:[{id,name,platform,url,pinned,tags,note,syncLoginState}],
+ *     accounts:[{id,name,platform,url,pinned,tags,note,syncLoginState,
+ *       avatarUrl?,quotaLabel?,quotaCheckedAt?,quotaUnknownReason?}],
  *     prompts:[...], notebook:[...], settings:{safe keys only},
  *     sessions:[{accountId,platform,updatedAt,cookies:[...],localStorage?}] }
  * Android 差异（解析时归一化）：notebook 可能是 notes.md 原文字符串、
@@ -54,6 +55,12 @@ export interface SyncAccount {
   note: string;
   /** Opt-in to login-state sync; undefined in old payloads (keep local). */
   syncLoginState?: boolean;
+  /** Identity + quota snapshot so every end shows the same face and
+   *  quota line without re-probing. Quota merges newer-checkedAt-wins. */
+  avatarUrl?: string;
+  quotaLabel?: string;
+  quotaCheckedAt?: number;
+  quotaUnknownReason?: string;
 }
 
 /** One cookie in a synced session. expires = epoch seconds. */
@@ -142,6 +149,12 @@ export function buildSyncPayload(input: {
       tags: [...(a.tags ?? [])],
       note: a.note ?? '',
       syncLoginState: Boolean(a.syncLoginState),
+      ...(a.avatarUrl && /^https:\/\//i.test(a.avatarUrl)
+        ? { avatarUrl: a.avatarUrl.slice(0, 2048) } : {}),
+      ...(a.quotaLabel ? { quotaLabel: a.quotaLabel.slice(0, 120) } : {}),
+      ...(a.quotaCheckedAt ? { quotaCheckedAt: a.quotaCheckedAt } : {}),
+      ...(a.quotaUnknownReason
+        ? { quotaUnknownReason: a.quotaUnknownReason } : {}),
     })),
     prompts: input.prompts.map((p) => ({ ...p })),
     notebook: input.notes.map((n) => ({ ...n, tags: [...n.tags] })),
@@ -197,6 +210,18 @@ export function parseSyncPayload(jsonText: string): SyncPayload {
       note: capString(item.note, IMPORT_CAPS.note),
       ...(typeof item.syncLoginState === 'boolean'
         ? { syncLoginState: item.syncLoginState }
+        : {}),
+      ...(typeof item.avatarUrl === 'string'
+          && /^https:\/\//i.test(item.avatarUrl)
+        ? { avatarUrl: item.avatarUrl.slice(0, 2048) } : {}),
+      // Other ends may call the quota line quotaText.
+      ...((str(item.quotaLabel) || str(item.quotaText))
+        ? { quotaLabel: capString(str(item.quotaLabel) || str(item.quotaText), 120) }
+        : {}),
+      ...(num(item.quotaCheckedAt) > 0
+        ? { quotaCheckedAt: Math.floor(num(item.quotaCheckedAt)) } : {}),
+      ...(str(item.quotaUnknownReason)
+        ? { quotaUnknownReason: str(item.quotaUnknownReason).slice(0, 32) }
         : {}),
     });
   }
@@ -597,6 +622,10 @@ export function legacyConfigToSyncPayload(jsonText: string): SyncPayload {
         pinned: a.pinned,
         tags: a.tags,
         note: a.note,
+        avatarUrl: a.avatarUrl,
+        quotaLabel: a.quotaLabel,
+        quotaCheckedAt: a.quotaCheckedAt,
+        quotaUnknownReason: a.quotaUnknownReason,
       })),
       prompts: [],
       notebook: Array.isArray(raw.notes) ? raw.notes : [],
@@ -652,6 +681,20 @@ export function mergeSyncPayload(
       note: sync.note,
       // Opt-in flag travels with the account (old payloads keep local).
       syncLoginState: sync.syncLoginState ?? existing.syncLoginState,
+      avatarUrl: existing.customAvatar
+        ? existing.avatarUrl
+        : (sync.avatarUrl ?? existing.avatarUrl),
+      // Quota: whichever end checked most recently wins; an older
+      // snapshot never overwrites a fresher local reading.
+      ...((sync.quotaCheckedAt ?? 0) > (existing.quotaCheckedAt ?? 0)
+        ? {
+            quotaLabel: sync.quotaLabel,
+            quotaCheckedAt: sync.quotaCheckedAt,
+            quotaUnknownReason: sync.quotaLabel
+              ? undefined
+              : (sync.quotaUnknownReason as Account['quotaUnknownReason']),
+          }
+        : {}),
     };
     updated += 1;
   }

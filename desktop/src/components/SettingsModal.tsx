@@ -25,6 +25,7 @@ import { parseSyncStatus } from '../lib/syncPayload';
 import { useModalA11y } from '../lib/useModalA11y';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
 import { quotaReasonLabel } from '../lib/quota';
+import { accountHealth, summarizeHealth } from '../lib/health';
 import type { Account, AccountRuntimeState, AppSettings, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
 
 interface SettingsModalProps {
@@ -42,6 +43,8 @@ interface SettingsModalProps {
   onCheckUpdates: () => Promise<void>;
   onDownloadUpdate: () => Promise<void>;
   onInstallUpdate: () => void;
+  /** Health check 登录修复: open login page, or Cookie import (Hark/Google). */
+  onRepairLogin?: (account: Account, mode: 'login' | 'cookie') => void;
 }
 
 function formatSpeed(bytesPerSecond?: number): string {
@@ -75,6 +78,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCheckUpdates,
   onDownloadUpdate,
   onInstallUpdate,
+  onRepairLogin,
 }) => {
   const [shortcutDraft, setShortcutDraft] = useState(settings.globalShortcut);
   const [proxyDraft, setProxyDraft] = useState(settings.globalProxyUrl);
@@ -86,7 +90,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const maamFileInputRef = useRef<HTMLInputElement>(null);
   const [section, setSection] = useState(initialSection);
   const [storage, setStorage] = useState<StorageUsage | null>(null);
   const [storageFailed, setStorageFailed] = useState(false);
@@ -115,6 +118,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [poolResults, setPoolResults] = useState<Record<string, ProxyTestResult>>({});
   const [onlyEmptyProxy, setOnlyEmptyProxy] = useState(true);
   const [quotaRefreshing, setQuotaRefreshing] = useState<Record<string, boolean>>({});
+  const [healthChecking, setHealthChecking] = useState(false);
   useEffect(() => {
     if (open) {
       setShortcutDraft(settings.globalShortcut);
@@ -151,7 +155,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [open, section]);
   useEffect(() => {
     if (!open) return;
-    const known = ['security', 'general', 'appearance', 'performance', 'proxy', 'backup', 'update'];
+    const known = ['security', 'general', 'appearance', 'performance', 'proxy', 'backup', 'update', 'health'];
     setSection(known.includes(initialSection) ? initialSection : 'general');
     // Secrets never linger in the form between opens.
     setBackupPassword('');
@@ -164,7 +168,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'performance', label: '性能与存储', Icon: Gauge },
     { id: 'proxy', label: '代理池', Icon: Network },
     { id: 'backup', label: '备份与同步', Icon: Archive },
-    { id: 'update', label: '更新与关于', Icon: RefreshCw },
+    { id: 'update', label: '软件更新', Icon: RefreshCw },
   ];
 
   if (!open) return null;
@@ -290,7 +294,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const formatMaamFeedback = (res: Awaited<
     ReturnType<typeof window.museDesk.importMaamConfig>
   >): string => {
-    if (!res.ok) return res.error || '叠号导入失败';
+    if (!res.ok) return res.error || '导入失败';
     const parts = [
       `新增 ${res.addedAccounts} 个账号`,
       res.updatedAccounts ? `更新 ${res.updatedAccounts} 个` : '',
@@ -302,7 +306,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       res.promptsImported ? `模板 ${res.promptsImported} 条` : '',
       ...res.warnings,
     ].filter(Boolean);
-    return `叠号导入完成：${parts.join('；')}`;
+    return `导入完成：${parts.join('；')}`;
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -323,9 +327,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       || /"provider_?[Ii]d"\s*:/.test(text);
     if (looksMaam) {
       if (!window.confirm(
-        '检测到这是叠号备份：将增量合并账号、代理、群聊记录、笔记与模板'
+        '检测到外部备份：将增量合并账号、代理、群聊记录、笔记与模板'
         + '（不删除/不覆盖现有数据），备份中的 Cookie 登录态会写入对应账号'
-        + '的隔离空间。加密 .maam 需已在上方填入叠号的同步口令。继续吗？'
+        + '的隔离空间。加密备份需已在上方填入原同步口令。继续吗？'
       )) return;
       const res = await window.museDesk.importMaamConfig(text, backupPassword);
       setFeedback(formatMaamFeedback(res));
@@ -345,23 +349,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         res.ok ? `已成功导入 ${res.count ?? 0} 个账号配置` : res.error || '导入失败'
       );
     }
-  };
-
-  const handleImportMaamFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (file.size > 64 * 1024 * 1024) {
-      setFeedback('导入文件过大（>64MB），已拒绝');
-      return;
-    }
-    if (!window.confirm(
-      '从叠号导入将增量合并账号、代理、群聊记录、笔记与模板（不删除现有数据），'
-      + '备份中的 Cookie 登录态会写入对应账号的隔离空间。继续吗？'
-    )) return;
-    const text = await file.text();
-    const res = await window.museDesk.importMaamConfig(text, backupPassword);
-    setFeedback(formatMaamFeedback(res));
   };
 
   return (
@@ -400,20 +387,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <nav className="w-[184px] shrink-0 border-r border-[var(--wf-hairline)] px-3 py-5 space-y-1" aria-label="设置分类">
             {categories.map((c) => (
               <button key={c.id} type="button" onClick={() => setSection(c.id)}
-                aria-current={section === c.id ? 'page' : undefined}
+                aria-current={section === c.id || (section === 'health' && c.id === 'update') ? 'page' : undefined}
                 className={`w-full h-11 px-3 rounded-[10px] flex items-center gap-2.5 text-left text-[14px] transition-colors ${
-                  section === c.id
+                  section === c.id || (section === 'health' && c.id === 'update')
                     ? 'bg-[var(--wf-accent-soft)] font-medium text-[var(--wf-ink)]'
                     : 'text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]/60'
                 }`}>
-                <c.Icon className={`w-[18px] h-[18px] shrink-0 ${section === c.id ? 'text-[var(--wf-accent)]' : ''}`} />
+                <c.Icon className={`w-[18px] h-[18px] shrink-0 ${section === c.id || (section === 'health' && c.id === 'update') ? 'text-[var(--wf-accent)]' : ''}`} />
                 {c.label}
               </button>
             ))}
           </nav>
         <div className="wf-scroll flex-1 min-w-0 px-6 py-5 overflow-y-auto flex flex-col gap-6">
           {/* Software Updates */}
-          <section data-section="update" className={`${section === 'update' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5 flex-1`}>
+          <section data-section="update" className={`${section === 'update' || section === 'health' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5 flex-1`}>
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">
                 软件更新
@@ -526,42 +513,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
-            {updateState.releaseNotes &&
-              (updateState.status === 'available' ||
-                updateState.status === 'downloading' ||
-                updateState.status === 'downloaded' ||
-                updateState.status === 'up-to-date') && (
-                <div className="p-4 rounded-xl bg-[var(--wf-well)] border border-[var(--wf-hairline)] space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-medium text-[var(--wf-secondary)]">
-                      v{updateState.latestVersion || updateState.currentVersion} 更新内容
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => window.museDesk.openReleasesPage(updateState.releaseUrl)}
-                      className="inline-flex items-center gap-1 px-1 py-1 -my-1 text-[12px] font-medium text-[var(--wf-accent)] hover:underline shrink-0"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      查看发布页
-                    </button>
-                  </div>
-                  <div className="text-[12px] text-[var(--wf-secondary)] whitespace-pre-wrap max-h-40 overflow-y-auto leading-relaxed select-text">
-                    {updateState.releaseNotes}
-                  </div>
-                </div>
-              )}
-
-            {updateState.status === 'error' && (
-              <button
-                type="button"
-                onClick={() => window.museDesk.openReleasesPage()}
-                className="inline-flex items-center gap-1 px-1 py-1 -my-1 text-[12px] font-medium text-[var(--wf-accent)] hover:underline shrink-0"
-              >
-                <ExternalLink className="w-3 h-3" />
-                在浏览器中打开 GitHub Releases
-              </button>
-            )}
-
             <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
               <span className="text-[14px] text-[var(--wf-ink)]">
                 启动时自动检查更新
@@ -580,15 +531,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Appearance */}
           <section data-section="appearance" className={`${section === 'appearance' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5 flex-1`}>
             <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">
-              外观与材质
+              外观
             </h3>
 
             {/* Warm Folio Segmented Well Capsule */}
             <div className="p-1 rounded-full bg-[var(--wf-well)] grid grid-cols-3 gap-1">
               {(
                 [
-                  { id: 'light', label: '浅色纸感', Icon: Sun },
-                  { id: 'dark', label: '深色浓缩', Icon: Moon },
+                  { id: 'light', label: '浅色', Icon: Sun },
+                  { id: 'dark', label: '深色', Icon: Moon },
                   { id: 'system', label: '跟随系统', Icon: SunMoon },
                 ] as { id: ThemeMode; label: string; Icon: typeof Sun }[]
               ).map((item) => (
@@ -607,65 +558,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               ))}
             </div>
-
-            <div>
-              <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
-                新建账号默认网址
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text" aria-label="新建账号默认网址"
-                  value={defaultUrlDraft}
-                  onChange={(e) => setDefaultUrlDraft(e.target.value)}
-                  className="flex-1 min-w-0 h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] placeholder:text-[var(--wf-tertiary)] text-[var(--wf-ink)] outline-none select-text"
-                />
-                <button type="button"
-                  disabled={defaultUrlDraft.trim() === settings.defaultUrl}
-                  onClick={async () => {
-                    const res = await onUpdateSettings({ defaultUrl: defaultUrlDraft.trim() || 'https://muse.ai' });
-                    setFeedback(res.ok ? '默认网址已保存' : res.error || '保存失败');
-                  }}
-                  className="wf-press h-10 px-4 shrink-0 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] disabled:opacity-40">
-                  保存
-                </button>
-              </div>
-            </div>
-
-            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
-              <div>
-                <div className="text-[14px] text-[var(--wf-ink)]">
-                  随 Muse 头像自动适配强调色
-                </div>
-                <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
-                  根据当前角色立绘主色调动态切换书签丝带与点缀色
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.dynamicAccent}
-                onChange={(e) => void onUpdateSettings({ dynamicAccent: e.target.checked })}
-                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
-              />
-            </label>
-
-            <label className={`flex items-center justify-between gap-4 py-2.5 ${/Win/.test(navigator.platform) ? 'cursor-pointer' : 'opacity-50'}`}>
-              <div>
-                <div className="text-[14px] text-[var(--wf-ink)]">
-                  Windows 11 云母半透明材质 (Mica)
-                </div>
-                <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
-                  {/Win/.test(navigator.platform)
-                    ? '让侧边栏与标题栏柔和透出桌面壁纸色调'
-                    : '仅 Windows 11 可用，当前系统不生效'}
-                </div>
-              </div>
-              <input
-                type="checkbox" disabled={!/Win/.test(navigator.platform)}
-                checked={settings.enableMica}
-                onChange={(e) => void onUpdateSettings({ enableMica: e.target.checked })}
-                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
-              />
-            </label>
 
             <div className="flex items-center justify-between gap-4 py-2.5">
               <div>
@@ -692,21 +584,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            <div className="pt-3 border-t border-[var(--wf-hairline)]">
-              <p className="text-[13px] font-medium text-[var(--wf-secondary)] mb-1">发现页管理</p>
-              <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
-                <span className="text-[14px] text-[var(--wf-ink)]">隐藏「双账号分屏剧场」入口</span>
-                <input type="checkbox" checked={Boolean(settings.hideDiscoverTheater)}
-                  onChange={(e) => void onUpdateSettings({ hideDiscoverTheater: e.target.checked })}
-                  className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
-              </label>
-              <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
-                <span className="text-[14px] text-[var(--wf-ink)]">隐藏「技能 · MCP」入口</span>
-                <input type="checkbox" checked={Boolean(settings.hideDiscoverSkills)}
-                  onChange={(e) => void onUpdateSettings({ hideDiscoverSkills: e.target.checked })}
-                  className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
-              </label>
-            </div>
           </section>
 
           {/* Speed & Memory Optimization */}
@@ -714,7 +591,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">
-                  加载速度与内存休眠
+                  保活与存储
                 </h3>
                 {totalMemoryMB > 0 && (
                   <p className="text-[12px] text-[var(--wf-tertiary)] tabular-nums mt-0.5">
@@ -763,25 +640,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </select>
             </div>
 
-            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
-              <div>
-                <div className="text-[14px] text-[var(--wf-ink)]">
-                  后台静默预热其他账号（推荐）
-                </div>
-                <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
-                  打开主号后自动在后台预载其余 Muse 账号，首次切换秒开不等待
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.preloadAccounts}
-                onChange={(e) =>
-                  void onUpdateSettings({ preloadAccounts: e.target.checked })
-                }
-                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
-              />
-            </label>
-
             <div className="flex items-center justify-between gap-4 py-2.5">
               <span className="text-[14px] text-[var(--wf-ink)]">
                 自动休眠闲置账号（已置顶账号除外）
@@ -808,36 +666,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <select
               aria-label="后台保活账号上限"
               value={settings.maxActiveAccounts ?? 6}
-              disabled={Boolean(settings.onlyKeepCurrentAlive)}
               onChange={(e) => void onUpdateSettings({ maxActiveAccounts: Number(e.target.value) })}
-              className="h-10 px-3.5 shrink-0 rounded-xl bg-[var(--wf-well)] border border-[var(--wf-hairline)] text-[13px] text-[var(--wf-ink)] outline-none disabled:opacity-50"
+              className="h-10 px-3.5 shrink-0 rounded-xl bg-[var(--wf-well)] border border-[var(--wf-hairline)] text-[13px] text-[var(--wf-ink)] outline-none"
             >
               {[1, 2, 4, 6, 8, 12].map((n) => <option key={n} value={n}>{n} 个</option>)}
             </select>
           </div>
-          <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
-            <div>
-              <div className="text-[14px] text-[var(--wf-ink)]">只保活当前账号</div>
-              <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">分屏时保活左右屏；置顶账号仍不休眠。最省内存/流量</div>
-            </div>
-            <input type="checkbox" checked={Boolean(settings.onlyKeepCurrentAlive)}
-              onChange={(e) => void onUpdateSettings({ onlyKeepCurrentAlive: e.target.checked })}
-              className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
-          </label>
-
-          <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer border-t border-[var(--wf-hairline)]">
-            <div>
-              <div className="text-[14px] text-[var(--wf-ink)]">极简缓存（推荐）</div>
-              <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
-                限制网页缓存大小，切换账号与退出时自动清理；登录状态保留。
-                代价：页面重新加载可能稍慢、流量略增。
-              </div>
-            </div>
-            <input type="checkbox" checked={settings.minimalCache !== false}
-              onChange={(e) => void onUpdateSettings({ minimalCache: e.target.checked })}
-              className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
-          </label>
-
           <div className="flex items-center justify-between gap-4 py-2.5 border-t border-[var(--wf-hairline)]">
             <div>
               <div className="text-[14px] text-[var(--wf-ink)]">存储占用</div>
@@ -870,7 +704,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Desktop & Proxy */}
           <section data-section="general" className={`${section === 'general' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5 flex-1`}>
             <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">
-              桌面行为与全局代理
+              通用
             </h3>
 
             <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
@@ -886,23 +720,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="checkbox"
                 checked={settings.minimizeToTray}
                 onChange={(e) => void onUpdateSettings({ minimizeToTray: e.target.checked })}
-                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
-              />
-            </label>
-
-            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
-              <div>
-                <div className="text-[14px] text-[var(--wf-ink)]">
-                  最小化按钮也隐藏到系统托盘
-                </div>
-                <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
-                  关闭时最小化到任务栏/Dock（保活不受影响）；开启后任务栏不占位，点托盘图标恢复
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={Boolean(settings.minimizeButtonToTray)}
-                onChange={(e) => void onUpdateSettings({ minimizeButtonToTray: e.target.checked })}
                 className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
               />
             </label>
@@ -935,6 +752,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
               />
             </label>
+
+            <div>
+              <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
+                新建账号默认网址
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text" aria-label="新建账号默认网址"
+                  value={defaultUrlDraft}
+                  onChange={(e) => setDefaultUrlDraft(e.target.value)}
+                  className="flex-1 min-w-0 h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] placeholder:text-[var(--wf-tertiary)] text-[var(--wf-ink)] outline-none select-text"
+                />
+                <button type="button"
+                  disabled={defaultUrlDraft.trim() === settings.defaultUrl}
+                  onClick={async () => {
+                    const res = await onUpdateSettings({ defaultUrl: defaultUrlDraft.trim() || 'https://muse.ai' });
+                    setFeedback(res.ok ? '默认网址已保存' : res.error || '保存失败');
+                  }}
+                  className="wf-press h-10 px-4 shrink-0 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] disabled:opacity-40">
+                  保存
+                </button>
+              </div>
+            </div>
 
             {/* Fixed-height single-line label rows: inputs share a baseline
                 even if the longer proxy label would wrap in its column. */}
@@ -1103,15 +943,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Backup */}
           <section data-section="backup" className={`${section === 'backup' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5 flex-1`}>
             <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">
-              配置备份与整机迁移
+              备份与同步
             </h3>
-            <label htmlFor="backup-password" className="wf-label">备份密码 / 叠号同步口令</label>
+            <label htmlFor="backup-password" className="wf-label">备份密码 / 原同步口令</label>
             <input
               id="backup-password"
               type="password" aria-label="加密备份密码" autoComplete="off"
               value={backupPassword}
               onChange={(e) => setBackupPassword(e.target.value)}
-              placeholder="导入加密文件或 .maam 时填这里（至少 8 位）"
+              placeholder="导入加密备份时填这里（至少 8 位）"
               className="wf-field"
             />
             <button
@@ -1120,7 +960,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="wf-press w-full h-10 rounded-full bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-[13px] font-medium text-white flex items-center justify-center gap-1.5"
             >
               <Lock className="w-3.5 h-3.5" />
-              加密导出配置（推荐，AES-256-GCM）
+              加密导出配置（推荐）
             </button>
             <div className="flex items-center gap-2">
               <button
@@ -1137,7 +977,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="wf-press flex-1 h-10 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] flex items-center justify-center gap-1.5"
               >
                 <Upload className="w-3.5 h-3.5" />
-                导入配置 JSON
+                导入配置 / 备份
               </button>
               <input
                 ref={fileInputRef}
@@ -1147,25 +987,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="hidden"
               />
             </div>
-            <button
-              type="button"
-              onClick={() => maamFileInputRef.current?.click()}
-              className="wf-press w-full h-10 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] flex items-center justify-center gap-1.5"
-            >
-              <Upload className="w-3.5 h-3.5 text-[var(--wf-accent)]" />
-              从叠号导入（.maam 加密备份 / 明文 JSON，增量合并）
-            </button>
-            <input
-              ref={maamFileInputRef}
-              type="file"
-              accept=".maam,application/json,.json,text/plain"
-              onChange={(e) => void handleImportMaamFile(e)}
-              className="hidden"
-            />
             <p className="text-[12px] text-[var(--wf-tertiary)] leading-relaxed">
-              叠号 .maam 需先在上方填入叠号的同步口令；导入合并账号、代理、Cookie 登录态、群聊记录、笔记与模板，不覆盖现有数据。选错按钮也没关系：「导入配置 JSON」选到 .maam 会自动识别并增量合并。
+              导入会自动识别 AI Pro 配置与外部备份（.maam / JSON）：外部备份增量合并账号、
+              代理、Cookie 登录态、群聊记录、笔记与模板，不覆盖现有数据；加密备份先在上方填原同步口令。
             </p>
-            <div className="flex items-center gap-2">
+            <details className="rounded-xl bg-[var(--wf-well)]/50 px-4 py-3">
+              <summary className="text-[13px] font-medium text-[var(--wf-secondary)] cursor-pointer">完整环境迁移（高级）</summary>
+              <div className="mt-3 flex items-center gap-2">
               <button
                 type="button"
                 onClick={async () => {
@@ -1191,23 +1019,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 从 .zip 恢复环境
               </button>
             </div>
-            <p className="text-[12px] text-[var(--wf-flag)] leading-relaxed">
+            <p className="mt-2 text-[12px] text-[var(--wf-flag)] leading-relaxed">
               完整环境 .zip 含全部登录态且未加密，等同账号凭证，请只存放在可信位置；日常迁移优先用加密配置导出。
             </p>
+            </details>
             <div className="pt-4 border-t border-[var(--wf-hairline)] space-y-3">
               <p className="text-[13px] font-medium text-[var(--wf-secondary)]">NAS 同步</p>
               {/* One clear status line, plain Chinese. */}
               {syncResult ? (
                 <p role="status" className={`text-[13px] leading-relaxed ${syncResult.ok ? 'text-[var(--wf-accent)]' : 'text-[var(--wf-flag)]'}`}>
-                  {syncResult.ok ? '✅ ' : '❌ '}{syncResult.text}
+                  {syncResult.text}
                 </p>
               ) : settings.lastSyncError ? (
                 <p className="text-[13px] leading-relaxed text-[var(--wf-flag)]">
-                  ❌ 同步失败：{settings.lastSyncError}
+                  同步失败：{settings.lastSyncError}
                 </p>
               ) : settings.lastSyncAt ? (
                 <p className="text-[13px] leading-relaxed text-[var(--wf-accent)]">
-                  ✅ 已同步 {lastSyncTime}
+                  已同步 {lastSyncTime}
                   {(() => {
                     const st = parseSyncStatus(settings.lastSyncNotice);
                     const dev = st.deviceName || st.device;
@@ -1386,7 +1215,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         try {
                           await saveSyncSettings();
                           const res = await window.museDesk.webdavTest();
-                          setFeedback(res.ok ? '✅ 连接正常，令牌也正确' : `❌ ${res.error || '连接失败'}`);
+                          setFeedback(res.ok ? '连接正常，令牌也正确' : res.error || '连接失败');
                         } finally { setWebdavBusy(''); }
                       }}
                       className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
@@ -1406,7 +1235,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                   <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
-                    同步账号配置、提示词、笔记本与安全设置；逐账号开启「同步登录状态」后
+                    同步账号、头像、额度、提示词、笔记本与安全设置；逐账号开启「同步登录状态」后
                     Cookie 也随加密文件传输。令牌、WebDAV 密码与同步密码只存系统安全存储。
                   </p>
                 </div>
@@ -1525,30 +1354,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               );
             })()}
           </section>
-          <section data-section="about" className={`${section === 'update' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5 flex-1`}>
-            <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">关于 AI Pro</h3>
-            <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)]">
-              当前版本 v{appVersion}。20+ AI 平台多账号工作台，每位账号像好友一样独立隔离。
-            </p>
-            <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
-              基于 Uki1206/muse-desk（MIT）优化；参考 ldjx7/multi-agent-account-manager
-              （Apache-2.0）的多账号模式，未复制其代码。界面模式参考微信/QQ 信息架构，
-              不含其商标与素材。
-            </p>
-            <button type="button"
-              onClick={() => window.museDesk.openExternal('https://github.com/fuckhw-bot/muse-desk-optimized/issues')}
-              className="wf-press h-10 px-4 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5">
-              <ExternalLink className="w-3.5 h-3.5" /> 意见反馈
-            </button>
-          </section>
-          <section data-section="quota-diag" className={`${section === 'update' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5`}>
-            <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">额度检测诊断</h3>
-            <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
-              额度优先用账号自己的 Cookie 直连平台用量接口（Muse 订阅接口 / Hark
-              账单汇总 / ChatGPT backend-api），检不到再探页面信号，绝不编造。
-              未知时这里显示上次检测的时间、来源、原因与试过的接口路径；
-              先确认账号已登录，再点「重新检测」（账号未打开也可检测）。
-            </p>
+          <details data-section="health" open={section === 'health'} className={`${section === 'update' || section === 'health' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5`}>
+            <summary className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1 cursor-pointer">
+              账号健康检查
+              <span className="ml-2 text-[12px] font-normal text-[var(--wf-tertiary)]">
+                {summarizeHealth(accounts.map((a) => accountHealth(a, runtime[a.id]))).text}
+              </span>
+            </summary>
+            <div className="flex items-center justify-between gap-4">
+              <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                检查登录状态与额度（直连平台用量接口，检不到再探页面，绝不编造）；
+                未登录点「修复登录」，Google 被拦截 / Hark 点「Cookie 导入」。
+                额度剩余 ≤20% 会提醒，账号、登录态与额度四端自动同步。
+              </p>
+              <button type="button" disabled={healthChecking || accounts.length === 0}
+                onClick={async () => {
+                  setHealthChecking(true);
+                  try {
+                    const res = await window.museDesk.checkAllLoginStatus();
+                    for (const a of accounts) {
+                      await window.museDesk.refreshQuota(a.id).catch(() => undefined);
+                    }
+                    setFeedback(`健康检查完成：${res.checked} 个在线视图 · ${res.needsLogin} 个待登录 · ${res.sleeping} 个待机，额度已刷新`);
+                  } catch {
+                    setFeedback('健康检查失败，请重试');
+                  } finally { setHealthChecking(false); }
+                }}
+                className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium disabled:opacity-50">
+                {healthChecking ? '检查中…' : '一键检查全部'}
+              </button>
+            </div>
             {accounts.length === 0 ? (
               <p className="text-[13px] text-[var(--wf-secondary)] py-2">暂无账号。</p>
             ) : accounts.map((acct) => {
@@ -1557,6 +1392,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               const label = rt?.quotaLabel ?? acct.quotaLabel;
               const reason = diag?.reason ?? acct.quotaUnknownReason;
               const at = diag?.at || acct.quotaCheckedAt;
+              const health = accountHealth(acct, rt);
               return (
                 <div key={acct.id} className="flex items-start justify-between gap-4 py-2.5 border-t border-[var(--wf-hairline)] first:border-t-0">
                   <div className="min-w-0">
@@ -1578,12 +1414,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         : ''}
                       {diag?.detail ? ` · ${diag.detail}` : ''}
                     </p>
+                    <p className={`text-[12px] leading-relaxed mt-0.5 ${health.level === 'error' ? 'text-[var(--wf-flag)]' : health.level === 'warn' ? 'text-[var(--wf-warning)]' : 'text-[var(--wf-secondary)]'}`}>
+                      {health.level === 'ok' ? '健康' : health.issues.join(' · ')}
+                    </p>
                     {diag && diag.endpointsTried.length > 0 && (
                       <p className="text-[11px] leading-relaxed text-[var(--wf-tertiary)] mt-0.5 break-all font-mono">
                         已试：{diag.endpointsTried.join('  ')}
                       </p>
                     )}
                   </div>
+                  <span className="shrink-0 flex items-center gap-1.5">
+                  {(health.action === 'repair-login' || health.action === 'import-cookie') && onRepairLogin && (
+                    <button type="button"
+                      onClick={() => onRepairLogin(acct,
+                        health.action === 'import-cookie' || accountPlatform(acct) === 'hark'
+                          ? 'cookie' : 'login')}
+                      className="wf-press h-9 px-3.5 rounded-full bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium">
+                      {health.action === 'import-cookie' || accountPlatform(acct) === 'hark'
+                        ? 'Cookie 导入' : '修复登录'}
+                    </button>
+                  )}
                   <button type="button"
                     disabled={Boolean(quotaRefreshing[acct.id])}
                     onClick={() => {
@@ -1595,10 +1445,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="wf-press h-9 px-3.5 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
                     {quotaRefreshing[acct.id] ? '检测中…' : '重新检测'}
                   </button>
+                  </span>
                 </div>
               );
             })}
-          </section>
+          </details>
         </div>
         </div>
       </div>

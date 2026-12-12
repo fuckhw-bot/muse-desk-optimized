@@ -1,0 +1,1404 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AI Pro · NAS 网页端</title>
+<style>
+/* Design direction: 蓝白微信式操作台. 60% neutral, blue only for primary/
+   selected/key badges. Tokens per design_aesthetics + ui_layout_typography:
+   spacing 4-scale, radius 8/12/16/999 concentric, type 12/13/14/16/20/28,
+   tabular numbers, 44px hit areas, press scale .96, 150-220ms ease-out. */
+:root{color-scheme:light;
+ --bg:#eef2f7;--surface:#fff;--surface-2:#f5f8fc;--surface-3:#e8eff8;
+ --text:#17233a;--text-2:#51617a;--text-3:#7d8da6;--line:#dde6f0;
+ --accent:#1677ff;--accent-strong:#0f66e0;--accent-soft:#e3efff;
+ --ok:#12805c;--ok-soft:#e2f4ec;--warn:#b45309;--warn-soft:#fdf0dd;
+ --err:#c81e1e;--err-soft:#fde8e8;--info:#2563eb;--info-soft:#e3efff;
+ --r-s:8px;--r-m:12px;--r-l:16px;--r-xl:20px;--r-pill:999px;
+ --shadow-card:0 1px 3px rgba(23,35,58,.06),0 4px 16px rgba(23,35,58,.04);
+ --shadow-pop:0 8px 32px rgba(23,35,58,.16);
+ --shadow-modal:0 24px 64px rgba(23,35,58,.28);
+ --ease:cubic-bezier(.2,0,0,1)}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;
+ --bg:#10151d;--surface:#1a222f;--surface-2:#212b3a;--surface-3:#28344a;
+ --text:#edf2f9;--text-2:#a9b8cc;--text-3:#7d8da6;--line:#2c3a4f;
+ --accent:#4d9bff;--accent-strong:#7ab5ff;--accent-soft:#1d3357;
+ --ok:#4cc38a;--ok-soft:#14352a;--warn:#f5b04c;--warn-soft:#3d2c12;
+ --err:#ff8585;--err-soft:#3d1a1a;--info:#7ab5ff;--info-soft:#1d3357;
+ --shadow-card:0 1px 3px rgba(0,0,0,.3);--shadow-pop:0 8px 32px rgba(0,0,0,.45);
+ --shadow-modal:0 24px 64px rgba(0,0,0,.6)}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);
+ font:14px/1.6 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+ -webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+h1,h2,h3{text-wrap:balance;margin:0}
+p{text-wrap:pretty}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;
+ min-height:44px;padding:8px 14px;border-radius:var(--r-m);
+ transition:background-color .16s var(--ease),color .16s var(--ease),
+  transform .12s var(--ease),opacity .16s var(--ease)}
+button:active{transform:scale(.96)}
+button:disabled{opacity:.45;cursor:default;transform:none}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,
+a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn{background:var(--accent);color:#fff;font-weight:600}
+.btn:hover{background:var(--accent-strong)}
+.btn-ghost{border:1px solid var(--line);background:var(--surface);font-weight:500}
+.btn-ghost:hover{background:var(--surface-2)}
+.btn-danger{background:var(--err);color:#fff;font-weight:600}
+.btn-text{color:var(--accent-strong);font-weight:500;padding:8px 10px}
+.icon-btn{width:44px;height:44px;padding:0;display:inline-flex;align-items:center;
+ justify-content:center;border-radius:var(--r-pill);flex:none}
+.icon-btn:hover{background:var(--surface-3)}
+svg.ic{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;
+ stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg.ic.sm{width:17px;height:17px}
+input,select,textarea{width:100%;min-height:44px;padding:10px 12px;font:inherit;
+ color:var(--text);background:var(--surface);border:1px solid var(--line);
+ border-radius:var(--r-m)}
+textarea{min-height:96px;resize:vertical;font-family:ui-monospace,Menlo,Consolas,monospace;
+ font-size:12.5px;line-height:1.55}
+label{display:block;margin:16px 0 6px;font-weight:600;font-size:13px}
+label:first-child{margin-top:0}
+.small{font-size:12.5px;color:var(--text-2)}
+.muted{color:var(--text-2)} .faint{color:var(--text-3)}
+code{background:var(--surface-3);padding:1px 7px;border-radius:6px;word-break:break-all;
+ font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+[hidden]{display:none!important}
+
+/* ---- app frame: rail / main, bottom nav on mobile ---- */
+#app{display:grid;grid-template-columns:76px 1fr;height:100dvh}
+#rail{background:var(--surface);border-right:1px solid var(--line);
+ display:flex;flex-direction:column;align-items:center;padding:16px 8px;gap:6px}
+.logo{width:46px;height:46px;border-radius:14px;background:var(--accent);color:#fff;
+ display:flex;align-items:center;justify-content:center;font-weight:700;font-size:17px;
+ letter-spacing:-.5px;margin-bottom:14px;box-shadow:var(--shadow-card)}
+.nav-btn{width:60px;min-height:58px;padding:7px 0 5px;display:flex;flex-direction:column;
+ align-items:center;gap:3px;font-size:11.5px;color:var(--text-2);border-radius:var(--r-l);
+ position:relative}
+.nav-btn:hover{background:var(--surface-2)}
+.nav-btn.active{background:var(--accent-soft);color:var(--accent-strong);font-weight:600}
+.nav-btn.active::before{content:"";position:absolute;left:-8px;top:14px;bottom:14px;
+ width:3px;border-radius:3px;background:var(--accent)}
+.badge{position:absolute;top:4px;right:8px;min-width:18px;height:18px;padding:0 5px;
+ border-radius:var(--r-pill);background:var(--err);color:#fff;font-size:11px;
+ font-weight:700;display:flex;align-items:center;justify-content:center}
+#rail .spacer{flex:1}
+#rail .ver{font-size:11px;color:var(--text-3);text-align:center;line-height:1.5}
+main{display:flex;flex-direction:column;min-width:0;min-height:0}
+#topbar{display:flex;align-items:center;gap:12px;padding:14px 24px 10px}
+#topbar h1{font-size:20px;font-weight:700;letter-spacing:-.2px}
+#topbar .sub{font-size:12.5px;color:var(--text-2)}
+#topbar .grow{flex:1}
+.health-dot{width:9px;height:9px;border-radius:50%;background:var(--ok);flex:none}
+.health-dot.warn{background:var(--warn)} .health-dot.error{background:var(--err)}
+#content{flex:1;overflow-y:auto;padding:6px 24px 32px;min-height:0}
+.wrap{max-width:1080px;margin:0 auto}
+#bottom-nav{display:none}
+
+/* ---- cards / lists ---- */
+.card{background:var(--surface);border-radius:var(--r-l);box-shadow:var(--shadow-card);
+ padding:18px 20px;margin:0 0 16px}
+.card h2{font-size:16px;font-weight:650;margin-bottom:4px}
+.card h3{font-size:14px;font-weight:650}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.grid{display:grid;gap:16px}
+.grid.stats{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.grid.two{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.stat{background:var(--surface);border-radius:var(--r-l);box-shadow:var(--shadow-card);
+ padding:16px 18px}
+.stat .num{font-size:28px;font-weight:700;letter-spacing:-.5px;line-height:1.2}
+.stat .lbl{font-size:12.5px;color:var(--text-2)}
+.tag{display:inline-flex;align-items:center;padding:1px 8px;border-radius:var(--r-pill);
+ font-size:11.5px;font-weight:600;background:var(--surface-3);color:var(--text-2)}
+.tag.ok{background:var(--ok-soft);color:var(--ok)}
+.tag.warn{background:var(--warn-soft);color:var(--warn)}
+.tag.err{background:var(--err-soft);color:var(--err)}
+.tag.info{background:var(--info-soft);color:var(--info)}
+.notice{border-radius:var(--r-m);padding:12px 14px;margin:12px 0;font-size:13px}
+.notice.warn{background:var(--warn-soft);color:var(--warn)}
+.notice.ok{background:var(--ok-soft);color:var(--ok)}
+.notice.err{background:var(--err-soft);color:var(--err)}
+.notice.info{background:var(--info-soft);color:var(--text)}
+.kv{display:grid;grid-template-columns:118px 1fr;gap:6px 14px;margin:10px 0}
+.kv dt{color:var(--text-2)} .kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.bar{height:8px;border-radius:var(--r-pill);background:var(--surface-3);overflow:hidden}
+.bar>i{display:block;height:100%;border-radius:var(--r-pill);background:var(--accent);
+ transition:width .18s var(--ease)}
+.bar.low>i{background:var(--warn)} .bar.crit>i{background:var(--err)}
+
+/* messages */
+.msg-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
+@media(min-width:1024px){.msg-layout{grid-template-columns:400px minmax(0,1fr)}}
+.search{display:flex;align-items:center;gap:8px;background:var(--surface);
+ border:1px solid var(--line);border-radius:var(--r-pill);padding:0 8px 0 16px;margin-bottom:12px}
+.search input{border:0;background:transparent;padding-left:0;min-height:44px}
+.search input:focus-visible{outline:none}
+.search:focus-within{outline:2px solid var(--accent);outline-offset:1px}
+.chips{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.chip{min-height:36px;padding:5px 14px;border-radius:var(--r-pill);
+ border:1px solid var(--line);background:var(--surface);font-size:13px;color:var(--text-2)}
+.chip.active{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.account-list{background:var(--surface);border-radius:var(--r-l);
+ box-shadow:var(--shadow-card);overflow:hidden}
+.account-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;
+ content-visibility:auto;contain-intrinsic-size:auto 72px;
+ padding:13px 16px;min-height:72px;border-radius:0;position:relative}
+.account-row+.account-row{border-top:1px solid var(--line)}
+.account-row:hover{background:var(--surface-2)}
+.account-row.selected{background:var(--accent-soft)}
+.account-row.selected::before{content:"";position:absolute;left:0;top:0;bottom:0;
+ width:3px;background:var(--accent)}
+.avatar{width:48px;height:48px;border-radius:14px;color:#fff;font-weight:700;
+ font-size:19px;display:flex;align-items:center;justify-content:center;flex:none;
+ position:relative}
+.avatar .dot{position:absolute;right:-2px;bottom:-2px;width:13px;height:13px;
+ border-radius:50%;border:2.5px solid var(--surface);background:var(--text-3)}
+.avatar .dot.ok{background:var(--ok)} .avatar .dot.warn{background:var(--warn)}
+.avatar .dot.err{background:var(--err)}
+.acct-main{flex:1;min-width:0}
+.acct-name{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acct-sub{font-size:12.5px;color:var(--text-2);white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis;margin-top:1px}
+.acct-sub.warn{color:var(--warn)} .acct-sub.err{color:var(--err)}
+.acct-side{text-align:right;flex:none;display:flex;flex-direction:column;
+ align-items:flex-end;gap:4px}
+.acct-time{font-size:11.5px;color:var(--text-3)}
+.empty{padding:44px 24px;text-align:center;color:var(--text-2)}
+.empty .big{font-size:16px;font-weight:650;color:var(--text);margin-bottom:6px}
+.detail-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));
+ gap:8px;margin-top:14px}
+.detail-actions button{border:1px solid var(--line);background:var(--surface-2);
+ display:flex;align-items:center;justify-content:center;gap:7px;font-weight:500}
+.detail-actions button:hover{background:var(--surface-3)}
+.detail-actions button.primary{background:var(--accent);border-color:var(--accent);
+ color:#fff;font-weight:600}
+.quota-window{margin:12px 0}
+.quota-window .head{display:flex;justify-content:space-between;gap:12px;
+ font-size:13px;margin-bottom:6px}
+
+/* platforms */
+.platform-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.platform-card{background:var(--surface);border-radius:var(--r-l);
+ box-shadow:var(--shadow-card);padding:18px 16px;text-align:left;min-height:118px;
+ display:flex;flex-direction:column;gap:8px;
+ transition:background-color .16s var(--ease)}
+.platform-card:hover{background:var(--surface-2)}
+.platform-card .avatar{width:42px;height:42px;font-size:17px;border-radius:12px}
+.platform-card .name{font-weight:650}
+.platform-card .hint{font-size:12px;color:var(--text-3)}
+.pick-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+.pick{min-height:52px;border:1px solid var(--line);border-radius:var(--r-m);
+ display:flex;align-items:center;gap:8px;padding:8px 10px;font-weight:550;background:var(--surface)}
+.pick .avatar{width:30px;height:30px;border-radius:9px;font-size:13px}
+.pick.active{border-color:var(--accent);background:var(--accent-soft);
+ color:var(--accent-strong)}
+
+/* health / alerts / ends */
+.check-row,.alert-row{display:flex;gap:12px;align-items:flex-start;padding:12px 0}
+.check-row+.check-row,.alert-row+.alert-row{border-top:1px solid var(--line)}
+.status-ic{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;
+ justify-content:center;flex:none;background:var(--ok-soft);color:var(--ok)}
+.status-ic.warn{background:var(--warn-soft);color:var(--warn)}
+.status-ic.error,.status-ic.err{background:var(--err-soft);color:var(--err)}
+.status-ic.info{background:var(--info-soft);color:var(--info)}
+.check-row .grow,.alert-row .grow{flex:1;min-width:0}
+.end-card{display:flex;gap:12px;align-items:flex-start}
+.end-card .avatar{width:44px;height:44px;font-size:15px}
+
+/* chat */
+#chat-view{display:flex;flex-direction:column;height:100%;min-height:0}
+.chat-head{display:flex;align-items:center;gap:10px;padding:10px 16px;
+ background:var(--surface);border-bottom:1px solid var(--line)}
+.chat-head .avatar{width:40px;height:40px;border-radius:12px;font-size:16px}
+.chat-head .grow{flex:1;min-width:0}
+.chat-head .name{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-head .sub{font-size:12px;color:var(--text-2);white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis}
+.chat-frame-wrap{flex:1;position:relative;min-height:0;background:var(--surface)}
+#chat-frame{position:absolute;inset:0;width:100%;height:100%;border:0}
+.chat-loading{position:absolute;inset:0;display:flex;flex-direction:column;gap:12px;
+ align-items:center;justify-content:center;background:var(--surface-2);
+ color:var(--text-2);z-index:2}
+.spinner{width:34px;height:34px;border-radius:50%;border:3px solid var(--surface-3);
+ border-top-color:var(--accent);animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.chat-banner{padding:10px 16px;background:var(--warn-soft);color:var(--warn);
+ font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+
+/* modal / toast / lock */
+#overlay{position:fixed;inset:0;background:rgba(10,18,32,.48);z-index:40;
+ display:flex;align-items:flex-end;justify-content:center;padding:0;
+ opacity:0;transition:opacity .2s var(--ease)}
+#overlay.show{opacity:1}
+.sheet{background:var(--surface);width:min(640px,100%);max-height:92dvh;overflow-y:auto;
+ border-radius:var(--r-xl) var(--r-xl) 0 0;padding:22px 22px 28px;
+ box-shadow:var(--shadow-modal);transform:translateY(8px);
+ transition:transform .18s var(--ease)}
+#overlay.show .sheet{transform:none}
+@media(min-width:720px){#overlay{align-items:center;padding:24px}
+ .sheet{border-radius:var(--r-xl)}}
+.sheet h2{font-size:18px;font-weight:700;margin-bottom:4px}
+.sheet .close-row{display:flex;align-items:flex-start;gap:12px}
+.sheet .close-row .grow{flex:1}
+.menu-list{display:flex;flex-direction:column;margin-top:8px}
+.menu-list button{display:flex;align-items:center;gap:12px;text-align:left;
+ padding:12px 10px;border-radius:var(--r-m);font-weight:500}
+.menu-list button:hover{background:var(--surface-2)}
+.menu-list button.danger{color:var(--err)}
+#toast{position:fixed;left:50%;bottom:96px;transform:translate(-50%,12px);z-index:60;
+ background:var(--text);color:var(--bg);padding:11px 18px;border-radius:var(--r-pill);
+ font-size:13.5px;font-weight:550;box-shadow:var(--shadow-pop);opacity:0;
+ pointer-events:none;transition:opacity .2s var(--ease),transform .2s var(--ease);
+ max-width:min(92vw,560px);text-align:center}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#lock{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;
+ align-items:center;justify-content:center;padding:20px}
+.lock-card{background:var(--surface);border-radius:var(--r-xl);box-shadow:var(--shadow-pop);
+ padding:34px 30px;width:min(420px,100%);text-align:center}
+.lock-card .logo{margin:0 auto 16px;width:58px;height:58px;font-size:21px;border-radius:17px}
+.lock-card h1{font-size:21px;margin-bottom:6px}
+.lock-card input{text-align:center;font-size:16px;margin-top:18px}
+.lock-card .btn{width:100%;margin-top:12px;min-height:48px}
+.token-big{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:16px;
+ letter-spacing:.4px;padding:13px}
+details.card summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}
+details.card summary::-webkit-details-marker{display:none}
+details.card summary h2{margin:0}
+.check-line{display:flex;align-items:center;gap:8px;font-weight:400;margin:10px 0;
+ min-height:44px}
+.check-line input{width:auto;min-height:0}
+ol.steps{margin:8px 0;padding-left:22px} ol.steps li{margin:5px 0}
+
+@media(max-width:760px){
+ #app{grid-template-columns:1fr}
+ #rail{display:none}
+ #topbar{padding:12px 16px 8px}
+ #content{padding:4px 14px 96px}
+ .card{padding:16px}
+ #bottom-nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:30;
+  background:var(--surface);border-top:1px solid var(--line);
+  padding:6px 10px calc(6px + env(safe-area-inset-bottom))}
+ #bottom-nav .nav-btn{flex:1;width:auto}
+ #bottom-nav .nav-btn.active::before{display:none}
+ .kv{grid-template-columns:96px 1fr}
+ #toast{bottom:104px}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/></symbol>
+<symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3.5 20c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5M16 5.2a3.5 3.5 0 0 1 0 6.1M17.8 15.4c1.6.7 2.6 2.2 2.9 4.6"/></symbol>
+<symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5Z"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c.8-3.8 3.8-6 7.5-6s6.7 2.2 7.5 6"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5"/></symbol>
+<symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.5 6.5a4.5 4.5 0 0 1 5.9-4.2L17 5.7l1.6 2.8 3.8-.6a4.5 4.5 0 0 1-5.9 4.6L8 21.1a2.1 2.1 0 0 1-3-3l8.6-8.5a4.5 4.5 0 0 1 .9-3.1Z"/></symbol>
+<symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M19 13.5V20a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h6.5"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="m14.5 5.5-6.5 6.5 6.5 6.5"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12.5 5 5 10-11"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5 22 20H2Z"/><path d="M12 10v4.5M12 17.2v.3"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 5.8v5.4c0 4.6 3 7.9 7 9.8 4-1.9 7-5.2 7-9.8V5.8Z"/><path d="m9 11.8 2.2 2.2 4-4.2"/></symbol>
+<symbol id="i-sync" viewBox="0 0 24 24"><path d="M20 8A8 8 0 0 0 5.6 5.6L4 7M4 3v4h4M4 16a8 8 0 0 0 14.4 2.4L20 17M20 21v-4h-4"/></symbol>
+<symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 14a8 8 0 1 1 16 0"/><path d="m12 14 4.5-4.5M3 18h18"/></symbol>
+<symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></symbol>
+<symbol id="i-cookie" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r=".6"/><circle cx="14.5" cy="14" r=".6"/><circle cx="10" cy="15.5" r=".6"/><circle cx="15" cy="8.5" r=".6"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24"><path d="M16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1 1-4Z"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 3h-15ZM10 21a2.2 2.2 0 0 0 4 0"/></symbol>
+</defs></svg>
+
+<div id="lock" hidden>
+ <div class="lock-card">
+  <div class="logo">AI</div>
+  <h1>AI Pro · NAS 网页端</h1>
+  <p class="muted">输入与手机 / 桌面三端相同的访问令牌，<br>即可管理账号、聊天与额度。</p>
+  <input id="lock_token" type="password" autocomplete="off" spellcheck="false"
+   placeholder="访问令牌" aria-label="访问令牌">
+  <button type="button" class="btn" id="lock_unlock">进入</button>
+  <p id="lock_msg" class="small" role="status" aria-live="polite"></p>
+  <p class="small faint">令牌只保存在本标签页 sessionStorage，并换取一个 HttpOnly 会话 Cookie 供聊天代理使用；不会发往任何第三方。</p>
+ </div>
+</div>
+
+<div id="app">
+ <aside id="rail" aria-label="主导航">
+  <div class="logo" aria-hidden="true">AI</div>
+  <button type="button" class="nav-btn active" data-tab="messages"><svg class="ic"><use href="#i-chat"/></svg>消息<span class="badge" data-badge hidden></span></button>
+  <button type="button" class="nav-btn" data-tab="contacts"><svg class="ic"><use href="#i-contacts"/></svg>平台</button>
+  <button type="button" class="nav-btn" data-tab="discover"><svg class="ic"><use href="#i-compass"/></svg>发现<span class="badge" data-badge hidden></span></button>
+  <button type="button" class="nav-btn" data-tab="me"><svg class="ic"><use href="#i-user"/></svg>我</button>
+  <div class="spacer"></div>
+  <div class="ver">AI Pro<br>__VERSION__</div>
+ </aside>
+
+ <main>
+  <div id="main-view">
+   <header id="topbar">
+    <div>
+     <h1 id="page-title">消息</h1>
+     <div class="sub"><span class="health-dot" id="health-dot" style="display:inline-block;vertical-align:middle;margin-right:6px"></span><span id="page-sub">NAS 网页端 · 四端同步中枢 · 正常运行</span></div>
+    </div>
+    <div class="grow"></div>
+    <button type="button" class="btn-ghost" id="refresh-all"><svg class="ic sm" style="vertical-align:-3px"><use href="#i-gauge"/></svg> 刷新全部额度</button>
+    <button type="button" class="btn" id="add-account-top"><svg class="ic sm" style="vertical-align:-3px"><use href="#i-plus"/></svg> 添加账号</button>
+   </header>
+
+   <div id="content">
+   <!-- 消息 -->
+   <section id="tab-messages" class="wrap">
+    <div id="alert-strip"></div>
+    <div class="msg-layout">
+     <div>
+      <div class="search"><svg class="ic sm"><use href="#i-search"/></svg>
+       <input id="search" type="search" placeholder="搜索账号 / 平台 / 备注" aria-label="搜索账号"></div>
+      <div class="chips" role="group" aria-label="筛选">
+       <button type="button" class="chip active" data-filter="all">全部</button>
+       <button type="button" class="chip" data-filter="alert">有提醒</button>
+       <button type="button" class="chip" data-filter="nocookie">未导入 Cookie</button>
+       <button type="button" class="chip" data-filter="low">额度低</button>
+      </div>
+      <div class="account-list" id="account-list" aria-live="polite"></div>
+     </div>
+     <div id="account-detail"></div>
+    </div>
+   </section>
+
+   <!-- 平台 / 通讯录 -->
+   <section id="tab-contacts" class="wrap" hidden>
+    <div class="card">
+     <h2>添加平台账号</h2>
+     <p class="muted">每个账号像一位联系人：独立 Cookie、独立聊天、独立额度。点平台即可添加，可重复添加同一平台的多个账号。</p>
+     <div class="platform-grid" id="platform-grid" style="margin-top:14px"></div>
+    </div>
+    <div class="card">
+     <h2>账号清单导入 / 导出</h2>
+     <p class="muted">导出只含平台、名称、备注与网址，<b>不含 Cookie</b>（Cookie 是登录凭据，不进导出文件）。导入后需逐个重新导入 Cookie。</p>
+     <div class="row">
+      <button type="button" class="btn-ghost" id="export-accounts">导出清单 JSON</button>
+      <button type="button" class="btn-ghost" id="import-accounts-btn">导入清单 JSON</button>
+      <input type="file" id="import-accounts-file" accept="application/json,.json" hidden>
+     </div>
+     <p id="import-msg" class="small" role="status" aria-live="polite"></p>
+    </div>
+   </section>
+
+   <!-- 发现 / 数据总览 -->
+   <section id="tab-discover" class="wrap" hidden>
+    <div class="grid stats" id="stat-grid"></div>
+    <div style="height:16px"></div>
+    <div class="grid two">
+     <section class="card">
+      <h2>四端同步中枢</h2>
+      <p class="muted">Android、Windows、macOS 三端经 NAS 同步<b>客户端加密</b>文件；本页是第四端（NAS 网页端）。NAS 看不到同步明文，也分不清是哪一端最后上传。</p>
+      <div id="ends-list"></div>
+      <dl class="kv">
+       <dt>同步文件</dt><dd id="sync-blob-txt">__BLOB__</dd>
+       <dt>NAS 地址</dt><dd><code id="server_addr">（本页地址）</code></dd>
+       <dt>服务版本</dt><dd>__VERSION__ · 端口 __PORT__ · 已运行 __UPTIME__ 秒</dd>
+      </dl>
+      <div class="row">
+       <button type="button" class="btn-ghost" id="copy_addr">复制 NAS 地址</button>
+       <button type="button" class="btn-ghost" id="refresh-overview">刷新总览</button>
+      </div>
+      <ol class="steps small">
+       <li>打开同步设置：桌面「设置 → 备份与同步」；安卓「发现 → NAS 同步与备份 → 同步设置」。</li>
+       <li>NAS 地址填上方地址，访问令牌三端填同一个，同步密码自己定一串 8 位以上（三端同一个）。</li>
+       <li>点「保存并立即同步」，看到「已同步」就完成了。之后自动同步。</li>
+      </ol>
+      <p class="small faint">注意：本页添加的账号保存在 NAS 本地（accounts.json），不会自动并入三端加密同步文件——NAS 解不开那个文件。换设备时用「平台 → 导出清单」迁移清单，再逐个导入 Cookie。</p>
+     </section>
+     <section class="card">
+      <h2>健康检查</h2>
+      <p class="muted">服务、令牌、同步文件、账号、额度提醒、代理与存储。</p>
+      <div id="health-list"></div>
+      <div class="row">
+       <button type="button" class="btn" id="health-run">重新检查</button>
+       <button type="button" class="btn-ghost" id="health-deep">深度检测（含代理真实出站）</button>
+      </div>
+      <p id="health-msg" class="small" role="status" aria-live="polite"></p>
+     </section>
+    </div>
+    <section class="card">
+     <h2>额度与登录提醒</h2>
+     <p class="muted">额度低、登录失效、Cookie 过期、额度数据过期都会出现在这里。阈值在「我 → 提醒设置」调整。</p>
+     <div id="alerts-list"></div>
+    </section>
+    <section class="card">
+     <h2>各账号额度</h2>
+     <div id="quota-overview"></div>
+    </section>
+   </section>
+
+   <!-- 我 / 设置中心 -->
+   <section id="tab-me" class="wrap" hidden>
+    <div class="card" style="display:flex;gap:16px;align-items:center">
+     <div class="avatar" style="width:60px;height:60px;font-size:23px;background:var(--accent)">AI</div>
+     <div style="flex:1;min-width:0">
+      <h2 style="font-size:19px">AI Pro · NAS 网页端</h2>
+      <p class="muted" id="me-summary">四端同步中枢 + 多账号网页客户端</p>
+     </div>
+     <span class="tag info">版本 __VERSION__</span>
+    </div>
+    <div class="grid two">
+     <section class="card">
+      <h2>访问令牌</h2>
+      <p class="muted">状态：<span id="token_status_text">__TOKEN_TXT__</span></p>
+      <div id="setup-section" hidden>
+       <div class="notice warn">还没有设置访问令牌。未设置期间局域网内任何设备都能访问账号功能，请尽快设置，且不要把 __PORT__ 端口映射到公网。下面已自动生成一个，先复制保存再点「保存令牌」。</div>
+       <label for="generated_token">你的访问令牌（保存后本页不会再显示）</label>
+       <input id="generated_token" class="token-big" autocomplete="off" spellcheck="false" placeholder="正在生成…">
+       <div class="row">
+        <button type="button" class="btn-ghost" id="copy_generated">复制令牌</button>
+        <button type="button" class="btn" id="save_generated_token">保存令牌</button>
+        <button type="button" class="btn-text" id="generate_token">换一个</button>
+       </div>
+       <p id="setup_msg" class="small" role="status" aria-live="polite"></p>
+       <div id="setup_done" class="notice ok" hidden>令牌已保存。接下来在 AI Pro 三端各填一次 NAS 地址与同一令牌，点「保存并立即同步」。</div>
+      </div>
+      <div id="token-set-note" hidden>
+       <p class="small muted">出于安全，本页不会显示已有令牌，也不能在这里覆盖它。忘了令牌：到飞牛「系统设置 → 应用设置 → AI Pro 同步」重置，再同步更新三端与本页。</p>
+      </div>
+      <label for="access_token">本页使用的访问令牌</label>
+      <input id="access_token" type="password" autocomplete="off" spellcheck="false" placeholder="填入与 AI Pro 三端相同的令牌">
+      <div class="row">
+       <button type="button" class="btn" id="save_token_session">验证令牌</button>
+       <button type="button" class="btn-ghost" id="clear_token">清除并锁定</button>
+       <label class="check-line" style="margin:0"><input type="checkbox" id="show_token"> 显示令牌</label>
+      </div>
+      <p id="token_msg" class="small" role="status" aria-live="polite"></p>
+      <p class="small faint">令牌只保存在本标签页 sessionStorage，关掉标签页即清除；它只作为 Authorization 头发送给本服务。</p>
+     </section>
+
+     <section class="card">
+      <h2>提醒设置</h2>
+      <label for="alert-threshold">额度剩余低于此百分比时提醒（%）</label>
+      <input id="alert-threshold" type="number" min="0" max="90" step="1">
+      <label for="alert-stale">额度数据超过多少小时未刷新算过期</label>
+      <input id="alert-stale" type="number" min="1" max="720" step="1">
+      <div class="row">
+       <button type="button" class="btn" id="save-alert-settings">保存提醒设置</button>
+       <button type="button" class="btn-ghost" id="enable-notifications"><svg class="ic sm" style="vertical-align:-3px"><use href="#i-bell"/></svg> 开启浏览器通知</button>
+      </div>
+      <p id="alert-settings-msg" class="small" role="status" aria-live="polite"></p>
+      <p class="small faint">浏览器通知只在本页打开且已授权时弹出（刷新额度后检查）；关掉页面不会推送。NAS 本身不做后台推送。</p>
+     </section>
+    </div>
+
+    <details class="card" id="proxy-details">
+     <summary><h2>本应用代理 / 机场（一般不用管）</h2><span class="tag">仅本应用</span></summary>
+     <p class="small muted" style="margin-top:10px">聊天代理与额度请求都经这里出站；不影响 NAS 系统与其他应用。代理配置有问题时聊天会明确报错，不会偷偷直连泄露 NAS 的 IP。</p>
+     <p id="proxy_status_text" class="small" role="status" aria-live="polite">加载代理状态中…</p>
+     <label for="mode">模式</label>
+     <select id="mode">
+      <option value="none">不用代理（直连）</option>
+      <option value="socks5">SOCKS5 代理</option>
+      <option value="http">HTTP 代理</option>
+      <option value="subscription">机场订阅（需 sing-box 核心）</option>
+     </select>
+     <label for="proxy_url">SOCKS5 / HTTP 代理地址（如 socks5://127.0.0.1:7890）</label>
+     <input id="proxy_url" autocomplete="off" spellcheck="false" placeholder="socks5://user:pass@host:port（已保存时留空=保留原值）">
+     <label class="check-line"><input type="checkbox" id="clear_proxy_url"> 清除已保存的代理地址</label>
+     <label for="subscription_url">机场订阅链接（Clash / sing-box / base64）</label>
+     <input id="subscription_url" autocomplete="off" spellcheck="false" placeholder="https://…（已保存时留空=保留原值）">
+     <label class="check-line"><input type="checkbox" id="clear_subscription_url"> 清除已保存的订阅链接</label>
+     <label for="core_path">sing-box 核心路径（订阅节点走流量必需；SOCKS5/HTTP 不需要）</label>
+     <input id="core_path" autocomplete="off" spellcheck="false" placeholder="/vol1/…/sing-box">
+     <label for="selected_node">节点</label>
+     <select id="selected_node"><option value="">暂无节点（先刷新订阅）</option></select>
+     <div class="row">
+      <button type="button" class="btn" id="save_proxy">保存设置</button>
+      <button type="button" class="btn-ghost" id="refresh_sub">刷新订阅</button>
+      <button type="button" class="btn-ghost" id="check_proxy">连通性检测</button>
+     </div>
+     <p id="msg" class="small" role="status" aria-live="polite"></p>
+     <p class="small faint">SOCKS5/HTTP 由本服务直接实现出站；订阅里的 ss/vmess/trojan/vless 只负责解析与列出，真正走流量需要你提供 sing-box 二进制路径，本服务以本地 SOCKS5（127.0.0.1:__CORE_PORT__）拉起它，仅供本应用。已保存的密钥不会回显。</p>
+    </details>
+
+    <section class="card">
+     <h2>安全与能力边界（先说清）</h2>
+     <ul class="small muted" style="margin:8px 0;padding-left:20px">
+      <li>导入的 Cookie 保存在 NAS 应用数据目录 <code>accounts.json</code>（0600），是登录凭据：只用于本服务代理聊天与查额度，永不回显到浏览器、永不进日志与导出文件。</li>
+      <li>聊天经 NAS 反向代理：上游 Cookie 只在 NAS 与平台之间，浏览器拿不到；不同账号 Cookie 隔离。本地存储按账号命名空间隔离（尽力而为）。</li>
+      <li>通行密钥（Passkey）、OAuth 弹窗登录大概率无法在代理页完成；可靠方式是浏览器登录后导入 Cookie，或邮箱/密码在代理页试登。</li>
+      <li>平台可能对 NAS / 代理出口 IP 做风控验证（403/验证码），换节点或重新导入 Cookie 后重试。</li>
+      <li>本服务是局域网明文 HTTP：不要把 __PORT__ 映射到公网；外网请走 VPN / FN Connect / 反向代理 HTTPS。</li>
+     </ul>
+    </section>
+   </section>
+   </div>
+  </div>
+
+  <!-- 聊天 -->
+  <div id="chat-view" hidden>
+   <div class="chat-head">
+    <button type="button" class="icon-btn" id="chat-back" aria-label="返回消息列表"><svg class="ic"><use href="#i-back"/></svg></button>
+    <div class="avatar" id="chat-avatar">A</div>
+    <div class="grow">
+     <div class="name" id="chat-name">账号</div>
+     <div class="sub" id="chat-sub"></div>
+    </div>
+    <button type="button" class="icon-btn" id="chat-quota" aria-label="刷新额度" title="刷新额度"><svg class="ic"><use href="#i-gauge"/></svg></button>
+    <button type="button" class="icon-btn" id="chat-repair" aria-label="修复登录" title="修复登录"><svg class="ic"><use href="#i-wrench"/></svg></button>
+    <button type="button" class="icon-btn" id="chat-cookie" aria-label="导入 Cookie" title="导入 Cookie"><svg class="ic"><use href="#i-cookie"/></svg></button>
+    <button type="button" class="icon-btn" id="chat-reload" aria-label="重新加载" title="重新加载"><svg class="ic"><use href="#i-refresh"/></svg></button>
+    <button type="button" class="icon-btn" id="chat-official" aria-label="在官网打开（浏览器自身登录，不隔离）" title="官网打开"><svg class="ic"><use href="#i-external"/></svg></button>
+   </div>
+   <div class="chat-banner" id="chat-banner" hidden></div>
+   <div class="chat-frame-wrap">
+    <div class="chat-loading" id="chat-loading"><div class="spinner"></div><div>正在经 NAS 打开账号…</div></div>
+    <iframe id="chat-frame" title="账号聊天" referrerpolicy="no-referrer"></iframe>
+   </div>
+  </div>
+ </main>
+</div>
+
+<nav id="bottom-nav" aria-label="主导航">
+ <button type="button" class="nav-btn active" data-tab="messages"><svg class="ic"><use href="#i-chat"/></svg>消息<span class="badge" data-badge hidden></span></button>
+ <button type="button" class="nav-btn" data-tab="contacts"><svg class="ic"><use href="#i-contacts"/></svg>平台</button>
+ <button type="button" class="nav-btn" data-tab="discover"><svg class="ic"><use href="#i-compass"/></svg>发现<span class="badge" data-badge hidden></span></button>
+ <button type="button" class="nav-btn" data-tab="me"><svg class="ic"><use href="#i-user"/></svg>我</button>
+</nav>
+
+<div id="overlay" hidden><div class="sheet" role="dialog" aria-modal="true" id="sheet"></div></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+"use strict";
+const TOKEN_SET = __TOKEN_SET__;
+const SERVICE_PORT = __PORT__;
+const $ = id => document.getElementById(id);
+const SESSION_KEY = "ai-pro-sync-token";
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const icon = (name, cls) => `<svg class="ic ${cls||""}"><use href="#i-${name}"/></svg>`;
+let state = {accounts:[], platforms:[], alerts:[], settings:{}, overview:null,
+             selected:null, filter:"all", query:"", chatId:null, health:null};
+try {
+  const q = new URLSearchParams(location.search);
+  if (q.get("token")) { sessionStorage.setItem(SESSION_KEY, q.get("token"));
+    history.replaceState(null, "", location.pathname); }
+} catch (e) {}
+const tokenValue = () => { try { return sessionStorage.getItem(SESSION_KEY) || ""; }
+  catch (e) { return $("access_token").value.trim(); } };
+function setToken(t) { try { t ? sessionStorage.setItem(SESSION_KEY, t)
+  : sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
+  $("access_token").value = t || ""; }
+let toastTimer = null;
+function toast(text) { const el = $("toast"); el.textContent = text;
+  el.classList.add("show"); clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 3200); }
+async function copyText(text, done) {
+  try {
+    if (navigator.clipboard && window.isSecureContext)
+      await navigator.clipboard.writeText(text);
+    else { const ta = document.createElement("textarea"); ta.value = text;
+      ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      document.execCommand("copy"); ta.remove(); }
+    toast(done);
+  } catch (e) { toast("复制失败，请长按/选中手动复制。"); }
+}
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  if (tokenValue()) headers["Authorization"] = "Bearer " + tokenValue();
+  let r;
+  try { r = await fetch(path, {method: opts.method || "GET", headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined}); }
+  catch (e) { throw new Error("无法连接 NAS 服务，请确认地址可达"); }
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { showLock("令牌不正确或会话已过期，请重新输入。");
+    throw new Error(data.error || "需要访问令牌"); }
+  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  return data;
+}
+async function ensureSession() {
+  const headers = {"Content-Type": "application/json"};
+  const r = await fetch("/api/session", {method: "POST", headers,
+    body: JSON.stringify({token: tokenValue()})});
+  if (!r.ok) { const d = await r.json().catch(() => ({}));
+    throw new Error(d.error || "会话建立失败"); }
+}
+function showLock(msg) { if (!TOKEN_SET) return;
+  $("lock").hidden = false; if (msg) $("lock_msg").textContent = msg;
+  setTimeout(() => $("lock_token").focus(), 50); }
+function hideLock() { $("lock").hidden = true; $("lock_msg").textContent = ""; }
+
+/* ---------- formatting ---------- */
+function fmtTime(iso) { if (!iso) return "";
+  const d = new Date(iso); if (isNaN(d)) return "";
+  const today = new Date(); const sameDay = d.toDateString() === today.toDateString();
+  return sameDay ? d.toTimeString().slice(0,5)
+    : (d.getMonth()+1) + "/" + d.getDate(); }
+function fmtReset(iso) { if (!iso) return "";
+  const d = new Date(iso); if (isNaN(d)) return String(iso);
+  return (d.getMonth()+1) + "/" + d.getDate() + " " + d.toTimeString().slice(0,5) + " 重置"; }
+function quotaOf(a) { return a.quota || null; }
+function accountAlerts(id) { return state.alerts.filter(x => x.account_id === id); }
+function worstLevel(id) { const list = accountAlerts(id);
+  if (list.some(x => x.level === "error")) return "err";
+  if (list.some(x => x.level === "warn")) return "warn"; return ""; }
+function quotaSubtitle(a) {
+  if (!a.has_cookies) return {text:"未导入 Cookie · 点右侧菜单导入后可聊天查额度", cls:"warn"};
+  const q = quotaOf(a);
+  if (!q) return {text:"额度未知 · 点「刷新全部额度」或账号菜单刷新", cls:""};
+  const cls = q.status === "unauthorized" || q.status === "blocked" ? "err"
+    : q.status === "ok" ? "" : "warn";
+  let text = q.summary || "额度未知";
+  const reset = (q.windows || []).map(w => w.resets_at).filter(Boolean)[0];
+  if (reset && q.status === "ok") text += " · " + fmtReset(reset);
+  return {text, cls};
+}
+function minRemaining(a) { const q = quotaOf(a); if (!q) return null;
+  const vals = (q.windows || []).map(w => w.remaining_percent)
+    .filter(v => v !== null && v !== undefined);
+  return vals.length ? Math.min(...vals) : null; }
+function avatarHtml(a, cls) {
+  const letter = esc((a.name || a.platform_label || "A").trim().slice(0,1).toUpperCase());
+  const lvl = worstLevel(a.id);
+  const dot = !a.has_cookies ? "warn" : lvl || "ok";
+  return `<div class="avatar ${cls||""}" style="background:${esc(a.color)}">${letter}` +
+    `<span class="dot ${dot}"></span></div>`;
+}
+
+/* ---------- rendering ---------- */
+const TAB_TITLES = {messages:"消息", contacts:"平台", discover:"发现", me:"我"};
+function switchTab(tab) {
+  document.querySelectorAll("[data-tab]").forEach(b =>
+    b.classList.toggle("active", b.dataset.tab === tab));
+  ["messages","contacts","discover","me"].forEach(t =>
+    $("tab-" + t).hidden = t !== tab);
+  $("page-title").textContent = TAB_TITLES[tab];
+  $("content").scrollTop = 0;
+  if (tab === "contacts") renderPlatforms();
+  if (tab === "discover") renderDiscover();
+}
+document.querySelectorAll("[data-tab]").forEach(b =>
+  b.addEventListener("click", () => switchTab(b.dataset.tab)));
+
+function renderBadges() {
+  const n = state.alerts.filter(x => x.level !== "info").length;
+  document.querySelectorAll("[data-badge]").forEach(b => {
+    b.hidden = !n; b.textContent = n > 99 ? "99+" : n; });
+}
+function renderAlertStrip() {
+  const bad = state.alerts.filter(x => x.level !== "info");
+  $("alert-strip").innerHTML = bad.length ?
+    `<div class="notice ${bad.some(x=>x.level==="error")?"err":"warn"}" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      ${icon("alert","sm")}<span style="flex:1">${bad.length} 条额度/登录提醒：${esc(bad[0].account_name)} ${esc(bad[0].message)}</span>
+      <button type="button" class="btn-text" id="goto-alerts">查看处理</button></div>` : "";
+  const go = $("goto-alerts");
+  if (go) go.addEventListener("click", () => switchTab("discover"));
+}
+function filteredAccounts() {
+  return state.accounts.filter(a => {
+    if (state.query && !(a.name + a.platform_label + a.note)
+        .toLowerCase().includes(state.query)) return false;
+    if (state.filter === "alert") return accountAlerts(a.id)
+      .some(x => x.level !== "info");
+    if (state.filter === "nocookie") return !a.has_cookies;
+    if (state.filter === "low") { const m = minRemaining(a);
+      return m !== null && m <= (state.settings.quota_alert_remaining_percent ?? 20); }
+    return true;
+  });
+}
+function renderAccounts() {
+  const list = filteredAccounts();
+  if (!state.accounts.length) {
+    $("account-list").innerHTML = `<div class="empty">
+      <div class="big">还没有账号</div>
+      <p>添加 Muse、Hark、ChatGPT 等平台账号，导入 Cookie 后即可在 NAS 网页端聊天、看额度。同一平台可加多个。</p>
+      <button type="button" class="btn" id="empty-add">添加第一个账号</button></div>`;
+    $("empty-add").addEventListener("click", () => openAddAccount());
+  } else if (!list.length) {
+    $("account-list").innerHTML =
+      `<div class="empty"><div class="big">没有符合条件的账号</div><p>换个筛选或搜索词试试。</p></div>`;
+  } else {
+    $("account-list").innerHTML = list.map(a => {
+      const sub = quotaSubtitle(a); const m = minRemaining(a);
+      return `<div class="account-row ${state.selected===a.id?"selected":""}"
+        data-acct="${a.id}" role="button" tabindex="0" aria-label="${esc(a.name)}">
+        ${avatarHtml(a)}
+        <div class="acct-main">
+          <div class="acct-name">${esc(a.name)}<span class="tag">${esc(a.platform_label)}</span></div>
+          <div class="acct-sub ${sub.cls}">${esc(sub.text)}</div>
+        </div>
+        <div class="acct-side">
+          <span class="acct-time">${fmtTime(a.last_opened_at)}</span>
+          ${m !== null ? `<span class="tag ${m<=5?"err":m<=(state.settings.quota_alert_remaining_percent??20)?"warn":"ok"}">剩 ${m}%</span>` : ""}
+        </div>
+        <button type="button" class="icon-btn" data-menu="${a.id}" aria-label="${esc(a.name)} 的操作">${icon("dots")}</button>
+      </div>`;
+    }).join("");
+    document.querySelectorAll("[data-acct]").forEach(row => {
+      row.addEventListener("click", e => {
+        if (e.target.closest("[data-menu]")) return;
+        selectAccount(row.dataset.acct, true);
+      });
+      row.addEventListener("keydown", e => {
+        if (e.key === "Enter") selectAccount(row.dataset.acct, true); });
+    });
+    document.querySelectorAll("[data-menu]").forEach(btn =>
+      btn.addEventListener("click", () => openAccountMenu(btn.dataset.menu)));
+  }
+  renderDetail();
+}
+function selectAccount(id, openChatOnMobile) {
+  state.selected = id; renderAccounts();
+  if (openChatOnMobile && window.innerWidth < 1024) openChat(id);
+}
+function quotaWindowsHtml(a) {
+  const q = quotaOf(a);
+  if (!q || !(q.windows || []).length)
+    return `<p class="muted">${esc(quotaSubtitle(a).text)}</p>` +
+      (q && q.message ? `<p class="small faint">${esc(q.message)}</p>` : "");
+  return q.windows.map(w => {
+    const rp = w.remaining_percent;
+    const cls = rp === null || rp === undefined ? "" : rp <= 5 ? "crit"
+      : rp <= (state.settings.quota_alert_remaining_percent ?? 20) ? "low" : "";
+    const right = rp !== null && rp !== undefined ? `剩 ${rp}%`
+      : w.remaining !== null && w.remaining !== undefined
+        ? `剩 ${w.remaining}${w.limit ? " / " + w.limit : ""}` : "";
+    return `<div class="quota-window"><div class="head">
+      <span>${esc(w.label)}</span><span class="muted">${esc(right)}${w.resets_at ? " · " + esc(fmtReset(w.resets_at)) : ""}</span></div>
+      ${rp !== null && rp !== undefined ? `<div class="bar ${cls}"><i style="width:${Math.max(0,Math.min(100,rp))}%"></i></div>` : ""}</div>`;
+  }).join("") + (q.plan ? `<p class="small muted">套餐：${esc(q.plan)}</p>` : "")
+    + (q.checked_at ? `<p class="small faint">上次刷新 ${esc(q.checked_at.replace("T"," ").slice(0,16))}${q.source ? " · 接口 " + esc(q.source) : ""}</p>` : "");
+}
+function renderDetail() {
+  const a = state.accounts.find(x => x.id === state.selected)
+    || state.accounts[0];
+  if (!a) { $("account-detail").innerHTML = `<div class="card">
+    <h2>四端同步中枢</h2><p class="muted">手机与桌面经 NAS 同步加密文件；这里是第四端——NAS 网页端，添加账号后即可直接聊天、看额度、修登录。</p>
+    <div class="row"><button type="button" class="btn-ghost" id="detail-goto-discover">查看数据总览与健康检查</button></div></div>`;
+    $("detail-goto-discover").addEventListener("click", () => switchTab("discover"));
+    return; }
+  state.selected = a.id;
+  const alerts = accountAlerts(a.id);
+  $("account-detail").innerHTML = `<div class="card">
+    <div style="display:flex;gap:14px;align-items:center">${avatarHtml(a)}
+      <div style="flex:1;min-width:0">
+        <h2 style="font-size:18px">${esc(a.name)}</h2>
+        <p class="muted" style="margin:2px 0">${esc(a.platform_label)} · ${esc(a.base_url)}${a.note ? " · " + esc(a.note) : ""}</p>
+      </div>
+      <span class="tag ${a.has_cookies?"ok":"warn"}">${a.has_cookies ? a.cookie_count + " 个 Cookie" : "未导入 Cookie"}</span>
+    </div>
+    ${alerts.map(x => `<div class="notice ${x.level==="error"?"err":x.level==="warn"?"warn":"info"}">${esc(x.message)}</div>`).join("")}
+    <h3 style="margin-top:14px">额度</h3>${quotaWindowsHtml(a)}
+    <div class="detail-actions">
+      <button type="button" class="primary" data-act="chat">${icon("chat","sm")}打开聊天</button>
+      <button type="button" data-act="quota">${icon("gauge","sm")}刷新额度</button>
+      <button type="button" data-act="cookie">${icon("cookie","sm")}导入 Cookie</button>
+      <button type="button" data-act="repair">${icon("wrench","sm")}修复登录</button>
+      <button type="button" data-act="rename">${icon("edit","sm")}改名/备注</button>
+      <button type="button" data-act="official">${icon("external","sm")}官网打开</button>
+    </div>
+    <p class="small faint" style="margin-top:12px">聊天经 NAS 反向代理，Cookie 只在 NAS 与平台之间；官网打开则用浏览器自身登录、不隔离。</p>
+  </div>`;
+  $("account-detail").querySelectorAll("[data-act]").forEach(b =>
+    b.addEventListener("click", () => accountAction(a.id, b.dataset.act)));
+}
+function renderPlatforms() {
+  $("platform-grid").innerHTML = state.platforms.map(p => {
+    const count = state.accounts.filter(a => a.platform === p.id).length;
+    return `<button type="button" class="platform-card" data-platform="${p.id}">
+      <div class="avatar" style="background:${esc(p.color)}">${esc(p.label.slice(0,1))}</div>
+      <span class="name">${esc(p.label)}</span>
+      <span class="hint">${count ? "已有 " + count + " 个账号 · 再添加" : "点击添加账号"}</span>
+    </button>`; }).join("");
+  document.querySelectorAll("[data-platform]").forEach(b =>
+    b.addEventListener("click", () => openAddAccount(b.dataset.platform)));
+}
+function renderDiscover() {
+  const accts = state.accounts;
+  const withCookies = accts.filter(a => a.has_cookies).length;
+  const quotaOk = accts.filter(a => a.quota && a.quota.status === "ok").length;
+  const bad = state.alerts.filter(x => x.level !== "info").length;
+  const sync = (state.overview && state.overview.sync) || {};
+  $("stat-grid").innerHTML = [
+    [accts.length, "NAS 网页端账号"], [withCookies, "已导入 Cookie"],
+    [quotaOk, "额度正常"], [bad, "需处理提醒"],
+    [sync.exists ? Math.max(1, Math.round(sync.size/1024)) + " KB" : "无",
+     "四端同步文件"],
+  ].map(([n, l]) => `<div class="stat"><div class="num">${esc(n)}</div>
+    <div class="lbl">${esc(l)}</div></div>`).join("");
+  const ends = (state.overview && state.overview.ends) || [];
+  $("ends-list").innerHTML = ends.map(e => `<div class="check-row">
+    <div class="status-ic ${e.id==="nas"?"":"info"}">${icon(e.id==="nas"?"shield":"sync","sm")}</div>
+    <div class="grow"><b>${esc(e.label)}</b>
+    <div class="small muted">${e.id === "nas"
+      ? "本页：多账号聊天、额度、健康检查与登录修复"
+      : "经 NAS 同步加密文件（NAS 看不到明文）"}</div></div>
+    <span class="tag ${e.id==="nas"?"ok":"info"}">${e.id==="nas"?"本页":"同步端"}</span></div>`).join("");
+  if (sync.exists) $("sync-blob-txt").textContent =
+    `存在（${sync.size} 字节，更新于 ${sync.updated}）`;
+  $("alerts-list").innerHTML = state.alerts.length ? state.alerts.map((x, i) =>
+    `<div class="alert-row">
+      <div class="status-ic ${x.level==="error"?"err":x.level}">${icon(x.level==="info"?"bell":"alert","sm")}</div>
+      <div class="grow"><b>${esc(x.account_name)}</b> <span class="tag">${esc(x.platform_label)}</span>
+      <div class="small muted">${esc(x.message)}</div></div>
+      <button type="button" class="btn-ghost" data-alert="${i}">处理</button></div>`).join("")
+    : `<p class="muted">暂无提醒。额度与登录都正常时这里是空的。</p>`;
+  document.querySelectorAll("[data-alert]").forEach(b =>
+    b.addEventListener("click", () => {
+      const x = state.alerts[Number(b.dataset.alert)];
+      accountAction(x.account_id, x.action === "import_cookie" ? "cookie"
+        : x.action === "quota" ? "quota" : "repair");
+    }));
+  $("quota-overview").innerHTML = accts.length ? accts.map(a =>
+    `<div class="check-row">${avatarHtml(a)}
+      <div class="grow"><b>${esc(a.name)}</b> <span class="tag">${esc(a.platform_label)}</span>
+      ${quotaWindowsHtml(a)}</div>
+      <button type="button" class="btn-ghost" data-qrefresh="${a.id}">刷新</button></div>`).join("")
+    : `<p class="muted">还没有账号，先到「平台」添加。</p>`;
+  document.querySelectorAll("[data-qrefresh]").forEach(b =>
+    b.addEventListener("click", () => refreshQuota(b.dataset.qrefresh)));
+  renderHealth();
+}
+function renderHealth() {
+  const h = state.health || (state.overview && state.overview.health);
+  if (!h) return;
+  state.health = h;
+  const dot = $("health-dot");
+  dot.className = "health-dot" + (h.overall === "ok" ? "" : " " + h.overall);
+  $("health-list").innerHTML = h.checks.map(c => `<div class="check-row">
+    <div class="status-ic ${c.status}">${icon(c.status==="ok"?"check":c.status==="warn"?"alert":"x","sm")}</div>
+    <div class="grow"><b>${esc(c.label)}</b><div class="small muted">${esc(c.detail)}</div></div>
+    <span class="tag ${c.status==="ok"?"ok":c.status==="warn"?"warn":"err"}">${c.status==="ok"?"正常":c.status==="warn"?"注意":"异常"}</span></div>`).join("");
+}
+function renderAll() {
+  renderBadges(); renderAlertStrip(); renderAccounts();
+  if (!$("tab-contacts").hidden) renderPlatforms();
+  if (!$("tab-discover").hidden) renderDiscover();
+  const s = state.settings || {};
+  if (document.activeElement !== $("alert-threshold"))
+    $("alert-threshold").value = s.quota_alert_remaining_percent ?? 20;
+  if (document.activeElement !== $("alert-stale"))
+    $("alert-stale").value = s.quota_stale_hours ?? 24;
+  $("me-summary").textContent =
+    `${state.accounts.length} 个账号 · ${state.alerts.filter(x=>x.level!=="info").length} 条提醒 · 四端同步中枢`;
+}
+async function loadOverview() {
+  const [overview, platforms] = await Promise.all([
+    api("/api/overview"), api("/api/platforms")]);
+  state.overview = overview; state.accounts = overview.accounts;
+  state.alerts = overview.alerts; state.settings = overview.settings;
+  state.health = overview.health; state.platforms = platforms.platforms;
+  if (!state.selected && state.accounts.length)
+    state.selected = state.accounts[0].id;
+  renderAll();
+}
+
+/* ---------- modal ---------- */
+function openSheet(html) {
+  $("sheet").innerHTML = html;
+  $("overlay").hidden = false;
+  requestAnimationFrame(() => $("overlay").classList.add("show"));
+}
+function closeSheet() { $("overlay").classList.remove("show");
+  setTimeout(() => { $("overlay").hidden = true; $("sheet").innerHTML = ""; }, 180); }
+$("overlay").addEventListener("click", e => { if (e.target === $("overlay")) closeSheet(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
+const sheetHead = (title, sub) => `<div class="close-row"><div class="grow">
+  <h2>${esc(title)}</h2>${sub ? `<p class="muted" style="margin:2px 0">${esc(sub)}</p>` : ""}</div>
+  <button type="button" class="icon-btn" data-close aria-label="关闭">${icon("x")}</button></div>`;
+function bindClose() { document.querySelectorAll("[data-close]")
+  .forEach(b => b.addEventListener("click", closeSheet)); }
+function accountById(id) { return state.accounts.find(a => a.id === id); }
+
+function openAddAccount(platformId) {
+  let picked = platformId || "muse";
+  openSheet(sheetHead("添加账号", "同一平台可添加多个；Cookie 可现在导入，也可稍后。") + `
+    <label>平台</label><div class="pick-grid" id="pick-grid"></div>
+    <label for="add-name">名称（留空则首次查额度时自动取账号名）</label>
+    <input id="add-name" placeholder="如：Muse 主号" maxlength="64">
+    <div id="add-url-wrap" hidden>
+      <label for="add-url">站点网址（https）</label>
+      <input id="add-url" placeholder="https://example.com/" autocomplete="off" spellcheck="false">
+    </div>
+    <label for="add-cookie">Cookie（可选）</label>
+    <textarea id="add-cookie" placeholder="粘贴 Cookie 头字符串（a=1; b=2）、导出 JSON 数组，或 Netscape cookies.txt。只存 NAS，永不回显。"></textarea>
+    <label for="add-note">备注（可选）</label>
+    <input id="add-note" maxlength="200" placeholder="如：工作号">
+    <div class="row"><button type="button" class="btn" id="add-submit">添加账号</button>
+    <button type="button" class="btn-ghost" data-close>取消</button></div>
+    <p id="add-msg" class="small" role="status" aria-live="polite"></p>
+    <p class="small faint">怎么拿 Cookie：在电脑浏览器登录该平台，用 Cookie 导出扩展导出 JSON 后粘贴。不要把 Cookie 发给任何人。</p>`);
+  bindClose();
+  const drawPicks = () => {
+    $("pick-grid").innerHTML = state.platforms.map(p =>
+      `<button type="button" class="pick ${p.id===picked?"active":""}" data-pick="${p.id}">
+       <span class="avatar" style="background:${esc(p.color)}">${esc(p.label.slice(0,1))}</span>${esc(p.label)}</button>`).join("");
+    document.querySelectorAll("[data-pick]").forEach(b =>
+      b.addEventListener("click", () => { picked = b.dataset.pick; drawPicks(); }));
+    $("add-url-wrap").hidden = picked !== "custom";
+  };
+  drawPicks();
+  $("add-submit").addEventListener("click", async () => {
+    const btn = $("add-submit"); btn.disabled = true;
+    try {
+      const data = await api("/api/accounts", {method:"POST", body:{
+        platform: picked, name: $("add-name").value.trim(),
+        custom_url: $("add-url").value.trim(),
+        cookies: $("add-cookie").value.trim(),
+        note: $("add-note").value.trim()}});
+      closeSheet(); toast("账号已添加：" + data.account.name);
+      state.selected = data.account.id;
+      await loadOverview(); switchTab("messages");
+    } catch (e) { $("add-msg").textContent = "❌ " + e.message; btn.disabled = false; }
+  });
+}
+function openAccountMenu(id) {
+  const a = accountById(id); if (!a) return;
+  openSheet(sheetHead(a.name, a.platform_label + " · " + quotaSubtitle(a).text) + `
+    <div class="menu-list">
+      <button type="button" data-m="chat">${icon("chat")}打开聊天</button>
+      <button type="button" data-m="quota">${icon("gauge")}刷新额度</button>
+      <button type="button" data-m="cookie">${icon("cookie")}导入 / 替换 Cookie</button>
+      <button type="button" data-m="repair">${icon("wrench")}修复登录（诊断）</button>
+      <button type="button" data-m="rename">${icon("edit")}改名 / 备注</button>
+      <button type="button" data-m="official">${icon("external")}在官网打开（不隔离）</button>
+      <button type="button" class="danger" data-m="delete">${icon("trash")}删除账号</button>
+    </div>`);
+  bindClose();
+  document.querySelectorAll("[data-m]").forEach(b =>
+    b.addEventListener("click", () => { closeSheet();
+      accountAction(id, b.dataset.m); }));
+}
+function openCookieModal(id) {
+  const a = accountById(id); if (!a) return;
+  openSheet(sheetHead("导入 Cookie", a.name + " · " + a.platform_label) + `
+    <ol class="steps small">
+      <li>在电脑浏览器打开官网并登录这个账号。</li>
+      <li>用 Cookie 导出扩展导出该站 Cookie（JSON 最完整，含 HttpOnly）。</li>
+      <li>粘贴到下方保存。Cookie 只存 NAS（0600），永不回显、永不进日志。</li>
+    </ol>
+    <label for="cookie-input">Cookie 内容</label>
+    <textarea id="cookie-input" placeholder="a=1; b=2  或  [{&quot;name&quot;:&quot;…&quot;,&quot;value&quot;:&quot;…&quot;,&quot;domain&quot;:&quot;…&quot;}]"></textarea>
+    <label class="check-line"><input type="checkbox" id="cookie-merge"> 与现有 Cookie 合并（默认整体替换）</label>
+    <div class="row">
+      <button type="button" class="btn" id="cookie-submit">保存 Cookie</button>
+      <button type="button" class="btn-ghost" id="cookie-official">先去官网登录</button>
+      ${a.has_cookies ? `<button type="button" class="btn-text" id="cookie-clear" style="color:var(--err)">清除现有 Cookie</button>` : ""}
+    </div>
+    <p id="cookie-msg" class="small" role="status" aria-live="polite"></p>
+    <p class="small faint">当前已有 ${a.cookie_count} 个 Cookie${a.cookie_names.length ? "（" + esc(a.cookie_names.slice(0,8).join("、")) + (a.cookie_names.length>8?" 等":"") + "）" : ""}，域名与平台不符的条目会被拒绝。</p>`);
+  bindClose();
+  $("cookie-official").addEventListener("click", () =>
+    window.open(a.base_url, "_blank", "noopener"));
+  $("cookie-submit").addEventListener("click", async () => {
+    const btn = $("cookie-submit"); btn.disabled = true;
+    try {
+      const data = await api(`/api/accounts/${id}/cookies`, {method:"POST", body:{
+        cookies: $("cookie-input").value.trim(),
+        mode: $("cookie-merge").checked ? "merge" : "replace"}});
+      toast(`已导入 ${data.imported} 个 Cookie` +
+        (data.rejected ? `，${data.rejected} 条被拒` : ""));
+      closeSheet(); await loadOverview();
+      refreshQuota(id).catch(() => {});
+    } catch (e) { $("cookie-msg").textContent = "❌ " + e.message; btn.disabled = false; }
+  });
+  const clear = $("cookie-clear");
+  if (clear) clear.addEventListener("click", async () => {
+    await api(`/api/accounts/${id}/cookies`, {method:"DELETE"});
+    closeSheet(); toast("Cookie 已清除"); await loadOverview();
+  });
+}
+function openRenameModal(id) {
+  const a = accountById(id); if (!a) return;
+  openSheet(sheetHead("改名 / 备注", a.platform_label) + `
+    <label for="rename-name">名称</label>
+    <input id="rename-name" value="${esc(a.name)}" maxlength="64">
+    <label for="rename-note">备注</label>
+    <input id="rename-note" value="${esc(a.note)}" maxlength="200">
+    <div class="row"><button type="button" class="btn" id="rename-submit">保存</button>
+    <button type="button" class="btn-ghost" data-close>取消</button></div>
+    <p id="rename-msg" class="small" role="status"></p>`);
+  bindClose();
+  $("rename-submit").addEventListener("click", async () => {
+    try { await api(`/api/accounts/${id}`, {method:"PATCH", body:{
+      name: $("rename-name").value.trim(), note: $("rename-note").value.trim()}});
+      closeSheet(); toast("已保存"); await loadOverview();
+    } catch (e) { $("rename-msg").textContent = "❌ " + e.message; }
+  });
+}
+function openDeleteModal(id) {
+  const a = accountById(id); if (!a) return;
+  openSheet(sheetHead("删除账号", "") + `
+    <p>确定删除「<b>${esc(a.name)}</b>」（${esc(a.platform_label)}）？其 Cookie 与额度缓存会一并从 NAS 删除，不可恢复。平台账号本身不受影响。</p>
+    <div class="row"><button type="button" class="btn-danger" id="delete-submit">删除</button>
+    <button type="button" class="btn-ghost" data-close>取消</button></div>`);
+  bindClose();
+  $("delete-submit").addEventListener("click", async () => {
+    await api(`/api/accounts/${id}`, {method:"DELETE"});
+    if (state.chatId === id) closeChat();
+    state.selected = null; closeSheet(); toast("账号已删除");
+    await loadOverview();
+  });
+}
+async function openRepairModal(id) {
+  const a = accountById(id); if (!a) return;
+  openSheet(sheetHead("修复登录", a.name + " · " + a.platform_label) +
+    `<div id="repair-body"><p class="muted">诊断中…</p></div>`);
+  bindClose();
+  const render = report => {
+    const live = report.live || {};
+    $("repair-body").innerHTML = `
+      ${report.healthy && !live.quota ? `<div class="notice ok">未发现明显问题。点「在线诊断」会真实请求平台与额度接口确认。</div>` : ""}
+      ${(report.issues || []).map(i => `<div class="notice warn">${esc(i)}</div>`).join("")}
+      ${live.quota ? `<div class="notice ${live.quota.status==="ok"?"ok":"info"}">额度探测：${esc(live.quota.summary || live.quota.status)}${live.quota.http_status ? "（HTTP " + live.quota.http_status + "）" : ""}</div>` : ""}
+      ${live.platform_reachable !== undefined ? `<div class="notice ${live.platform_reachable?"ok":"err"}">平台连通性（经本应用代理）：${live.platform_reachable ? "可达，HTTP " + live.platform_http_status : "不可达 " + esc(live.platform_error || "")}</div>` : ""}
+      ${(report.steps || []).length ? `<h3 style="margin-top:14px">建议步骤</h3><ol class="steps">${report.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
+      <div class="detail-actions">
+        <button type="button" class="primary" id="repair-live">${icon("shield","sm")}在线诊断</button>
+        <button type="button" id="repair-cookie">${icon("cookie","sm")}重新导入 Cookie</button>
+        <button type="button" id="repair-chat">${icon("chat","sm")}打开聊天试登</button>
+        <button type="button" id="repair-official">${icon("external","sm")}官网确认登录</button>
+        <button type="button" id="repair-clear">${icon("trash","sm")}清除 Cookie 重来</button>
+        <button type="button" id="repair-quota">${icon("gauge","sm")}刷新额度</button>
+      </div>
+      <p class="small faint" style="margin-top:12px">通行密钥 / OAuth 弹窗登录无法在代理页完成；邮箱密码可试，可靠方式始终是导入 Cookie。</p>`;
+    $("repair-live").addEventListener("click", async e => {
+      e.target.disabled = true; $("repair-body").insertAdjacentHTML("afterbegin",
+        `<p class="muted" id="repair-busy">在线诊断中（经代理请求平台，可能要几秒）…</p>`);
+      try { render(await api(`/api/accounts/${id}/diagnose`,
+        {method:"POST", body:{live:true}})); await loadOverview(); }
+      catch (err) { toast("诊断失败：" + err.message); }
+    });
+    $("repair-cookie").addEventListener("click", () => openCookieModal(id));
+    $("repair-chat").addEventListener("click", () => { closeSheet(); openChat(id); });
+    $("repair-official").addEventListener("click", () =>
+      window.open(a.base_url, "_blank", "noopener"));
+    $("repair-clear").addEventListener("click", async () => {
+      await api(`/api/accounts/${id}/repair`, {method:"POST",
+        body:{action:"clear_both"}});
+      toast("已清除 Cookie 与额度缓存"); await loadOverview();
+      render(await api(`/api/accounts/${id}/diagnose`));
+    });
+    $("repair-quota").addEventListener("click", async () => {
+      closeSheet(); await refreshQuota(id); });
+  };
+  try { render(await api(`/api/accounts/${id}/diagnose`)); }
+  catch (e) { $("repair-body").innerHTML =
+    `<div class="notice err">诊断失败：${esc(e.message)}</div>`; }
+}
+async function refreshQuota(id) {
+  const a = accountById(id);
+  toast("正在刷新额度" + (a ? "：" + a.name : "") + "…");
+  const data = await api(`/api/accounts/${id}/quota`, {method:"POST", body:{}});
+  await loadOverview(); maybeNotify();
+  toast((a ? a.name + " " : "") + (data.quota.summary || "额度已刷新"));
+  if (state.chatId === id) updateChatHead();
+  return data;
+}
+function maybeNotify() {
+  try {
+    if (localStorage.getItem("ai-pro-notify") !== "1") return;
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    const bad = state.alerts.filter(x => x.level === "error");
+    if (bad.length) new Notification("AI Pro 提醒",
+      {body: bad.map(x => x.account_name + "：" + x.message).join("\n")});
+  } catch (e) {}
+}
+function accountAction(id, act) {
+  const a = accountById(id); if (!a) return;
+  if (act === "chat") openChat(id);
+  else if (act === "quota") refreshQuota(id).catch(e => toast(e.message));
+  else if (act === "cookie") openCookieModal(id);
+  else if (act === "repair") openRepairModal(id);
+  else if (act === "rename") openRenameModal(id);
+  else if (act === "delete") openDeleteModal(id);
+  else if (act === "official") window.open(a.base_url, "_blank", "noopener");
+}
+
+/* ---------- chat ---------- */
+function updateChatHead() {
+  const a = accountById(state.chatId); if (!a) return;
+  $("chat-avatar").textContent = (a.name || "A").slice(0,1).toUpperCase();
+  $("chat-avatar").style.background = a.color;
+  $("chat-name").textContent = a.name;
+  $("chat-sub").textContent = a.platform_label + " · " + quotaSubtitle(a).text;
+  const banner = $("chat-banner");
+  if (!a.has_cookies) {
+    banner.hidden = false;
+    banner.innerHTML = `<span style="flex:1">尚未导入 Cookie：可尝试在下方邮箱/密码登录（成功后登录态会存回 NAS）；通行密钥/OAuth 大概率不行，推荐导入 Cookie。</span>
+      <button type="button" class="btn-ghost" id="banner-cookie">导入 Cookie</button>`;
+    $("banner-cookie").addEventListener("click", () => openCookieModal(a.id));
+  } else if (a.quota && ["unauthorized","blocked"].includes(a.quota.status)) {
+    banner.hidden = false;
+    banner.innerHTML = `<span style="flex:1">${esc(a.quota.summary)}</span>
+      <button type="button" class="btn-ghost" id="banner-repair">修复登录</button>`;
+    $("banner-repair").addEventListener("click", () => openRepairModal(a.id));
+  } else banner.hidden = true;
+}
+async function openChat(id) {
+  const a = accountById(id); if (!a) return;
+  state.selected = id; state.chatId = id;
+  try { await ensureSession(); } catch (e) { toast(e.message); showLock(); return; }
+  $("main-view").hidden = true; $("chat-view").hidden = false;
+  updateChatHead();
+  $("chat-loading").hidden = false;
+  const frame = $("chat-frame");
+  // Prefer the per-account isolated origin (dedicated port) so platform
+  // JS cannot read this page's token or other accounts. Only possible on
+  // direct http://<nas>:18787 access; HTTPS/reverse-proxy falls back to
+  // same-origin with a visible note.
+  let src = a.chat_path, isolated = false;
+  if (location.protocol === "http:" && Number(location.port) === SERVICE_PORT) {
+    try {
+      const session = await api(`/api/accounts/${id}/chat-session`,
+        {method:"POST", body:{}});
+      if (session.chat_port) {
+        const origin = `http://${location.hostname}:${session.chat_port}`;
+        const probe = new AbortController();
+        const timer = setTimeout(() => probe.abort(), 2500);
+        await fetch(origin + "/health", {mode:"no-cors", signal:probe.signal});
+        clearTimeout(timer);
+        src = origin + a.chat_path; isolated = true;
+      }
+    } catch (e) { /* fall back below */ }
+  }
+  if (!isolated) toast("提示：当前为同源聊天模式（隔离弱于独立端口），详见「我」页边界说明");
+  frame.src = src;
+  clearTimeout(openChat._t);
+  openChat._t = setTimeout(() => { $("chat-loading").hidden = true; }, 15000);
+}
+function closeChat() {
+  state.chatId = null;
+  $("chat-frame").src = "about:blank";
+  $("chat-view").hidden = true; $("main-view").hidden = false;
+  loadOverview().catch(() => {});
+}
+$("chat-frame").addEventListener("load", () => { $("chat-loading").hidden = true; });
+$("chat-back").addEventListener("click", closeChat);
+$("chat-reload").addEventListener("click", () => {
+  if (state.chatId) openChat(state.chatId); });
+$("chat-quota").addEventListener("click", () => {
+  if (state.chatId) refreshQuota(state.chatId).catch(e => toast(e.message)); });
+$("chat-repair").addEventListener("click", () => {
+  if (state.chatId) openRepairModal(state.chatId); });
+$("chat-cookie").addEventListener("click", () => {
+  if (state.chatId) openCookieModal(state.chatId); });
+$("chat-official").addEventListener("click", () => {
+  const a = accountById(state.chatId);
+  if (a) window.open(a.base_url, "_blank", "noopener"); });
+
+/* ---------- top actions / filters ---------- */
+$("add-account-top").addEventListener("click", () => openAddAccount());
+$("refresh-all").addEventListener("click", async e => {
+  const btn = e.currentTarget; btn.disabled = true;
+  try { toast("正在刷新全部额度（逐个经代理请求）…");
+    const data = await api("/api/quota/refresh-all", {method:"POST", body:{}});
+    await loadOverview(); maybeNotify();
+    const ok = Object.values(data.results).filter(q => q.status === "ok").length;
+    toast(`额度刷新完成：${ok}/${Object.keys(data.results).length} 个拿到额度`);
+  } catch (err) { toast(err.message); } finally { btn.disabled = false; }
+});
+let searchTimer = null;
+$("search").addEventListener("input", e => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.query = e.target.value.trim().toLowerCase(); renderAccounts();
+  }, 120); });
+document.querySelectorAll("[data-filter]").forEach(b =>
+  b.addEventListener("click", () => {
+    document.querySelectorAll("[data-filter]").forEach(x =>
+      x.classList.toggle("active", x === b));
+    state.filter = b.dataset.filter; renderAccounts(); }));
+$("refresh-overview").addEventListener("click", async () => {
+  await loadOverview(); toast("总览已刷新"); });
+$("copy_addr").addEventListener("click", () =>
+  copyText(location.origin, "NAS 地址已复制，粘贴到 AI Pro 同步设置的「NAS 地址」。"));
+async function runHealth(deep) {
+  $("health-msg").textContent = deep ? "深度检测中（真实出站）…" : "检查中…";
+  try { state.health = await api("/api/health-check",
+      {method:"POST", body:{deep}}); renderHealth();
+    $("health-msg").textContent = "检查完成：" +
+      (state.health.overall === "ok" ? "全部正常"
+       : state.health.overall === "warn" ? "有需要注意的项" : "有异常项");
+  } catch (e) { $("health-msg").textContent = "❌ " + e.message; }
+}
+$("health-run").addEventListener("click", () => runHealth(false));
+$("health-deep").addEventListener("click", () => runHealth(true));
+
+/* ---------- import / export ---------- */
+$("export-accounts").addEventListener("click", async () => {
+  try {
+    const headers = {}; if (tokenValue())
+      headers["Authorization"] = "Bearer " + tokenValue();
+    const r = await fetch("/api/accounts/export", {headers});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const blob = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "ai-pro-nas-accounts.json"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast("清单已导出（不含 Cookie）");
+  } catch (e) { toast("导出失败：" + e.message); }
+});
+$("import-accounts-btn").addEventListener("click", () =>
+  $("import-accounts-file").click());
+$("import-accounts-file").addEventListener("change", async e => {
+  const file = e.target.files[0]; if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const data = await api("/api/accounts/import", {method:"POST", body:parsed});
+    $("import-msg").textContent =
+      `导入完成：新建 ${data.created} 个，跳过 ${data.skipped} 个。请逐个导入 Cookie。`;
+    await loadOverview();
+  } catch (err) { $("import-msg").textContent = "❌ " + err.message; }
+  e.target.value = "";
+});
+
+/* ---------- settings: alerts / notifications ---------- */
+$("save-alert-settings").addEventListener("click", async () => {
+  try {
+    state.settings = await api("/api/settings", {method:"PUT", body:{
+      quota_alert_remaining_percent: Number($("alert-threshold").value),
+      quota_stale_hours: Number($("alert-stale").value)}});
+    $("alert-settings-msg").textContent = "✅ 提醒设置已保存";
+    await loadOverview();
+  } catch (e) { $("alert-settings-msg").textContent = "❌ " + e.message; }
+});
+$("enable-notifications").addEventListener("click", async () => {
+  if (!("Notification" in window)) { toast("此浏览器不支持通知"); return; }
+  const perm = await Notification.requestPermission();
+  if (perm === "granted") { localStorage.setItem("ai-pro-notify", "1");
+    toast("浏览器通知已开启（仅本页打开时）"); maybeNotify(); }
+  else toast("通知未授权，可在浏览器站点设置中开启");
+});
+
+/* ---------- token / setup / proxy (retained behavior) ---------- */
+$("server_addr").textContent = location.origin;
+$("access_token").value = tokenValue();
+$("setup-section").hidden = TOKEN_SET;
+$("token-set-note").hidden = !TOKEN_SET;
+async function afterTokenReady() {
+  hideLock(); await ensureSession(); await loadOverview(); loadProxy();
+}
+$("lock_unlock").addEventListener("click", async () => {
+  const t = $("lock_token").value.trim();
+  if (!t) { $("lock_msg").textContent = "先粘贴令牌。"; return; }
+  setToken(t);
+  try { await afterTokenReady(); toast("已进入 AI Pro 网页端"); }
+  catch (e) { $("lock_msg").textContent = "❌ " + e.message; }
+});
+$("lock_token").addEventListener("keydown", e => {
+  if (e.key === "Enter") $("lock_unlock").click(); });
+$("save_token_session").addEventListener("click", async () => {
+  setToken($("access_token").value.trim());
+  if (!tokenValue()) { $("token_msg").textContent = "先粘贴令牌再验证。"; return; }
+  $("token_msg").textContent = "正在验证令牌…";
+  try { await afterTokenReady();
+    $("token_msg").textContent = "✅ 令牌正确。在 AI Pro 三端填同一串令牌即可。";
+  } catch (e) { $("token_msg").textContent = "❌ " + e.message; }
+});
+$("clear_token").addEventListener("click", async () => {
+  setToken(""); $("access_token").type = "password";
+  $("show_token").checked = false;
+  try { await fetch("/api/session", {method:"DELETE"}); } catch (e) {}
+  $("token_msg").textContent = "已清除本页令牌。";
+  if (TOKEN_SET) showLock("已锁定，重新输入令牌进入。");
+});
+$("show_token").addEventListener("change", e => {
+  $("access_token").type = e.target.checked ? "text" : "password"; });
+if (!TOKEN_SET) {
+  const generateToken = () => {
+    try { const bytes = new Uint8Array(32); crypto.getRandomValues(bytes);
+      $("generated_token").value =
+        Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      $("setup_msg").textContent = "已生成（尚未保存）。先复制保存好，再点「保存令牌」。";
+    } catch (e) { $("setup_msg").textContent =
+      "浏览器无法生成随机令牌，请自己输入 16 位以上一串字符再保存。"; }
+  };
+  $("generate_token").addEventListener("click", generateToken);
+  generateToken();
+  $("setup_msg").textContent = "已自动生成。先点「复制令牌」保存好，再点「保存令牌」。";
+  $("copy_generated").addEventListener("click", () => {
+    const t = $("generated_token").value.trim();
+    if (t) copyText(t, "令牌已复制，请保存到密码管理器，并填到 AI Pro 三端。");
+  });
+  $("save_generated_token").addEventListener("click", async () => {
+    const t = $("generated_token").value.trim();
+    if (t.length < 16) { $("setup_msg").textContent =
+      "令牌至少 16 位：点「换一个」重新生成，或自己输入更长的一串。"; return; }
+    $("save_generated_token").disabled = true;
+    try {
+      const r = await fetch("/setup/token", {method:"POST",
+        headers:{"Content-Type":"application/json","X-AI-Pro-Setup":"1"},
+        body: JSON.stringify({token:t})});
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+      $("setup_msg").textContent = "✅ 令牌已保存到 NAS。";
+      $("setup_done").hidden = false;
+      $("generate_token").disabled = true;
+      $("token_status_text").textContent = "已设置（本页不会显示令牌内容）";
+      setToken(t); await afterTokenReady();
+    } catch (e) { $("setup_msg").textContent = "❌ " + e.message;
+      $("save_generated_token").disabled = false; }
+  });
+}
+function setMsg(t) { $("msg").textContent = t; }
+async function loadProxy() {
+  let r, j;
+  try { const headers = {}; if (tokenValue())
+      headers["Authorization"] = "Bearer " + tokenValue();
+    r = await fetch("/proxy/status", {headers});
+    j = await r.json().catch(() => ({}));
+  } catch (e) { setMsg("❌ 无法连接本服务"); return; }
+  if (r.status === 401) { $("proxy_status_text").textContent =
+    "🔒 代理状态需要访问令牌：在上方填入令牌后点「验证令牌」。"; return; }
+  if (!r.ok) { setMsg("❌ " + (j.error || ("HTTP " + r.status))); return; }
+  $("mode").value = j.mode || "none";
+  $("clear_proxy_url").checked = false;
+  $("clear_subscription_url").checked = false;
+  $("core_path").value = j.core_path || "";
+  if (j.proxy) $("proxy_url").placeholder = "已保存：" + j.proxy + "（留空=保留原值）";
+  if (j.subscription) $("subscription_url").placeholder =
+    "已保存：" + j.subscription + "（留空=保留原值）";
+  const sel = $("selected_node"); sel.innerHTML = "";
+  if (!(j.nodes || []).length) sel.innerHTML =
+    `<option value="">暂无节点（先刷新订阅）</option>`;
+  (j.nodes || []).forEach(n => { const o = document.createElement("option");
+    o.value = n.name || "";
+    o.textContent = `${n.name || ""}（${n.type || ""} ${n.server || ""}:${n.port || ""}）`;
+    if (n.name === j.selected_node) o.selected = true; sel.appendChild(o); });
+  const c = j.last_check || {};
+  const checkTxt = !c.at ? "未检测" :
+    ((c.ok ? "✅ 通" : "❌ 不通") + " · " + c.latency_ms + " ms · " + c.via +
+     " · " + c.at + (c.error ? " · " + c.error : ""));
+  $("proxy_status_text").textContent =
+    `当前模式：${j.mode || "none"} · 节点：${j.selected_node || "—"} · ` +
+    `sing-box 核心：${j.core_running ? "运行中" : "未运行"} · 连通性：${checkTxt}`;
+}
+let proxyBusy = false;
+async function postProxy(path, body) {
+  if (proxyBusy) return; proxyBusy = true;
+  ["save_proxy","refresh_sub","check_proxy"].forEach(id => $(id).disabled = true);
+  setMsg("正在处理…");
+  try { await api(path, {method:"POST", body}); setMsg("✅ 成功。"); loadProxy(); }
+  catch (e) { setMsg("❌ " + e.message); }
+  finally { proxyBusy = false;
+    ["save_proxy","refresh_sub","check_proxy"].forEach(id => $(id).disabled = false); }
+}
+const val = id => $(id).value.trim();
+$("save_proxy").addEventListener("click", () => postProxy("/proxy/config", {
+  mode: val("mode"),
+  proxy_url: $("clear_proxy_url").checked ? null : val("proxy_url"),
+  subscription_url: $("clear_subscription_url").checked ? null : val("subscription_url"),
+  core_path: val("core_path"), selected_node: val("selected_node")}));
+$("refresh_sub").addEventListener("click", () =>
+  postProxy("/proxy/subscription/refresh", {subscription_url: val("subscription_url")}));
+$("check_proxy").addEventListener("click", () => postProxy("/proxy/check", {}));
+
+/* ---------- boot ---------- */
+(async function boot() {
+  if (TOKEN_SET && !tokenValue()) { showLock(); return; }
+  try { await afterTokenReady(); }
+  catch (e) { if (TOKEN_SET) showLock(e.message);
+    else toast("加载失败：" + e.message); }
+})();
+</script></body></html>

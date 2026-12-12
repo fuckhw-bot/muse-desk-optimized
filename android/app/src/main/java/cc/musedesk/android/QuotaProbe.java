@@ -88,6 +88,29 @@ final class QuotaProbe {
     }
 
     /**
+     * Quota warning for list colouring + the 我 overview count:
+     * exhausted, or the first explicit 剩余 NN% at/below 20%.
+     * Unknown/充足 labels are not warnings (never guessed).
+     */
+    static boolean isWarning(String quotaText) {
+        if (quotaText == null) return false;
+        String q = quotaText.trim();
+        if (q.isEmpty() || q.contains("额度充足")) return false;
+        if (q.contains("已用尽") || q.contains("额度不足")
+                || q.contains("额度偏低")) return true;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("剩余\\s*(\\d+(?:\\.\\d+)?)\\s*%").matcher(q);
+        if (m.find()) {
+            try {
+                return Double.parseDouble(m.group(1)) <= 20.0;
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Message-list subtitle. A real label wins; otherwise the unknown
      * states its precise reason instead of a generic 打开账号后检测.
      */

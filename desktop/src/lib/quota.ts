@@ -269,6 +269,32 @@ export function quotaUnknownText(reason: QuotaReason | undefined): string {
   return `额度未知·${quotaReasonLabel(reason)}`;
 }
 
+/** Remaining percent from a quota label, or null when not a % reading.
+ *  Handles 剩余 18%（已用 82%）, 已用 82%, 剩余 3/20, 已用尽. */
+export function quotaRemainingPercent(label: string | undefined | null): number | null {
+  if (!label) return null;
+  if (/已用尽|额度已用完|depleted/i.test(label)) return 0;
+  const left = label.match(/剩余\s*(\d+(?:\.\d+)?)\s*%/);
+  if (left) return Math.max(0, Math.min(100, Number(left[1])));
+  const frac = label.match(/剩余\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+  if (frac && Number(frac[2]) > 0) {
+    return Math.max(0, Math.min(100, (Number(frac[1]) / Number(frac[2])) * 100));
+  }
+  const used = label.match(/已用\s*(\d+(?:\.\d+)?)\s*%/);
+  if (used) return Math.max(0, Math.min(100, 100 - Number(used[1])));
+  return null;
+}
+
+export type QuotaAlertLevel = 'exhausted' | 'low' | null;
+
+/** Low-quota alert threshold: exhausted, or <=20% remaining. */
+export function quotaAlertLevel(label: string | undefined | null): QuotaAlertLevel {
+  const pct = quotaRemainingPercent(label);
+  if (pct === null) return null;
+  if (pct <= 0) return 'exhausted';
+  return pct <= 20 ? 'low' : null;
+}
+
 export interface QuotaProbeResult {
   lines: string[];
   payloads: string[];

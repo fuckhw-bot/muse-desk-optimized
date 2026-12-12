@@ -44,6 +44,8 @@ const api: MuseDeskAPI = {
   checkAllLoginStatus: () => ipcRenderer.invoke('account:check-login-status'),
   refreshQuota: (accountId: string) =>
     ipcRenderer.invoke('account:refresh-quota', accountId),
+  repairLogin: (accountId: string) =>
+    ipcRenderer.invoke('account:repair-login', accountId),
   addNote: (draft: NoteDraft) => ipcRenderer.invoke('notes:add', draft),
   updateNote: (id: string, patch: Partial<NoteItem>) =>
     ipcRenderer.invoke('notes:update', id, patch),

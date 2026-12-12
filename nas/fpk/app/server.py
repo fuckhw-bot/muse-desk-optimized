@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""AI Pro Sync service for fnOS (飞牛 NAS). Python 3 stdlib only, zero deps.
+"""AI Pro for fnOS (飞牛 NAS): full multi-account web client + four-end sync hub.
+Python 3 stdlib only, zero deps.
 
-Stores ONE client-side-encrypted blob (ai-pro-sync.enc.json). The server
-never sees plaintext, sync passwords, or account credentials: encryption
-(AES-256-GCM + PBKDF2) happens in the AI Pro clients.
+Two distinct data planes, kept apart on purpose:
+  1. Sync hub: ONE client-side-encrypted blob (ai-pro-sync.enc.json) shared
+     by Android / Windows / macOS. The server never sees its plaintext or
+     the sync password (AES-256-GCM + PBKDF2 happens in those clients).
+  2. NAS web client (the fourth end): accounts added in this web UI are
+     stored NAS-locally in accounts.json (0600). Their imported cookies ARE
+     credentials held by this service so it can reverse-proxy chat and
+     probe quota server-side; cookie values are never returned to the
+     browser, never logged, and are not merged into the encrypted blob
+     (this service cannot decrypt it). See nas/README.md for honest limits.
 
 Optional app-local outbound proxy (this app only; never touches NAS system
 or other apps' network settings):
@@ -31,11 +39,13 @@ import base64
 import hashlib
 import hmac
 import html
+import http.client
 import ipaddress
 import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import ssl
@@ -48,7 +58,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = os.environ.get("AI_PRO_SYNC_VERSION") or os.environ.get("TRIM_APPVER") or "1.9.7"
+VERSION = os.environ.get("AI_PRO_SYNC_VERSION") or os.environ.get("TRIM_APPVER") or "2.0.0"
 PORT = int(os.environ.get("AI_PRO_SYNC_PORT") or os.environ.get("TRIM_SERVICE_PORT") or "18787")
 HOST = os.environ.get("AI_PRO_SYNC_HOST") or "0.0.0.0"
 MAX_BLOB = 10 * 1024 * 1024  # 10 MiB cap
@@ -64,6 +74,26 @@ else:
 BLOB_PATH = os.path.join(DATA_DIR, "ai-pro-sync.enc.json")
 BAK_PATH = BLOB_PATH + ".bak"
 PROXY_CFG_PATH = os.path.join(DATA_DIR, "proxy.json")
+ACCOUNTS_PATH = os.path.join(DATA_DIR, "accounts.json")
+SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
+WEBUI_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webui.html")
+# Local dev/tests only: allow chat/quota upstreams on private/loopback IPs
+# (a fake upstream in tests). Never set by the fpk cmd/main in production.
+ALLOW_PRIVATE_UPSTREAM = os.environ.get("AI_PRO_ALLOW_PRIVATE_UPSTREAM") == "1"
+SESSION_COOKIE = "ai_pro_session"
+# Each account's chat iframe gets its OWN origin (dedicated port) so a
+# platform page's JS cannot read the NAS token/parent DOM or call other
+# accounts' proxy paths (cross-origin + Origin checks block it). Cookies
+# ignore ports, so the session cookie still reaches the chat origin.
+# 0 disables; bind failure falls back to same-origin /chat (documented).
+CHAT_PORT_BASE = int(os.environ.get("AI_PRO_CHAT_PORT_BASE") or "18800")
+_chat_listeners = {}
+_chat_listeners_lock = threading.Lock()
+SESSION_TTL = 12 * 3600
+MAX_CHAT_BODY = 32 * 1024 * 1024
+MAX_COOKIE_IMPORT = 256 * 1024
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 TOKEN_FILE = os.environ.get("AI_PRO_SYNC_TOKEN_FILE") or (
     os.path.join(os.environ["TRIM_PKGETC"], "token") if os.environ.get("TRIM_PKGETC")
     else os.path.join(DATA_DIR, "token"))
@@ -445,12 +475,8 @@ def outbound_http_get(url, proxy_url=None, proxy_kind=None, timeout=15):
     """GET url, optionally through socks5/http proxy. Returns (status, bytes_read)."""
     p = urllib.parse.urlsplit(url)
     host, port = p.hostname, p.port or (443 if p.scheme == "https" else 80)
-    if proxy_kind == "socks5":
-        sock = socks5_connect(proxy_url, host, port, timeout)
-    elif proxy_kind == "http":
-        sock = http_proxy_connect(proxy_url, host, port, timeout)
-    else:
-        sock = socket.create_connection((host, port), timeout=timeout)
+    sock = connect_upstream(host, port, proxy_url, proxy_kind, timeout,
+                            block_private=False)
     try:
         if p.scheme == "https":
             sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
@@ -664,6 +690,906 @@ def _valid_envelope(env):
     return 8 <= len(salt) <= 64 and 8 <= len(iv) <= 32 and len(data) >= 17
 
 
+
+# ------------------------------------------------------- accounts / quota ----
+# NAS web client (fourth end). Accounts live in DATA_DIR/accounts.json (0600,
+# atomic writes). Imported cookies are credentials: they are used only for
+# server-side chat proxying / quota probes, are never sent back to the
+# browser (public_account exposes names/counts only) and never logged.
+_accounts_lock = threading.RLock()
+_settings_lock = threading.Lock()
+
+# hosts: exact host or any subdomain of a listed suffix is allowed upstream.
+# Auth hosts are included so in-proxy email/password login redirects work;
+# OAuth popups / passkeys still cannot work through a path-prefix proxy
+# (documented in README) -- cookie import is the reliable login path.
+PLATFORMS = {
+    "muse": {"label": "Muse", "url": "https://muse.ai/", "color": "#1677ff",
+             "hosts": ["muse.ai"]},
+    "hark": {"label": "Hark", "url": "https://hark.com/", "color": "#7c3aed",
+             "hosts": ["hark.com"]},
+    "chatgpt": {"label": "ChatGPT", "url": "https://chatgpt.com/", "color": "#0f766e",
+                "hosts": ["chatgpt.com", "auth.openai.com", "oaistatic.com",
+                          "oaiusercontent.com"]},
+    "claude": {"label": "Claude", "url": "https://claude.ai/", "color": "#c2410c",
+               "hosts": ["claude.ai", "anthropic.com"]},
+    "gemini": {"label": "Gemini", "url": "https://gemini.google.com/", "color": "#2563eb",
+               "hosts": ["gemini.google.com", "accounts.google.com",
+                         "www.google.com", "googleusercontent.com", "gstatic.com"]},
+    "grok": {"label": "Grok", "url": "https://grok.com/", "color": "#111827",
+             "hosts": ["grok.com", "x.ai"]},
+    "deepseek": {"label": "DeepSeek", "url": "https://chat.deepseek.com/",
+                 "color": "#4d6bfe", "hosts": ["deepseek.com"]},
+    "kimi": {"label": "Kimi", "url": "https://www.kimi.com/", "color": "#0ea5e9",
+             "hosts": ["kimi.com", "moonshot.cn"]},
+    "qwen": {"label": "通义千问", "url": "https://chat.qwen.ai/", "color": "#9333ea",
+             "hosts": ["qwen.ai", "tongyi.com"]},
+    "doubao": {"label": "豆包", "url": "https://www.doubao.com/chat/",
+               "color": "#0891b2", "hosts": ["doubao.com", "volces.com"]},
+    "perplexity": {"label": "Perplexity", "url": "https://www.perplexity.ai/",
+                   "color": "#0d9488", "hosts": ["perplexity.ai"]},
+    "copilot": {"label": "Copilot", "url": "https://copilot.microsoft.com/",
+                "color": "#0284c7", "hosts": ["copilot.microsoft.com",
+                                              "login.microsoftonline.com"]},
+    "custom": {"label": "自定义站点", "url": "", "color": "#64748b", "hosts": []},
+}
+
+
+def _host_allowed(host, suffixes):
+    host = (host or "").lower().rstrip(".")
+    return bool(host) and any(host == s or host.endswith("." + s) for s in suffixes)
+
+
+def account_base_url(account):
+    if account.get("platform") == "custom":
+        return account.get("custom_url") or ""
+    info = PLATFORMS.get(account.get("platform") or "", {})
+    return account.get("custom_url") or info.get("url") or ""
+
+
+def account_allowed_suffixes(account):
+    info = PLATFORMS.get(account.get("platform") or "", {})
+    suffixes = list(info.get("hosts") or [])
+    base_host = urllib.parse.urlsplit(account_base_url(account)).hostname
+    if base_host and base_host not in suffixes:
+        suffixes.append(base_host)
+    return suffixes
+
+
+def host_allowed_for_account(account, host):
+    return _host_allowed(host, account_allowed_suffixes(account))
+
+
+def validate_custom_url(url, platform):
+    """Return (normalized_url, error). Custom sites: https only (http only
+    under the explicit local-test flag), no credentials-in-URL, no private
+    IP literals -- the chat proxy must not become an SSRF oracle into the LAN."""
+    url = (url or "").strip()
+    if not url:
+        return "", ("自定义站点必须填网址（https://…）" if platform == "custom" else None)
+    if "://" not in url:
+        url = "https://" + url
+    p = urllib.parse.urlsplit(url)
+    if p.scheme not in ("https",) and not (ALLOW_PRIVATE_UPSTREAM and p.scheme == "http"):
+        return "", "网址需以 https:// 开头"
+    if not p.hostname or p.username or p.password:
+        return "", "网址格式不对（不要把账号密码写进网址）"
+    if not ALLOW_PRIVATE_UPSTREAM:
+        try:
+            ip = ipaddress.ip_address(p.hostname)
+            if not ip.is_global:
+                return "", "不能填局域网/本机地址（防止代理被用来探测内网）"
+        except ValueError:
+            pass  # hostname: resolved-IP check happens at connect time
+        if p.hostname in ("localhost",) or p.hostname.endswith(".local"):
+            return "", "不能填局域网/本机地址（防止代理被用来探测内网）"
+    path = p.path or "/"
+    return urllib.parse.urlunsplit((p.scheme, p.netloc, path, "", "")), None
+
+
+def load_accounts():
+    """Missing file -> []. Corrupt file -> ValueError (never silently wipe
+    accounts by treating corruption as empty and overwriting on next save)."""
+    try:
+        with open(ACCOUNTS_PATH, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        raise ValueError("accounts.json 读取失败（%s）；文件已保留未覆盖，"
+                         "请检查数据目录后重试" % type(e).__name__)
+    accounts = obj.get("accounts") if isinstance(obj, dict) else obj
+    if not isinstance(accounts, list):
+        raise ValueError("accounts.json 格式不对；文件已保留未覆盖")
+    return [a for a in accounts if isinstance(a, dict) and a.get("id")]
+
+
+def save_accounts(accounts):
+    atomic_write(ACCOUNTS_PATH,
+                 json.dumps({"version": 1, "accounts": accounts},
+                            ensure_ascii=False).encode(), 0o600)
+
+
+def find_account(accounts, account_id):
+    return next((a for a in accounts if a.get("id") == account_id), None)
+
+
+def _now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def public_account(a):
+    """Browser-safe view: cookie VALUES never leave the server."""
+    cookies = a.get("cookies") or []
+    now = time.time()
+    info = PLATFORMS.get(a.get("platform") or "", {})
+    return {
+        "id": a.get("id"), "platform": a.get("platform"),
+        "platform_label": info.get("label") or a.get("platform"),
+        "color": info.get("color") or "#64748b",
+        "name": a.get("name") or info.get("label") or "账号",
+        "note": a.get("note") or "",
+        "base_url": account_base_url(a),
+        "custom_url": a.get("custom_url") or "",
+        "has_cookies": bool(cookies),
+        "cookie_count": len(cookies),
+        "cookie_names": sorted({c.get("name") for c in cookies if c.get("name")}),
+        "expired_cookie_count": sum(1 for c in cookies
+                                    if c.get("expires") and c["expires"] < now),
+        "quota": a.get("quota"),
+        "created_at": a.get("created_at"), "last_opened_at": a.get("last_opened_at"),
+        "chat_path": "/chat/%s/" % a.get("id"),
+    }
+
+
+# ---- cookie import / jar ----
+_COOKIE_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
+def _parse_expires(v):
+    if v in (None, "", 0):
+        return None
+    if isinstance(v, (int, float)):
+        # EditThisCookie uses epoch seconds; some exporters use ms.
+        return float(v) / 1000.0 if v > 1e12 else float(v)
+    text = str(v).strip()
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(text)
+        if dt:
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+    except Exception:
+        pass
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _cookie_domain_ok(account, domain):
+    domain = (domain or "").lower().lstrip(".").rstrip(".")
+    if not domain or "." not in domain:
+        return False
+    for suffix in account_allowed_suffixes(account):
+        if domain == suffix or domain.endswith("." + suffix) or \
+                suffix.endswith("." + domain):
+            return True
+    return False
+
+
+def _normalize_cookie(account, name, value, domain=None, path=None,
+                      expires=None, secure=None, http_only=None):
+    name = str(name or "").strip()
+    value = "" if value is None else str(value)
+    if not _COOKIE_NAME_RE.match(name) or len(name) > 256 or len(value) > 16384:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value) or ";" in value:
+        return None
+    base_host = urllib.parse.urlsplit(account_base_url(account)).hostname or ""
+    domain = (str(domain).strip().lower().lstrip(".").rstrip(".")
+              if domain else base_host)
+    if not _cookie_domain_ok(account, domain):
+        return None
+    path = str(path or "/")
+    if not path.startswith("/"):
+        path = "/" + path
+    base_scheme = urllib.parse.urlsplit(account_base_url(account)).scheme
+    return {"name": name, "value": value, "domain": domain, "path": path[:512],
+            "expires": _parse_expires(expires),
+            "secure": (base_scheme == "https") if secure is None else bool(secure),
+            "http_only": bool(http_only)}
+
+
+def parse_cookie_import(raw, account):
+    """Accept: 'a=1; b=2' header string, JSON array (EditThisCookie style),
+    JSON object {name:value} / {cookies:[...]}, Netscape cookies.txt.
+    Returns (cookies, rejected_count). Domains unrelated to the platform
+    are rejected so a stray export cannot plant another site's cookies."""
+    items = []  # (name, value, domain, path, expires, secure, http_only)
+    if isinstance(raw, dict):
+        raw = raw.get("cookies", raw.get("cookie", raw))
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.lower().startswith("cookie:"):
+            text = text[7:].strip()
+        if text[:1] in "[{":
+            try:
+                return parse_cookie_import(json.loads(text), account)
+            except ValueError:
+                pass
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") and "\t" not in line:
+                continue
+            if "\t" in line:  # Netscape: domain flag path secure expires name value
+                parts = line.lstrip("#").split("\t")
+                if len(parts) >= 7:
+                    items.append((parts[5], parts[6], parts[0], parts[2],
+                                  parts[4], parts[3].upper() == "TRUE", False))
+                    continue
+            for pair in line.split(";"):
+                pair = pair.strip()
+                if "=" in pair:
+                    n, v = pair.split("=", 1)
+                    # Skip Set-Cookie attributes pasted by mistake.
+                    if n.strip().lower() in ("path", "domain", "expires",
+                                             "max-age", "samesite"):
+                        continue
+                    items.append((n, v.strip().strip('"'), None, None, None, None, False))
+    elif isinstance(raw, list):
+        for entry in raw:
+            if isinstance(entry, dict) and entry.get("name") is not None:
+                items.append((entry.get("name"), entry.get("value"),
+                              entry.get("domain"), entry.get("path"),
+                              entry.get("expirationDate", entry.get("expires")),
+                              entry.get("secure"),
+                              entry.get("httpOnly", entry.get("http_only"))))
+            elif isinstance(entry, str) and "=" in entry:
+                n, v = entry.split("=", 1)
+                items.append((n, v, None, None, None, None, False))
+    elif isinstance(raw, dict):
+        for n, v in raw.items():
+            if isinstance(v, (str, int, float)):
+                items.append((n, v, None, None, None, None, False))
+    cookies, rejected, seen = [], 0, {}
+    for name, value, domain, path, expires, secure, http_only in items[:400]:
+        cookie = _normalize_cookie(account, name, value, domain, path,
+                                   expires, secure, http_only)
+        if cookie is None:
+            rejected += 1
+            continue
+        seen[(cookie["name"], cookie["domain"], cookie["path"])] = cookie
+    cookies = list(seen.values())
+    return cookies, rejected
+
+
+def cookie_header_for(cookies, host, path="/", secure=True):
+    host = (host or "").lower()
+    now, pairs = time.time(), []
+    for c in cookies or []:
+        domain = (c.get("domain") or "").lower()
+        if not (host == domain or host.endswith("." + domain)):
+            continue
+        cpath = c.get("path") or "/"
+        if not (path == cpath or path.startswith(cpath.rstrip("/") + "/")
+                or cpath == "/"):
+            continue
+        if c.get("secure") and not secure:
+            continue
+        if c.get("expires") and c["expires"] < now:
+            continue
+        pairs.append("%s=%s" % (c["name"], c["value"]))
+    return "; ".join(pairs)
+
+
+def merge_set_cookies(cookies, set_cookie_headers, host, request_path="/"):
+    """Merge upstream Set-Cookie into the per-account jar (in place).
+    Returns True if anything changed. Browser never sees these headers."""
+    changed = False
+    for header in set_cookie_headers or []:
+        first, _, rest = str(header).partition(";")
+        if "=" not in first:
+            continue
+        name, value = first.split("=", 1)
+        attrs = {}
+        for part in rest.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k:
+                attrs[k.lower()] = v.strip()
+        domain = attrs.get("domain") or host
+        # A site may only set cookies for itself / a parent domain.
+        if not (host == domain.lstrip(".") or
+                host.endswith("." + domain.lstrip("."))):
+            continue
+        path = attrs.get("path") or "/"
+        expires = _parse_expires(attrs.get("expires"))
+        if attrs.get("max-age") is not None:
+            try:
+                expires = time.time() + int(attrs["max-age"])
+            except ValueError:
+                pass
+        key = (name.strip(), domain.lstrip(".").lower(), path)
+        existing = next((c for c in cookies
+                         if (c["name"], c["domain"], c["path"]) == key), None)
+        if expires is not None and expires <= time.time():
+            if existing:
+                cookies.remove(existing)
+                changed = True
+            continue
+        cookie = {"name": key[0], "value": value.strip(), "domain": key[1],
+                  "path": path, "expires": expires,
+                  "secure": "secure" in attrs, "http_only": "httponly" in attrs}
+        if not _COOKIE_NAME_RE.match(cookie["name"]) or \
+                any(ord(ch) < 32 for ch in cookie["value"]):
+            continue
+        if existing:
+            if existing != cookie:
+                existing.update(cookie)
+                changed = True
+        else:
+            cookies.append(cookie)
+            changed = True
+    return changed
+
+
+def persist_account_cookies(account_id, set_cookie_headers, host, path="/"):
+    if not set_cookie_headers:
+        return
+    with _accounts_lock:
+        try:
+            accounts = load_accounts()
+        except ValueError:
+            return
+        account = find_account(accounts, account_id)
+        if account is None:
+            return
+        cookies = account.setdefault("cookies", [])
+        if merge_set_cookies(cookies, set_cookie_headers, host, path):
+            save_accounts(accounts)
+
+
+# ---- outbound request (quota probes / diagnose; chat streams separately) ----
+def connect_upstream(host, port, proxy_url=None, proxy_kind=None,
+                     timeout=20, block_private=True):
+    """Socket to host:port, direct or via the app proxy. Direct connections
+    validate resolved IPs (SSRF guard) and dial the validated IP so DNS
+    rebinding between check and connect cannot swap in a LAN address."""
+    if proxy_kind == "socks5":
+        return socks5_connect(proxy_url, host, port, timeout)
+    if proxy_kind == "http":
+        return http_proxy_connect(proxy_url, host, port, timeout)
+    if block_private and not ALLOW_PRIVATE_UPSTREAM:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        if not infos:
+            raise ConnectionError("DNS 解析不到 %s" % host)
+        for family, _type, _proto, _name, sockaddr in infos:
+            try:
+                ip = ipaddress.ip_address(sockaddr[0])
+            except ValueError:
+                raise ConnectionError("上游地址异常，已拒绝连接")
+            if getattr(ip, "ipv4_mapped", None) is not None:
+                ip = ip.ipv4_mapped
+            if not ip.is_global:
+                raise ConnectionError("上游解析到非公网地址，已拒绝（防内网探测）")
+        family, _type, _proto, _name, sockaddr = infos[0]
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect(sockaddr)
+        return sock
+    return socket.create_connection((host, port), timeout=timeout)
+
+
+def open_upstream(url, timeout=20, block_private=True):
+    """TLS-wrapped socket to url's host, honoring the app proxy/airport.
+    A broken proxy config raises -- never silently fall back to direct,
+    or quota/chat would leak the NAS IP the user meant to hide."""
+    p = urllib.parse.urlsplit(url)
+    host = p.hostname
+    port = p.port or (443 if p.scheme in ("https", "wss") else 80)
+    proxy_url, kind, _via = resolve_outbound(load_proxy_cfg())
+    sock = connect_upstream(host, port, proxy_url, kind, timeout, block_private)
+    if p.scheme in ("https", "wss"):
+        sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+    return sock, host, port
+
+
+def outbound_request(url, method="GET", headers=None, body=None, timeout=20,
+                     max_bytes=2 * 1024 * 1024, block_private=True):
+    """One HTTP request through the app proxy. Returns (status, [(k,v)], bytes).
+    Does not follow redirects (callers decide, so cookies stay per-account)."""
+    p = urllib.parse.urlsplit(url)
+    sock, host, _port = open_upstream(url, timeout, block_private)
+    try:
+        path = p.path or "/"
+        if p.query:
+            path += "?" + p.query
+        hdrs = {"Host": p.netloc, "User-Agent": BROWSER_UA,
+                "Accept-Encoding": "identity", "Connection": "close"}
+        hdrs.update(headers or {})
+        if body is not None:
+            hdrs["Content-Length"] = str(len(body))
+        lines = ["%s %s HTTP/1.1" % (method, path)] + \
+                ["%s: %s" % kv for kv in hdrs.items()]
+        sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("utf-8", "replace"))
+        if body:
+            sock.sendall(body)
+        resp = http.client.HTTPResponse(sock)
+        resp.begin()
+        data = resp.read(max_bytes + 1) if method != "HEAD" else b""
+        return resp.status, resp.getheaders(), data[:max_bytes]
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+# ---- quota probing (叠号-aligned method: server-side direct API requests
+# with the account's stored cookies, through the app proxy -- never iframe
+# scraping). Endpoint honesty: ChatGPT /backend-api/wham/usage and Claude
+# /api/organizations/{id}/usage are the known web endpoints; Muse/Hark and
+# others have no confirmed public quota endpoint, so candidate identity/
+# usage paths are probed and "no_signal" is reported plainly instead of
+# inventing a number. ----
+_QUOTA_CANDIDATES = {
+    "muse": ["/api/usage", "/api/account/usage", "/api/me"],
+    "hark": ["/api/usage", "/api/account", "/api/me"],
+    "chatgpt": ["/backend-api/wham/usage", "/backend-api/me",
+                "/backend-api/accounts/check/v4-2023-04-27"],
+    "claude": [],  # special org flow below
+    "grok": ["/api/rate-limits", "/rest/rate-limits", "/api/me"],
+    "gemini": ["/api/me"],
+    "deepseek": ["/api/v0/users/current", "/api/me"],
+    "kimi": ["/api/user", "/api/me"],
+    "qwen": ["/api/me"],
+    "doubao": ["/api/me"],
+    "perplexity": ["/api/me", "/api/user"],
+    "copilot": ["/api/me"],
+    "custom": ["/api/usage", "/api/me"],
+}
+_WINDOW_LABELS = {"five_hour": "5 小时窗口", "seven_day": "7 天窗口",
+                  "primary_window": "主窗口", "secondary_window": "次窗口",
+                  "primary": "主窗口", "secondary": "次窗口"}
+
+
+def _iso_or_epoch(v):
+    if v in (None, ""):
+        return None
+    if isinstance(v, (int, float)):
+        return datetime.fromtimestamp(
+            v / 1000.0 if v > 1e12 else v, timezone.utc).isoformat(timespec="seconds")
+    text = str(v).strip()
+    if re.fullmatch(r"\d{10,13}", text):
+        return _iso_or_epoch(int(text))
+    return text[:64]
+
+
+def extract_quota(obj):
+    """Normalize assorted quota JSON shapes into windows/plan/identity."""
+    windows, plan, identity = [], None, {}
+
+    def add_window(label, used=None, remaining=None, limit=None, resets=None):
+        if used is None and remaining is not None and limit:
+            used = 100.0 * (1 - float(remaining) / float(limit))
+        window = {"label": label or "额度",
+                  "used_percent": round(float(used), 1) if used is not None else None,
+                  "remaining_percent": (round(100 - float(used), 1)
+                                        if used is not None else None),
+                  "remaining": remaining, "limit": limit,
+                  "resets_at": _iso_or_epoch(resets)}
+        if window not in windows:
+            windows.append(window)
+
+    def walk(node, label=""):
+        nonlocal plan
+        if isinstance(node, dict):
+            low = {str(k).lower(): v for k, v in node.items()}
+            used = next((low[k] for k in ("utilization", "used_percent",
+                                          "usage_percent", "percent_used")
+                         if isinstance(low.get(k), (int, float))), None)
+            resets = next((low[k] for k in ("resets_at", "reset_at", "resetsat",
+                                            "reset_time", "next_reset")
+                           if low.get(k) not in (None, "")), None)
+            if used is not None:
+                add_window(_WINDOW_LABELS.get(label, label or "额度"),
+                           used=used, resets=resets)
+            remaining = next((low[k] for k in ("remaining_messages",
+                                               "messages_remaining",
+                                               "remaining_count", "remaining")
+                              if isinstance(low.get(k), (int, float))), None)
+            limit = next((low[k] for k in ("limit", "total", "cap", "max")
+                          if isinstance(low.get(k), (int, float))), None)
+            if remaining is not None and used is None:
+                add_window(_WINDOW_LABELS.get(label, label or "剩余额度"),
+                           remaining=remaining, limit=limit, resets=resets)
+            for key in ("plan", "plan_type", "subscription", "tier",
+                        "account_plan", "plan_name"):
+                if plan is None and isinstance(low.get(key), str) and low[key]:
+                    plan = low[key][:64]
+            for src, dst in (("name", "name"), ("display_name", "name"),
+                             ("email", "email"), ("username", "name")):
+                if dst not in identity and isinstance(low.get(src), str) \
+                        and low[src].strip():
+                    identity[dst] = low[src].strip()[:128]
+            for k, v in node.items():
+                walk(v, str(k))
+        elif isinstance(node, list):
+            for item in node[:20]:
+                walk(item, label)
+
+    walk(obj)
+    return windows, plan, identity
+
+
+def _quota_summary(status, windows, plan):
+    if windows:
+        parts = []
+        for w in windows[:3]:
+            if w["remaining_percent"] is not None:
+                parts.append("%s 剩 %s%%" % (w["label"], w["remaining_percent"]))
+            elif w["remaining"] is not None:
+                parts.append("%s 剩 %s" % (w["label"], w["remaining"]))
+        return " · ".join(parts) + ((" · " + plan) if plan else "")
+    return {"no_cookies": "未导入 Cookie，无法查额度",
+            "unauthorized": "登录已失效，请修复登录（重新导入 Cookie）",
+            "blocked": "被上游风控/验证拦截（403），请换代理节点或重新导入 Cookie",
+            "no_signal": "已请求但额度接口无信号（该平台额度接口未确认）",
+            "error": "额度请求失败"}.get(status, "额度未知")
+
+
+def probe_quota(account_id):
+    """Probe one account, cache the result on it, return the quota dict."""
+    with _accounts_lock:
+        accounts = load_accounts()
+        account = find_account(accounts, account_id)
+        if account is None:
+            return None
+        base = account_base_url(account)
+        result = {"status": "no_signal", "checked_at": _now_iso(),
+                  "windows": [], "plan": None, "identity": {},
+                  "source": None, "http_status": None, "message": ""}
+        if not account.get("cookies"):
+            result["status"] = "no_cookies"
+            result["summary"] = _quota_summary("no_cookies", [], None)
+            account["quota"] = result
+            save_accounts(accounts)
+            return result
+
+        def get(url):
+            """GET with this account's cookies; follow <=3 redirects,
+            merging any refreshed Set-Cookie back into the jar."""
+            for _hop in range(4):
+                p = urllib.parse.urlsplit(url)
+                if not host_allowed_for_account(account, p.hostname):
+                    raise ValueError("额度接口跳转到未允许的域名，已停止")
+                cookie = cookie_header_for(account.get("cookies") or [],
+                                           p.hostname, p.path or "/",
+                                           p.scheme == "https")
+                headers = {"Accept": "application/json",
+                           "Referer": base}
+                if cookie:
+                    headers["Cookie"] = cookie
+                status, hdrs, body = outbound_request(url, headers=headers, timeout=12)
+                merge_set_cookies(account.setdefault("cookies", []),
+                                  [v for k, v in hdrs
+                                   if k.lower() == "set-cookie"],
+                                  p.hostname, p.path or "/")
+                location = next((v for k, v in hdrs
+                                 if k.lower() == "location"), None)
+                if status in (301, 302, 303, 307, 308) and location:
+                    url = urllib.parse.urljoin(url, location)
+                    continue
+                return status, body, p.path
+            return 0, b"", urllib.parse.urlsplit(url).path
+
+        saw_auth_wall, saw_block, last_error = False, False, ""
+        urls = [urllib.parse.urljoin(base, path)
+                for path in _QUOTA_CANDIDATES.get(account.get("platform"), ["/api/me"])]
+        try:
+            if account.get("platform") == "claude":
+                status, body, _path = get(urllib.parse.urljoin(base, "/api/organizations"))
+                result["http_status"] = status
+                orgs = json.loads(body) if status == 200 else []
+                org_id = None
+                if isinstance(orgs, list) and orgs:
+                    org_id = orgs[0].get("uuid") or orgs[0].get("id")
+                    _w, _p, ident = extract_quota(orgs[0])
+                    result["identity"].update(ident)
+                if org_id:
+                    urls = [urllib.parse.urljoin(
+                        base, "/api/organizations/%s/usage" % org_id)]
+                elif status in (401, 403):
+                    saw_auth_wall = status == 401
+                    saw_block = status == 403
+            for url in urls:
+                status, body, path = get(url)
+                result["http_status"] = status
+                if status in (401,):
+                    saw_auth_wall = True
+                    continue
+                if status == 403:
+                    saw_block = True
+                    continue
+                if status != 200:
+                    continue
+                try:
+                    obj = json.loads(body)
+                except ValueError:
+                    continue
+                windows, plan, identity = extract_quota(obj)
+                if plan and not result["plan"]:
+                    result["plan"] = plan
+                for k, v in identity.items():
+                    result["identity"].setdefault(k, v)
+                if windows:
+                    result.update(status="ok", windows=windows, source=path)
+                    break
+                if identity or plan:
+                    result["source"] = path  # logged in, quota just unconfirmed
+        except Exception as e:  # sanitized messages only; never cookies
+            last_error = str(e)[:200]
+        if result["status"] != "ok":
+            if saw_auth_wall and not result["identity"]:
+                result["status"] = "unauthorized"
+            elif saw_block and not result["identity"]:
+                result["status"] = "blocked"
+            elif last_error and not result["identity"]:
+                result["status"] = "error"
+                result["message"] = last_error
+            else:
+                result["status"] = "no_signal"
+        result["summary"] = _quota_summary(result["status"], result["windows"],
+                                           result["plan"])
+        # First identity fetch names the account (like phone/desktop);
+        # a user-chosen name is never overwritten.
+        ident_name = result["identity"].get("name") or result["identity"].get("email")
+        if ident_name and not account.get("name_custom"):
+            account["name"] = ident_name
+        account["quota"] = result
+        save_accounts(accounts)
+        log("quota probe platform=%s status=%s" %
+            (account.get("platform"), result["status"]))
+        return result
+
+
+# ---- settings / alerts / health / diagnose ----
+_DEFAULT_SETTINGS = {"quota_alert_remaining_percent": 20,
+                     "quota_stale_hours": 24}
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+        if isinstance(obj, dict):
+            merged = dict(_DEFAULT_SETTINGS)
+            merged.update({k: obj[k] for k in _DEFAULT_SETTINGS if k in obj})
+            return merged
+    except (OSError, ValueError):
+        pass
+    return dict(_DEFAULT_SETTINGS)
+
+
+def save_settings(settings):
+    with _settings_lock:
+        atomic_write(SETTINGS_PATH, json.dumps(settings).encode(), 0o600)
+
+
+def compute_alerts(accounts, settings=None):
+    """Quota/login alerts from cached probe results (no network here)."""
+    settings = settings or load_settings()
+    threshold = settings.get("quota_alert_remaining_percent", 20)
+    stale_before = time.time() - float(settings.get("quota_stale_hours", 24)) * 3600
+    alerts = []
+    for a in accounts:
+        pub = public_account(a)
+        quota = a.get("quota") or {}
+
+        def add(level, kind, message, action):
+            alerts.append({"account_id": a["id"], "account_name": pub["name"],
+                           "platform": a.get("platform"),
+                           "platform_label": pub["platform_label"],
+                           "level": level, "type": kind,
+                           "message": message, "action": action})
+
+        if not pub["has_cookies"]:
+            add("warn", "no_cookies", "未导入 Cookie，聊天与额度都不可用", "import_cookie")
+            continue
+        if pub["expired_cookie_count"]:
+            add("warn", "cookie_expired",
+                "%d 个 Cookie 已过期" % pub["expired_cookie_count"], "repair")
+        if quota.get("status") in ("unauthorized", "blocked"):
+            add("error", "login", quota.get("summary") or "登录失效", "repair")
+        for w in quota.get("windows") or []:
+            rp = w.get("remaining_percent")
+            if rp is not None and rp <= threshold:
+                add("error" if rp <= 5 else "warn", "quota_low",
+                    "%s 仅剩 %s%%%s" % (w["label"], rp,
+                                        ("，%s 重置" % w["resets_at"])
+                                        if w.get("resets_at") else ""),
+                    "quota")
+            elif w.get("remaining") is not None and \
+                    isinstance(w["remaining"], (int, float)) and w["remaining"] <= 2:
+                add("warn", "quota_low",
+                    "%s 仅剩 %s" % (w["label"], w["remaining"]), "quota")
+        checked = quota.get("checked_at")
+        checked_ts = None
+        if checked:
+            try:
+                checked_ts = datetime.fromisoformat(checked).timestamp()
+            except ValueError:
+                checked_ts = None
+        if checked_ts is None or checked_ts < stale_before:
+            add("info", "quota_stale", "额度数据已过期或从未刷新", "quota")
+    order = {"error": 0, "warn": 1, "info": 2}
+    return sorted(alerts, key=lambda x: order.get(x["level"], 3))
+
+
+def health_report(run_outbound=False):
+    """Four-end sync hub + NAS client health. Outbound check is opt-in
+    (it uses the app proxy and can take seconds)."""
+    checks = []
+
+    def add(cid, label, status, detail, action=""):
+        checks.append({"id": cid, "label": label, "status": status,
+                       "detail": detail, "action": action})
+
+    add("service", "NAS 服务", "ok",
+        "AI Pro %s 运行中，已运行 %d 秒" % (VERSION, int(time.time() - STARTED)))
+    add("token", "访问令牌", "ok" if current_token() else "warn",
+        "已设置" if current_token() else
+        "未设置：局域网内可访问，请尽快在「我 → 访问令牌」设置", "settings")
+    meta = blob_meta()
+    if meta["exists"]:
+        age_h = None
+        try:
+            age_h = (datetime.now(timezone.utc) -
+                     datetime.fromisoformat(meta["updated"])).total_seconds() / 3600
+        except (ValueError, TypeError):
+            pass
+        add("sync", "四端同步文件（加密）",
+            "warn" if age_h is not None and age_h > 72 else "ok",
+            "%d 字节，最后更新 %s（NAS 看不到明文，也分不清是哪一端上传的）"
+            % (meta["size"], meta["updated"]), "sync")
+    else:
+        add("sync", "四端同步文件（加密）", "warn",
+            "尚不存在：任一端（安卓/Windows/macOS）首次同步后会出现", "sync")
+    try:
+        accounts = load_accounts()
+        with_cookies = sum(1 for a in accounts if a.get("cookies"))
+        add("accounts", "NAS 网页端账号", "ok" if accounts else "warn",
+            "共 %d 个账号，%d 个已导入 Cookie" % (len(accounts), with_cookies),
+            "accounts")
+        alerts = compute_alerts(accounts)
+        bad = [x for x in alerts if x["level"] in ("error", "warn")]
+        add("alerts", "额度/登录提醒", "error" if any(
+            x["level"] == "error" for x in bad) else ("warn" if bad else "ok"),
+            "%d 条需处理提醒" % len(bad) if bad else "暂无额度或登录提醒",
+            "alerts")
+    except ValueError as e:
+        add("accounts", "NAS 网页端账号", "error", str(e), "accounts")
+    proxy = public_proxy_status()
+    last = proxy.get("last_check") or {}
+    if run_outbound:
+        result = run_connectivity_check("https://www.google.com/generate_204")
+        add("proxy", "本应用代理/机场", "ok" if result.get("ok") else "error",
+            "%s · %s ms%s" % (result.get("via"), result.get("latency_ms"),
+                               (" · " + result["error"]) if result.get("error") else ""),
+            "settings")
+    else:
+        add("proxy", "本应用代理/机场",
+            "ok" if proxy["mode"] == "none" or last.get("ok") else "warn",
+            "模式 %s%s（点「深度检测」会真实出站测一次）"
+            % (proxy["mode"],
+               ("，上次检测 %s" % ("通" if last.get("ok") else "不通"))
+               if last.get("at") else "，尚未检测"), "settings")
+    try:
+        usage = shutil.disk_usage(DATA_DIR if os.path.isdir(DATA_DIR) else ".")
+        free_gb = usage.free / 1e9
+        writable = os.access(DATA_DIR, os.W_OK) if os.path.isdir(DATA_DIR) else False
+        add("storage", "数据目录", "ok" if writable and free_gb > 0.2 else "warn",
+            "可用 %.1f GB，%s" % (free_gb, "可写" if writable else "不可写"),
+            "settings")
+    except OSError as e:
+        add("storage", "数据目录", "error", "无法读取：%s" % type(e).__name__)
+    overall = ("error" if any(c["status"] == "error" for c in checks) else
+               "warn" if any(c["status"] == "warn" for c in checks) else "ok")
+    return {"overall": overall, "checked_at": _now_iso(), "checks": checks}
+
+
+def ensure_chat_listener(account_id):
+    """Start (once) a chat-only listener for one account; return its port
+    or None when disabled/unbindable (caller falls back to same-origin)."""
+    if not CHAT_PORT_BASE:
+        return None
+    with _chat_listeners_lock:
+        existing = _chat_listeners.get(account_id)
+        if existing:
+            return existing[0]
+        start = CHAT_PORT_BASE + (int(account_id[:4], 16) % 80
+                                  if re.fullmatch(r"[0-9a-f]{4,}", account_id)
+                                  else 0)
+        for offset in range(80):
+            port = CHAT_PORT_BASE + (start - CHAT_PORT_BASE + offset) % 80
+            try:
+                srv = ThreadingHTTPServer((HOST, port), Handler)
+            except OSError:
+                continue
+            srv.daemon_threads = True
+            srv.ai_pro_chat_only = True
+            srv.ai_pro_chat_account = account_id
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            _chat_listeners[account_id] = (port, srv)
+            log("chat origin for account %s on port %d" % (account_id, port))
+            return port
+        log("WARNING: no free chat-origin port for account %s; "
+            "falling back to same-origin chat" % account_id)
+        return None
+
+
+def stop_chat_listeners():
+    with _chat_listeners_lock:
+        for _port, srv in _chat_listeners.values():
+            threading.Thread(target=srv.shutdown, daemon=True).start()
+        _chat_listeners.clear()
+
+
+def diagnose_account(account_id, live=False):
+    """Login-repair diagnosis: cookie jar shape + (optionally) live quota
+    probe and platform reachability through the app proxy."""
+    accounts = load_accounts()
+    account = find_account(accounts, account_id)
+    if account is None:
+        return None
+    pub = public_account(account)
+    issues, steps = [], []
+    if not pub["has_cookies"]:
+        issues.append("还没有导入 Cookie")
+        steps += ["在电脑浏览器登录该平台，用 Cookie 导出扩展导出 JSON",
+                  "回到这里点「导入 Cookie」粘贴（只存 NAS，不回显）",
+                  "或点「打开聊天」尝试在代理页里邮箱/密码登录（通行密钥/OAuth 弹窗大概率不行）"]
+    if pub["expired_cookie_count"]:
+        issues.append("%d 个 Cookie 已过期" % pub["expired_cookie_count"])
+        steps.append("重新在浏览器登录后导出最新 Cookie 并替换导入")
+    quota = account.get("quota") or {}
+    if quota.get("status") == "unauthorized":
+        issues.append("上次额度探测显示登录已失效（401）")
+        steps.append("重新导入 Cookie；若仍失效，先在官网确认账号本身能登录")
+    elif quota.get("status") == "blocked":
+        issues.append("上次请求被上游风控拦截（403）")
+        steps += ["在「我 → 本应用代理」换一个机场节点后重试",
+                  "或重新导入 Cookie 后再测"]
+    elif quota.get("status") == "no_signal" and pub["has_cookies"]:
+        issues.append("能请求但额度接口无信号（平台未确认额度接口，或 Cookie 不完整）")
+        steps.append("确认导出的是该平台全部 Cookie（含 HttpOnly），再刷新额度")
+    live_result = None
+    if live:
+        live_result = {"quota": probe_quota(account_id)}
+        accounts = load_accounts()
+        account = find_account(accounts, account_id) or account
+        try:
+            status, _hdrs, _body = outbound_request(
+                account_base_url(account), method="GET", max_bytes=65536)
+            live_result["platform_http_status"] = status
+            live_result["platform_reachable"] = status < 500
+        except Exception as e:
+            live_result["platform_reachable"] = False
+            live_result["platform_error"] = str(e)[:200]
+            issues.append("经本应用代理连不上平台：%s" % str(e)[:120])
+            steps.append("检查「我 → 本应用代理/机场」设置与节点连通性")
+    return {"account": public_account(account), "issues": issues,
+            "steps": steps, "live": live_result,
+            "healthy": not issues}
+
 # ------------------------------------------------------------------ http ----
 _LAN_NETS = [ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -679,6 +1605,87 @@ def _ip_is_lan(text):
     if getattr(ip, "ipv4_mapped", None) is not None:
         ip = ip.ipv4_mapped
     return any(ip.version == net.version and ip in net for net in _LAN_NETS)
+
+
+_SESSION_SECRET = secrets.token_hex(32)
+
+
+def _chat_bootstrap_js(account):
+    """Injected into proxied HTML: pull root-relative / allowed-host
+    requests back through /chat/<id>/ and namespace browser storage per
+    account (all accounts share the NAS origin, so without this their
+    localStorage/IndexedDB would mix). Best-effort by design -- see README
+    limits (passkeys, OAuth popups, service workers cannot be proxied)."""
+    prefix = "/chat/%s" % account["id"]
+    suffixes = json.dumps(account_allowed_suffixes(account))
+    return (
+        "(function(){try{var P=" + json.dumps(prefix) + ",SUF=" + suffixes + ";"
+        "function allowed(h){h=(h||'').toLowerCase();return SUF.some(function(s){"
+        "return h===s||h.endsWith('.'+s);});}"
+        "function map(u){try{var x=new URL(u,location.href);"
+        "if(x.origin===location.origin){"
+        "if(x.pathname.indexOf(P+'/')===0||x.pathname===P)return u;"
+        "return P+x.pathname+x.search+x.hash;}"
+        "if((x.protocol==='http:'||x.protocol==='https:')&&allowed(x.hostname))"
+        "return P+'/__host/'+x.hostname+x.pathname+x.search+x.hash;"
+        "if((x.protocol==='ws:'||x.protocol==='wss:')&&allowed(x.hostname))"
+        "return (location.protocol==='https:'?'wss://':'ws://')+location.host"
+        "+P+'/__host/'+x.hostname+x.pathname+x.search;"
+        "}catch(e){}return u;}"
+        "var of=window.fetch;if(of)window.fetch=function(i,o){"
+        "try{if(typeof i==='string'||i instanceof URL)i=map(String(i));"
+        "else if(i&&i.url)i=new Request(map(i.url),i);}catch(e){}"
+        "return of.call(this,i,o);};"
+        "var xo=XMLHttpRequest.prototype.open;"
+        "XMLHttpRequest.prototype.open=function(m,u){"
+        "arguments[1]=map(u);return xo.apply(this,arguments);};"
+        "var OW=window.WebSocket;if(OW)window.WebSocket=function(u,p){"
+        "return p?new OW(map(u),p):new OW(map(u));};"
+        "var OE=window.EventSource;if(OE)window.EventSource=function(u,o){"
+        "return new OE(map(u),o);};"
+        "if(navigator.sendBeacon){var ob=navigator.sendBeacon.bind(navigator);"
+        "navigator.sendBeacon=function(u,d){return ob(map(u),d);};}"
+        "['pushState','replaceState'].forEach(function(k){var f=history[k];"
+        "history[k]=function(s,t,u){if(u!=null){try{var x=new URL(u,location.href);"
+        "u=(x.origin===location.origin&&x.pathname.indexOf(P+'/')!==0)"
+        "?P+x.pathname+x.search+x.hash:map(u);}catch(e){}}"
+        "return f.call(history,s,t,u);};});"
+        "var ow=window.open;window.open=function(u){"
+        "if(u)arguments[0]=map(u);return ow.apply(window,arguments);};"
+        "document.addEventListener('click',function(e){"
+        "var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;"
+        "if(!a||a.hasAttribute('download'))return;"
+        "var m=map(a.href);if(m!==a.href&&a.target!=='_blank'){"
+        "e.preventDefault();location.href=m;}"
+        "else if(m!==a.href&&a.target==='_blank'){a.href=m;}},true);"
+        "var NS='ai-pro:'+P+':';"
+        "try{var SP=Storage.prototype,og=SP.getItem,os=SP.setItem,"
+        "or=SP.removeItem,oc=SP.clear,ok=SP.key;"
+        "SP.getItem=function(k){return og.call(this,NS+k);};"
+        "SP.setItem=function(k,v){return os.call(this,NS+k,v);};"
+        "SP.removeItem=function(k){return or.call(this,NS+k);};"
+        "SP.clear=function(){var ks=[];for(var i=0;i<this.length;i++){"
+        "var k=ok.call(this,i);if(k&&k.indexOf(NS)===0)ks.push(k);}"
+        "ks.forEach(function(k){or.call(this,k);},this);};"
+        "}catch(e){}"
+        "try{if(window.indexedDB){var io=indexedDB.open.bind(indexedDB),"
+        "id=indexedDB.deleteDatabase.bind(indexedDB);"
+        "indexedDB.open=function(n,v){return v===undefined?io(NS+n):io(NS+n,v);};"
+        "indexedDB.deleteDatabase=function(n){return id(NS+n);};}}catch(e){}"
+        "try{var desc=Object.getOwnPropertyDescriptor(Document.prototype,'cookie');"
+        "if(desc&&desc.get&&desc.set)Object.defineProperty(document,'cookie',{"
+        "get:function(){return desc.get.call(document).split('; ')"
+        ".filter(function(c){return c.indexOf(NS)===0;})"
+        ".map(function(c){return c.slice(NS.length);}).join('; ');},"
+        "set:function(v){var p=String(v).split(';');"
+        "p[0]=NS+p[0].trim();desc.set.call(document,p.join(';'));},"
+        "configurable:true});}catch(e){}"
+        "try{if(navigator.serviceWorker)navigator.serviceWorker.register="
+        "function(){return Promise.reject(new Error('service worker disabled in AI Pro proxy'));};"
+        "}catch(e){}"
+        "}catch(e){}})();"
+    )
+
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -712,6 +1719,20 @@ class Handler(BaseHTTPRequestHandler):
         log("%s %s" % (self.command, urllib.parse.urlsplit(self.path).path))
 
     # helpers
+    def chat_only_guard(self, path):
+        """On a per-account chat origin, only that account's /chat paths
+        (and /health for reachability probes) exist -- no /api, /sync,
+        /proxy or root page for platform JS to abuse."""
+        if not getattr(self.server, "ai_pro_chat_only", False):
+            return False
+        account_id = getattr(self.server, "ai_pro_chat_account", "")
+        if path == "/health" or path == "/chat/" + account_id or \
+                path.startswith("/chat/" + account_id + "/"):
+            return False
+        self.close_connection = True
+        self.send_json(404, {"error": "not found"})
+        return True
+
     def send_json(self, code, obj, extra=None):
         body = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
@@ -840,12 +1861,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         # Deliberately no Access-Control-Allow-Origin: see send_json.
         self.send_response(204)
-        self.send_header("Allow", "GET, PUT, POST, HEAD, OPTIONS")
+        self.send_header("Allow", "GET, PUT, POST, PATCH, DELETE, HEAD, OPTIONS")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
+        if self.chat_only_guard(path):
+            return
         if path == "/health":
             # token_set (not the token) lets clients tell "no token yet"
             # apart from "wrong token" in plain language.
@@ -871,20 +1894,54 @@ class Handler(BaseHTTPRequestHandler):
             if self.require_auth():
                 return self.send_json(200, public_proxy_status())
             return
+        if path.startswith("/api/"):
+            if self.api_dispatch("GET", path):
+                return
+            return self.send_json(404, {"error": "not found"})
+        m = re.fullmatch(r"/chat/([A-Za-z0-9_-]+)(?:/(.*))?", path, re.S)
+        if m:
+            if m.group(2) is None:
+                self.send_response(302)
+                self.send_header("Location", "/chat/%s/" % m.group(1))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self.chat_proxy(m.group(1), m.group(2) or "")
         return self.send_json(404, {"error": "not found"})
 
     do_HEAD = do_GET
 
     def do_PUT(self):
-        if urllib.parse.urlsplit(self.path).path == "/sync":
+        path = urllib.parse.urlsplit(self.path).path
+        if self.chat_only_guard(path):
+            return
+        if path.startswith("/api/"):
+            if self.api_dispatch("PUT", path):
+                return
+            self.close_connection = True
+            return self.send_json(404, {"error": "not found"})
+        m = re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/(.*)", path, re.S)
+        if m:
+            return self.chat_proxy(m.group(1), m.group(2))
+        if path == "/sync":
             return self.put_sync()
         self.close_connection = True
         return self.send_json(404, {"error": "not found"})
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
+        if self.chat_only_guard(path):
+            return
         if path == "/setup/token":
             return self.setup_token()
+        if path.startswith("/api/"):
+            if self.api_dispatch("POST", path):
+                return
+            self.close_connection = True
+            return self.send_json(404, {"error": "not found"})
+        m = re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/(.*)", path, re.S)
+        if m:
+            return self.chat_proxy(m.group(1), m.group(2))
         if path not in ("/proxy/config", "/proxy/check", "/proxy/subscription/refresh"):
             self.close_connection = True
             return self.send_json(404, {"error": "not found"})
@@ -951,6 +2008,30 @@ class Handler(BaseHTTPRequestHandler):
             save_proxy_cfg(cfg)
             log("subscription refreshed: %d nodes" % len(nodes))
             return self.send_json(200, public_proxy_status(cfg))
+
+    def do_PATCH(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if self.chat_only_guard(path):
+            return
+        if path.startswith("/api/") and self.api_dispatch("PATCH", path):
+            return
+        m = re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/(.*)", path, re.S)
+        if m:
+            return self.chat_proxy(m.group(1), m.group(2))
+        self.close_connection = True
+        return self.send_json(404, {"error": "not found"})
+
+    def do_DELETE(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if self.chat_only_guard(path):
+            return
+        if path.startswith("/api/") and self.api_dispatch("DELETE", path):
+            return
+        m = re.fullmatch(r"/chat/([A-Za-z0-9_-]+)/(.*)", path, re.S)
+        if m:
+            return self.chat_proxy(m.group(1), m.group(2))
+        self.close_connection = True
+        return self.send_json(404, {"error": "not found"})
 
     def setup_token(self):
         """First-run only: persist a browser-generated token (0600).
@@ -1079,372 +2160,755 @@ class Handler(BaseHTTPRequestHandler):
                                     "updated": new_meta["updated"], "etag": new_meta["etag"]},
                               {"ETag": new_meta["etag"]})
 
+    # ---- web client session (cookie auth for iframe chat proxy) ----
+    def make_session(self):
+        mode = "tok" if current_token() else "lan"
+        payload = "%d.%s" % (int(time.time()) + SESSION_TTL, mode)
+        key = (current_token() or _SESSION_SECRET).encode()
+        sig = hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()
+        return payload + "." + sig
+
+    def valid_session(self):
+        raw = ""
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == SESSION_COOKIE:
+                raw = value.strip()
+        parts = raw.split(".")
+        if len(parts) != 3:
+            return False
+        exp, mode, sig = parts
+        if mode != ("tok" if current_token() else "lan"):
+            return False
+        try:
+            if int(exp) < time.time():
+                return False
+        except ValueError:
+            return False
+        if mode == "lan" and not self.client_is_lan():
+            return False
+        key = (current_token() or _SESSION_SECRET).encode()
+        want = hmac.new(key, ("%s.%s" % (exp, mode)).encode(),
+                        hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, want)
+
+    def require_app_auth(self):
+        """Accounts/chat/settings APIs: bearer token or session cookie.
+        With no token set yet, LAN only (cookies on the NAS are credentials,
+        stricter than the encrypted-blob sync endpoints)."""
+        if not current_token():
+            if self.client_is_lan():
+                return True
+            self.close_connection = True
+            self.send_json(403, {"error": "未设置访问令牌时，账号功能仅限局域网；"
+                                          "请先设置令牌"})
+            return False
+        if self.authed() or self.valid_session():
+            return True
+        self.close_connection = True
+        self.send_json(401, {"error": "需要访问令牌：请在页面输入与三端相同的令牌"})
+        return False
+
+    def read_json(self, limit=1024 * 1024):
+        raw = self.read_body(limit)
+        if raw is None:
+            self.send_json(413, {"error": "请求体过大"})
+            return None
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            self.send_json(400, {"error": "请求需为 JSON"})
+            return None
+        if not isinstance(data, dict):
+            self.send_json(400, {"error": "请求需为 JSON 对象"})
+            return None
+        return data
+
+    # ---- /api/* dispatch ----
+    def api_dispatch(self, method, path):
+        if path == "/api/session":
+            if method == "POST":
+                if self.reject_cross_site():
+                    return True
+                data = self.read_json(4096)
+                if data is None:
+                    return True
+                if current_token():
+                    supplied = str(data.get("token") or "").strip()
+                    auth = self.headers.get("Authorization") or ""
+                    if not supplied and auth.lower().startswith("bearer "):
+                        supplied = auth[7:].strip()
+                    if not hmac.compare_digest(supplied.encode(),
+                                               current_token().encode()):
+                        return self.send_json(401, {"error": "访问令牌不正确"}) or True
+                elif not self.client_is_lan():
+                    return self.send_json(403, {"error": "未设置令牌时仅限局域网"}) or True
+                cookie = ("%s=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=%d"
+                          % (SESSION_COOKIE, self.make_session(), SESSION_TTL))
+                return self.send_json(200, {"ok": True, "token_set": bool(current_token())},
+                                      {"Set-Cookie": cookie}) or True
+            if method == "DELETE":
+                if self.reject_cross_site():
+                    return True
+                return self.send_json(200, {"ok": True},
+                                      {"Set-Cookie": SESSION_COOKIE +
+                                       "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"}) or True
+            return False
+        if not path.startswith("/api/"):
+            return False
+        if method not in ("GET", "HEAD") and self.reject_cross_site():
+            return True
+        if not self.require_app_auth():
+            return True
+        try:
+            return self._api_inner(method, path)
+        except ValueError as e:
+            return self.send_json(500, {"error": str(e)[:300]}) or True
+
+    def _api_inner(self, method, path):
+        if path == "/api/overview" and method == "GET":
+            accounts = load_accounts()
+            meta = blob_meta()
+            return self.send_json(200, {
+                "version": VERSION, "uptime": int(time.time() - STARTED),
+                "chat_port_base": CHAT_PORT_BASE,
+                "token_set": bool(current_token()),
+                "sync": meta, "proxy": public_proxy_status(),
+                "accounts": [public_account(a) for a in accounts],
+                "alerts": compute_alerts(accounts),
+                "settings": load_settings(),
+                "health": health_report(False),
+                "ends": [
+                    {"id": "android", "label": "Android 手机"},
+                    {"id": "windows", "label": "Windows 桌面"},
+                    {"id": "macos", "label": "macOS 桌面"},
+                    {"id": "nas", "label": "NAS 网页端（本页，第四端）"}],
+            }) or True
+        if path == "/api/platforms" and method == "GET":
+            return self.send_json(200, {"platforms": [
+                {"id": pid, "label": info["label"], "url": info["url"],
+                 "color": info["color"]} for pid, info in PLATFORMS.items()]}) or True
+        if path == "/api/alerts" and method == "GET":
+            return self.send_json(200, {"alerts": compute_alerts(load_accounts())}) or True
+        if path == "/api/health-check" and method in ("GET", "POST"):
+            deep = False
+            if method == "POST":
+                data = self.read_json(4096)
+                if data is None:
+                    return True
+                deep = bool(data.get("deep"))
+            return self.send_json(200, health_report(deep)) or True
+        if path == "/api/settings":
+            if method == "GET":
+                return self.send_json(200, load_settings()) or True
+            if method == "PUT":
+                data = self.read_json(4096)
+                if data is None:
+                    return True
+                settings = load_settings()
+                try:
+                    if "quota_alert_remaining_percent" in data:
+                        v = float(data["quota_alert_remaining_percent"])
+                        if not 0 <= v <= 90:
+                            raise ValueError
+                        settings["quota_alert_remaining_percent"] = v
+                    if "quota_stale_hours" in data:
+                        v = float(data["quota_stale_hours"])
+                        if not 1 <= v <= 720:
+                            raise ValueError
+                        settings["quota_stale_hours"] = v
+                except (TypeError, ValueError):
+                    return self.send_json(400, {"error": "设置数值超出范围"}) or True
+                save_settings(settings)
+                return self.send_json(200, settings) or True
+            return False
+        if path == "/api/accounts/export" and method == "GET":
+            # Metadata only: cookie values are credentials and are NOT exported.
+            payload = {"format": "ai-pro-nas-accounts", "version": 1,
+                       "exported_at": _now_iso(),
+                       "accounts": [{"platform": a.get("platform"),
+                                     "name": a.get("name"), "note": a.get("note"),
+                                     "custom_url": a.get("custom_url") or ""}
+                                    for a in load_accounts()]}
+            body = json.dumps(payload, ensure_ascii=False, indent=2).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Disposition",
+                             'attachment; filename="ai-pro-nas-accounts.json"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return True
+        if path == "/api/accounts/import" and method == "POST":
+            data = self.read_json(2 * 1024 * 1024)
+            if data is None:
+                return True
+            items = data.get("accounts")
+            if not isinstance(items, list) or len(items) > 100:
+                return self.send_json(400, {"error": "导入格式不对：需要 {accounts:[…]}"}) or True
+            created, skipped = 0, 0
+            with _accounts_lock:
+                accounts = load_accounts()
+                for item in items:
+                    item = dict(item) if isinstance(item, dict) else {}
+                    item.pop("cookies", None)  # metadata import only
+                    account, err = self._build_account(item)
+                    if err:
+                        skipped += 1
+                        continue
+                    accounts.append(account)
+                    created += 1
+                save_accounts(accounts)
+            return self.send_json(200, {"ok": True, "created": created,
+                                        "skipped": skipped}) or True
+        if path == "/api/quota/refresh-all" and method == "POST":
+            if self.read_json(4096) is None:
+                return True
+            results = {}
+            for a in load_accounts():
+                if a.get("cookies"):
+                    results[a["id"]] = probe_quota(a["id"])
+            accounts = load_accounts()
+            return self.send_json(200, {
+                "results": results,
+                "accounts": [public_account(a) for a in accounts],
+                "alerts": compute_alerts(accounts)}) or True
+        if path == "/api/accounts":
+            if method == "GET":
+                return self.send_json(200, {"accounts": [
+                    public_account(a) for a in load_accounts()]}) or True
+            if method == "POST":
+                data = self.read_json(MAX_COOKIE_IMPORT + 65536)
+                if data is None:
+                    return True
+                account, err = self._build_account(data)
+                if err:
+                    return self.send_json(400, {"error": err}) or True
+                with _accounts_lock:
+                    accounts = load_accounts()
+                    accounts.append(account)
+                    save_accounts(accounts)
+                log("account added platform=%s cookies=%d" %
+                    (account["platform"], len(account["cookies"])))
+                return self.send_json(201, {"account": public_account(account)}) or True
+            return False
+        m = re.fullmatch(r"/api/accounts/([A-Za-z0-9_-]+)(?:/(cookies|quota|diagnose|repair|chat-session))?",
+                         path)
+        if not m:
+            return False
+        account_id, action = m.group(1), m.group(2)
+        if action is None and method == "PATCH":
+            data = self.read_json(65536)
+            if data is None:
+                return True
+            with _accounts_lock:
+                accounts = load_accounts()
+                account = find_account(accounts, account_id)
+                if account is None:
+                    return self.send_json(404, {"error": "账号不存在"}) or True
+                if "name" in data:
+                    name = str(data["name"]).strip()[:64]
+                    if not name:
+                        return self.send_json(400, {"error": "名称不能为空"}) or True
+                    account["name"], account["name_custom"] = name, True
+                if "note" in data:
+                    account["note"] = str(data["note"])[:200]
+                if "custom_url" in data:
+                    url, err = validate_custom_url(data["custom_url"],
+                                                   account["platform"])
+                    if err:
+                        return self.send_json(400, {"error": err}) or True
+                    if url and account["platform"] != "custom" and not \
+                            _host_allowed(urllib.parse.urlsplit(url).hostname,
+                                          PLATFORMS[account["platform"]]["hosts"]):
+                        return self.send_json(400, {"error": "该平台账号的网址域名不在允许列表"}) or True
+                    account["custom_url"] = url
+                save_accounts(accounts)
+                return self.send_json(200, {"account": public_account(account)}) or True
+        if action is None and method == "DELETE":
+            with _accounts_lock:
+                accounts = load_accounts()
+                kept = [a for a in accounts if a["id"] != account_id]
+                if len(kept) == len(accounts):
+                    return self.send_json(404, {"error": "账号不存在"}) or True
+                save_accounts(kept)
+            log("account removed id=%s" % account_id)
+            return self.send_json(200, {"ok": True}) or True
+        if action == "cookies" and method == "POST":
+            data = self.read_json(MAX_COOKIE_IMPORT + 65536)
+            if data is None:
+                return True
+            with _accounts_lock:
+                accounts = load_accounts()
+                account = find_account(accounts, account_id)
+                if account is None:
+                    return self.send_json(404, {"error": "账号不存在"}) or True
+                cookies, rejected = parse_cookie_import(
+                    data.get("cookies", ""), account)
+                if not cookies:
+                    return self.send_json(400, {
+                        "error": "没有解析到可用 Cookie（%d 条被拒：域名与平台不符或格式不对）。"
+                                 "请粘贴 Cookie 头字符串或导出 JSON" % rejected}) or True
+                if data.get("mode") == "merge":
+                    merged = {(c["name"], c["domain"], c["path"]): c
+                              for c in account.get("cookies") or []}
+                    merged.update({(c["name"], c["domain"], c["path"]): c
+                                   for c in cookies})
+                    account["cookies"] = list(merged.values())
+                else:
+                    account["cookies"] = cookies
+                account["quota"] = None  # stale after credential change
+                save_accounts(accounts)
+                return self.send_json(200, {
+                    "account": public_account(account),
+                    "imported": len(cookies), "rejected": rejected}) or True
+        if action == "cookies" and method == "DELETE":
+            with _accounts_lock:
+                accounts = load_accounts()
+                account = find_account(accounts, account_id)
+                if account is None:
+                    return self.send_json(404, {"error": "账号不存在"}) or True
+                account["cookies"], account["quota"] = [], None
+                save_accounts(accounts)
+                return self.send_json(200, {"account": public_account(account)}) or True
+        if action == "chat-session" and method == "POST":
+            if self.read_json(4096) is None:
+                return True
+            if find_account(load_accounts(), account_id) is None:
+                return self.send_json(404, {"error": "账号不存在"}) or True
+            port = ensure_chat_listener(account_id)
+            return self.send_json(200, {
+                "chat_port": port, "isolated_origin": bool(port),
+                "chat_path": "/chat/%s/" % account_id}) or True
+        if action == "quota" and method == "POST":
+            if self.read_json(4096) is None:
+                return True
+            quota = probe_quota(account_id)
+            if quota is None:
+                return self.send_json(404, {"error": "账号不存在"}) or True
+            account = find_account(load_accounts(), account_id)
+            return self.send_json(200, {"quota": quota,
+                                        "account": public_account(account)}) or True
+        if action == "diagnose" and method in ("GET", "POST"):
+            live = False
+            if method == "POST":
+                data = self.read_json(4096)
+                if data is None:
+                    return True
+                live = bool(data.get("live"))
+            report = diagnose_account(account_id, live=live)
+            if report is None:
+                return self.send_json(404, {"error": "账号不存在"}) or True
+            return self.send_json(200, report) or True
+        if action == "repair" and method == "POST":
+            data = self.read_json(4096)
+            if data is None:
+                return True
+            repair = data.get("action")
+            if repair not in ("clear_cookies", "clear_quota", "clear_both"):
+                return self.send_json(400, {"error": "未知修复动作"}) or True
+            with _accounts_lock:
+                accounts = load_accounts()
+                account = find_account(accounts, account_id)
+                if account is None:
+                    return self.send_json(404, {"error": "账号不存在"}) or True
+                if repair in ("clear_cookies", "clear_both"):
+                    account["cookies"] = []
+                account["quota"] = None
+                save_accounts(accounts)
+            return self.send_json(200, diagnose_account(account_id)) or True
+        return False
+
+    def _build_account(self, data):
+        platform = str(data.get("platform") or "").strip()
+        if platform not in PLATFORMS:
+            return None, "未知平台"
+        custom_url, err = validate_custom_url(data.get("custom_url") or "", platform)
+        if err:
+            return None, err
+        if custom_url and platform != "custom" and not _host_allowed(
+                urllib.parse.urlsplit(custom_url).hostname,
+                PLATFORMS[platform]["hosts"]):
+            return None, "该平台账号的网址域名不在允许列表（防把 Cookie 发给仿冒站）"
+        name = str(data.get("name") or "").strip()[:64]
+        account = {"id": secrets.token_hex(8), "platform": platform,
+                   "name": name or PLATFORMS[platform]["label"],
+                   "name_custom": bool(name),
+                   "note": str(data.get("note") or "")[:200],
+                   "custom_url": custom_url, "cookies": [], "quota": None,
+                   "created_at": _now_iso(), "last_opened_at": None}
+        raw_cookies = data.get("cookies")
+        if raw_cookies not in (None, ""):
+            cookies, rejected = parse_cookie_import(raw_cookies, account)
+            if not cookies:
+                return None, ("Cookie 没有一条可用（%d 条被拒：域名与平台不符或格式不对）"
+                              % rejected)
+            account["cookies"] = cookies
+        return account, None
+
+    # ---- chat reverse proxy: /chat/<id>/... and /chat/<id>/__host/<h>/... ----
+    def chat_proxy(self, account_id, rest):
+        if self.command not in ("GET", "HEAD") and self.reject_cross_site():
+            return
+        if not self.require_app_auth():
+            return
+        try:
+            accounts = load_accounts()
+        except ValueError as e:
+            return self.send_json(500, {"error": str(e)[:300]})
+        account = find_account(accounts, account_id)
+        if account is None:
+            return self.send_json(404, {"error": "账号不存在，请回消息列表重新选择"})
+        base = account_base_url(account)
+        base_parts = urllib.parse.urlsplit(base)
+        query = urllib.parse.urlsplit(self.path).query
+        if rest.startswith("__host/"):
+            tail = rest[len("__host/"):]
+            host, _, sub = tail.partition("/")
+            host = urllib.parse.unquote(host).lower()
+            upstream_path = "/" + sub
+            scheme = base_parts.scheme or "https"
+        else:
+            host = base_parts.hostname or ""
+            upstream_path = "/" + rest if rest else (base_parts.path or "/")
+            scheme = base_parts.scheme or "https"
+        if not host_allowed_for_account(account, host):
+            return self.send_json(403, {"error": "该域名不在此账号平台的允许列表，已拒绝代理"})
+        # Preserve a non-default port from the account base URL (custom
+        # sites / local test upstreams); __host targets use scheme defaults.
+        authority = base_parts.netloc if host == base_parts.hostname else host
+        upstream_url = urllib.parse.urlunsplit(
+            (scheme, authority, upstream_path, query, ""))
+        if self.command == "GET" and not rest:
+            with _accounts_lock:
+                fresh = load_accounts()
+                target = find_account(fresh, account_id)
+                if target is not None:
+                    target["last_opened_at"] = _now_iso()
+                    save_accounts(fresh)
+        body = b""
+        if self.command not in ("GET", "HEAD"):
+            body = self.read_body(MAX_CHAT_BODY)
+            if body is None:
+                return self.send_json(413, {"error": "上传内容过大（上限 32 MiB）"})
+        headers = self._upstream_headers(account, host, scheme, upstream_url,
+                                         len(body) if body else None,
+                                         authority=authority)
+        if (self.headers.get("Upgrade") or "").lower() == "websocket":
+            return self._chat_websocket(account, upstream_url, headers)
+        try:
+            sock, _h, _p = open_upstream(upstream_url, timeout=120)
+        except Exception as e:
+            return self.send_json(502, {"error": "连不上平台（经本应用代理）：%s。"
+                                                  "请检查代理/机场设置后重试"
+                                         % str(e)[:160]})
+        try:
+            request_line = "%s %s HTTP/1.1" % (
+                self.command,
+                upstream_path + (("?" + query) if query else ""))
+            lines = [request_line] + ["%s: %s" % kv for kv in headers.items()]
+            sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("utf-8", "replace"))
+            if body:
+                sock.sendall(body)
+            resp = http.client.HTTPResponse(sock)
+            resp.begin()
+            self._send_upstream_response(account, resp, upstream_url)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+        except Exception as e:
+            log("chat proxy failed platform=%s: %s" %
+                (account.get("platform"), type(e).__name__))
+            if not getattr(self, "_response_started", False):
+                self.send_json(502, {"error": "平台连接中断，请刷新重试"})
+            self.close_connection = True
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _upstream_headers(self, account, host, scheme, upstream_url, body_len, authority=None):
+        skip = {"host", "cookie", "content-length", "connection", "keep-alive",
+                "proxy-connection", "te", "trailer", "transfer-encoding",
+                "upgrade", "origin", "referer", "accept-encoding",
+                "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto"}
+        headers = {}
+        for key, value in self.headers.items():
+            low = key.lower()
+            if low in skip or low.startswith("sec-fetch-") or \
+                    low.startswith("x-forwarded-"):
+                continue
+            if low == "authorization" and current_token() and \
+                    value.strip().lower() == "bearer " + current_token().lower():
+                continue  # never leak the NAS token upstream
+            headers[key] = value
+        headers["Host"] = authority or host
+        headers["Accept-Encoding"] = "identity"
+        headers["Connection"] = "close"
+        if "User-Agent" not in headers:
+            headers["User-Agent"] = BROWSER_UA
+        cookie = cookie_header_for(account.get("cookies") or [], host,
+                                   urllib.parse.urlsplit(upstream_url).path or "/",
+                                   scheme == "https")
+        if cookie:
+            headers["Cookie"] = cookie
+        if self.command not in ("GET", "HEAD") or self.headers.get("Origin"):
+            headers["Origin"] = "%s://%s" % (scheme, authority or host)
+        headers["Referer"] = account_base_url(account)
+        if body_len is not None:
+            headers["Content-Length"] = str(body_len)
+        return headers
+
+    def _rewrite_location(self, account, value, upstream_url):
+        absolute = urllib.parse.urljoin(upstream_url, value)
+        p = urllib.parse.urlsplit(absolute)
+        if p.scheme in ("http", "https") and \
+                host_allowed_for_account(account, p.hostname):
+            base_host = urllib.parse.urlsplit(account_base_url(account)).hostname
+            if p.hostname == base_host:
+                return "/chat/%s%s%s" % (account["id"], p.path or "/",
+                                         ("?" + p.query) if p.query else "")
+            return "/chat/%s/__host/%s%s%s" % (
+                account["id"], p.hostname, p.path or "/",
+                ("?" + p.query) if p.query else "")
+        return value
+
+    def _send_upstream_response(self, account, resp, upstream_url):
+        set_cookies = [v for k, v in resp.getheaders()
+                       if k.lower() == "set-cookie"]
+        if set_cookies:
+            persist_account_cookies(
+                account["id"], set_cookies,
+                urllib.parse.urlsplit(upstream_url).hostname,
+                urllib.parse.urlsplit(upstream_url).path or "/")
+        drop = {"set-cookie", "content-security-policy",
+                "content-security-policy-report-only", "x-frame-options",
+                "strict-transport-security", "alt-svc", "connection",
+                "keep-alive", "transfer-encoding", "content-length",
+                "cross-origin-opener-policy", "cross-origin-embedder-policy",
+                "cross-origin-resource-policy", "content-encoding"}
+        out_headers = []
+        content_type = ""
+        for key, value in resp.getheaders():
+            low = key.lower()
+            if low == "content-type":
+                content_type = value.lower()
+            if low in drop:
+                continue
+            if low in ("location", "refresh"):
+                value = self._rewrite_location(account, value, upstream_url) \
+                    if low == "location" else value
+            out_headers.append((key, value))
+        no_body = self.command == "HEAD" or resp.status in (204, 304) or \
+            100 <= resp.status < 200
+        textish = any(t in content_type for t in (
+            "text/html", "text/css", "javascript", "application/json",
+            "text/plain", "image/svg", "application/xml", "text/xml"))
+        if no_body:
+            self.send_response(resp.status)
+            for k, v in out_headers:
+                self.send_header(k, v)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        if textish and "text/event-stream" not in content_type:
+            data = resp.read(8 * 1024 * 1024 + 1)
+            if len(data) <= 8 * 1024 * 1024:
+                rewritten = self._rewrite_text(account, data, content_type)
+                self.send_response(resp.status)
+                for k, v in out_headers:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(rewritten)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(rewritten)
+                return
+            prefix = data  # too large to rewrite: stream as-is (documented)
+        else:
+            prefix = b""
+        # Streaming relay (SSE / downloads / media): chunked to the browser.
+        self.send_response(resp.status)
+        for k, v in out_headers:
+            self.send_header(k, v)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.close_connection = True
+        if prefix:
+            self._write_chunk(prefix)
+        while True:
+            chunk = resp.read1(65536) if hasattr(resp, "read1") else resp.read(65536)
+            if not chunk:
+                break
+            self._write_chunk(chunk)
+            self.wfile.flush()
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
+    def _write_chunk(self, data):
+        self.wfile.write(("%x\r\n" % len(data)).encode() + data + b"\r\n")
+
+    def _rewrite_text(self, account, data, content_type):
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return data
+        prefix = "/chat/%s" % account["id"]
+        for suffix in account_allowed_suffixes(account):
+            # Absolute + protocol-relative URLs for allowed hosts (and
+            # subdomains) are pulled back through the per-account proxy.
+            pattern = re.compile(
+                r"(https?:)?//((?:[A-Za-z0-9-]+\.)*" + re.escape(suffix) +
+                r")(?::\d+)?(?=[/:?#\"'\\\s<>)\]]|$)")
+            text = pattern.sub(
+                lambda m: "%s/__host/%s" % (prefix, m.group(2).lower()), text)
+            ws_pattern = re.compile(
+                r"wss?://((?:[A-Za-z0-9-]+\.)*" + re.escape(suffix) +
+                r")(?::\d+)?(?=[/:?#\"'\\\s<>)\]]|$)")
+            scheme = "wss" if (self.headers.get("X-Forwarded-Proto") == "https") else "ws"
+            text = ws_pattern.sub(
+                lambda m: "%s://%s%s/__host/%s" % (
+                    scheme, self.headers.get("Host") or "127.0.0.1",
+                    prefix, m.group(1).lower()), text)
+        if "text/html" in content_type:
+            text = re.sub(r"<meta[^>]+http-equiv=[\"']?content-security-policy[^>]*>",
+                          "", text, flags=re.I)
+            # Root-relative asset/link URLs belong to the upstream origin.
+            text = re.sub(
+                r"(\b(?:href|src|action|poster|data-src)=[\"'])/(?!chat/)",
+                r"\1" + prefix + "/", text)
+            bootstrap = "<script>%s</script>" % _chat_bootstrap_js(account)
+            m = re.search(r"<head[^>]*>", text, flags=re.I)
+            if m:
+                text = text[:m.end()] + bootstrap + text[m.end():]
+            else:
+                text = bootstrap + text
+        if "text/css" in content_type:
+            text = re.sub(r"url\((['\"]?)/(?!chat/)",
+                          r"url(\1" + prefix + "/", text)
+        return text.encode()
+
+    def _chat_bootstrap_js(self, account):  # pragma: no cover - see module fn
+        return _chat_bootstrap_js(account)
+
+    def _chat_websocket(self, account, upstream_url, headers):
+        """Relay a WebSocket upgrade through the app proxy with the
+        account's cookies. Only allowlisted hosts reach here."""
+        ws_url = re.sub(r"^http", "ws", upstream_url)
+        try:
+            sock, _h, _p = open_upstream(ws_url, timeout=30)
+        except Exception as e:
+            return self.send_json(502, {"error": "WebSocket 连不上平台：%s"
+                                         % str(e)[:160]})
+        try:
+            p = urllib.parse.urlsplit(upstream_url)
+            path = (p.path or "/") + (("?" + p.query) if p.query else "")
+            fwd = dict(headers)
+            fwd.update({"Connection": "Upgrade", "Upgrade": "websocket"})
+            for key in ("Sec-WebSocket-Key", "Sec-WebSocket-Version",
+                        "Sec-WebSocket-Protocol", "Sec-WebSocket-Extensions"):
+                if self.headers.get(key):
+                    fwd[key] = self.headers[key]
+            lines = ["GET %s HTTP/1.1" % path] + \
+                    ["%s: %s" % kv for kv in fwd.items()]
+            sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+            upstream_file = sock.makefile("rb")
+            status_line = upstream_file.readline(8192).decode("latin-1").strip()
+            resp_headers = []
+            while True:
+                line = upstream_file.readline(8192)
+                if line in (b"\r\n", b"\n", b""):
+                    break
+                if b":" in line:
+                    k, v = line.decode("latin-1").split(":", 1)
+                    resp_headers.append((k.strip(), v.strip()))
+            set_cookies = [v for k, v in resp_headers if k.lower() == "set-cookie"]
+            if set_cookies:
+                persist_account_cookies(account["id"], set_cookies, p.hostname,
+                                        p.path or "/")
+            self.wfile.write((status_line + "\r\n").encode())
+            for k, v in resp_headers:
+                if k.lower() not in ("set-cookie", "content-security-policy"):
+                    self.wfile.write(("%s: %s\r\n" % (k, v)).encode("latin-1"))
+            self.wfile.write(b"\r\n")
+            self.wfile.flush()
+            self._response_started = True
+            self.close_connection = True
+            if " 101" not in status_line:
+                # Non-upgrade answer: relay whatever body follows, then close.
+                sock.settimeout(10)
+                while True:
+                    chunk = upstream_file.read1(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                return
+            sock.settimeout(None)
+            self.connection.settimeout(None)
+
+            def pump(src_read, dst_write):
+                try:
+                    while True:
+                        chunk = src_read(65536)
+                        if not chunk:
+                            break
+                        dst_write(chunk)
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    for closer in (lambda: sock.shutdown(socket.SHUT_RDWR),
+                                   lambda: self.connection.shutdown(socket.SHUT_RDWR)):
+                        try:
+                            closer()
+                        except OSError:
+                            pass
+
+            thread = threading.Thread(
+                target=pump,
+                args=(upstream_file.read1,
+                      lambda d: (self.wfile.write(d), self.wfile.flush())),
+                daemon=True)
+            thread.start()
+            pump(lambda n: self.rfile.read1(n), sock.sendall)
+            thread.join(timeout=5)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            self.close_connection = True
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
     def status_page(self):
-        """Open status/setup page: no token needed, never shows an existing
-        token or saved proxy secrets. Proxy state is loaded by the page via
-        the token-authenticated /proxy/status API (token kept in
-        sessionStorage only)."""
+        """Full AI Pro web client shell (webui.html). Open page, but it
+        embeds no account data and never an existing token: data loads via
+        token/session-authenticated /api/* after the lock screen."""
+        try:
+            with open(WEBUI_PATH, "r", encoding="utf-8") as f:
+                page = f.read()
+        except OSError:
+            page = ("<!DOCTYPE html><html lang=\"zh-CN\"><meta charset=utf-8>"
+                    "<title>AI Pro</title><p>AI Pro 网页端文件缺失（webui.html），"
+                    "请重新安装应用。同步服务本身仍在运行。</p>")
         meta, token_set = blob_meta(), bool(current_token())
-        uptime = int(time.time() - STARTED)
         blob_txt = ("存在（%d 字节，更新于 %s）" % (meta["size"], meta["updated"])
                     if meta["exists"] else "尚不存在（等待任一端首次上传）")
-        token_txt = ("已设置（本页不会显示令牌内容）" if token_set
-                     else "未设置（下方已自动生成，复制后点保存）")
-        if token_set:
-            setup_section = """
-<p>✅ 访问令牌已设置。出于安全，本页<b>不会显示</b>令牌内容，也不能在这里覆盖它。</p>
-<p>在 AI Pro 三端同步设置里填的必须是同一串令牌。不确定对不对：
-在下方粘贴令牌点「验证令牌」，这里会直接告诉你对不对。</p>
-<p>忘了令牌怎么办：到飞牛「系统设置 → 应用设置 → AI Pro 同步」重置一个新令牌，
-然后在 AI Pro 三端把令牌换成新的，各点一次「保存并立即同步」。</p>"""
-        else:
-            setup_section = """
-<p class="warn">⚠️ 还没有设置访问令牌。下面已经自动生成了一个，
-请先复制保存好，再点「保存令牌」。未设置期间局域网内任何设备都能读写
-加密同步文件，请尽快设置，且不要把 __PORT__ 端口映射到公网。</p>
-<label for="generated_token">你的访问令牌（保存后本页不会再显示，请先复制）</label>
-<input id="generated_token" class="token-big" autocomplete="off" spellcheck="false"
- placeholder="正在生成…">
-<div class="row">
-<button type="button" id="copy_generated">📋 复制令牌</button>
-<button type="button" id="save_generated_token">保存令牌</button>
-<button type="button" class="ghost" id="generate_token">换一个</button>
-</div>
-<p id="setup_msg" role="status" aria-live="polite"></p>
-<div id="setup_done" class="ok" hidden>
-<p>🎉 令牌已保存。接下来在 AI Pro 三端各填一次（之后自动同步，不用再管）：</p>
-<ol>
-<li>打开同步设置（桌面「设置 → 备份与同步」；安卓「发现 → NAS 同步与备份 → 同步设置」）。</li>
-<li>NAS 地址填 <code class="addr_copy">（本页地址）</code>，
-访问令牌粘贴刚复制的令牌，同步密码自己定一串 8 位以上（三端同一个）。</li>
-<li>点「保存并立即同步」，看到「已同步」就完成了。</li>
-</ol>
-</div>"""
-        page = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AI Pro 同步 · 状态与设置</title><style>
-:root{color-scheme:light dark}
-*{box-sizing:border-box}
-body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
- max-width:760px;margin:0 auto;padding:24px 16px 48px;line-height:1.7}
-h1{font-size:24px;margin:8px 0 4px} h2{font-size:17px;margin:0 0 8px}
-.sub{opacity:.75;margin:0 0 16px}
-.card{border:1px solid #8884;border-radius:12px;padding:16px 18px;margin:16px 0}
-.warn{background:#fff3cd;color:#664d03;border:1px solid #e6c200;padding:10px 14px;border-radius:8px}
-.ok{background:#e6f4ea;color:#14532d;border:1px solid #34a853;padding:10px 14px;border-radius:8px}
-@media(prefers-color-scheme:dark){.warn{background:#3a3005;color:#ffe58a}
- .ok{background:#0d2b18;color:#a7f3c0}}
-code{background:#8883;padding:1px 7px;border-radius:5px;word-break:break-all}
-label{display:block;margin:12px 0 3px;font-weight:600}
-input,select{width:100%;min-height:44px;padding:9px 10px;border:1px solid #8888;border-radius:8px;
- background:transparent;color:inherit;font-size:15px}
-button{min-height:44px;padding:8px 16px;border:0;border-radius:8px;background:#1677ff;color:#fff;
- font-size:15px;cursor:pointer}
-button.ghost{background:transparent;color:#0f66e0;border:1px solid #0f66e0}
-@media(prefers-color-scheme:dark){button.ghost{color:#5ea8ff;border-color:#5ea8ff}}
-button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid #1677ff;outline-offset:2px}
-label:has(>input[type=checkbox]){min-height:44px;display:flex;align-items:center;gap:6px}
-button:disabled{opacity:.5;cursor:default}
-.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
-.kv{display:grid;grid-template-columns:110px 1fr;gap:4px 12px}
-.kv dt{opacity:.75}.kv dd{margin:0}
-.small{font-size:13px;opacity:.8}
-.token-big{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:17px;letter-spacing:.5px;padding:12px}
-details.card summary{cursor:pointer;list-style:none}
-</style></head><body>
-<h1>AI Pro 同步服务</h1>
-<p class="sub">三端加密同步的 NAS 端。服务器只保存客户端加密后的文件，
-看不到明文、同步密码与账号凭据。</p>
-
-<section class="card"><h2>服务状态</h2>
-<dl class="kv">
-<dt>健康状态</dt><dd>✅ 正常运行</dd>
-<dt>版本</dt><dd>__VERSION__</dd>
-<dt>端口</dt><dd>__PORT__（已运行 __UPTIME__ 秒）</dd>
-<dt>同步文件</dt><dd>__BLOB__</dd>
-<dt>访问令牌</dt><dd id="token_status_text">__TOKEN_TXT__</dd>
-</dl></section>
-
-<section class="card"><h2>在 AI Pro 三端里怎么填（每台只填一次）</h2>
-<ol>
-<li>打开同步设置：桌面「设置 → 备份与同步」；安卓「发现 → NAS 同步与备份 → 同步设置」。</li>
-<li>NAS 地址填：<code id="server_addr">（本页地址）</code>
-<button type="button" class="ghost" id="copy_addr">复制地址</button></li>
-<li>访问令牌填：下方设置的那串令牌，三端填同一个。</li>
-<li>同步密码：自己定一串 8 位以上，三端填同一个（它和令牌是两回事，NAS 上没有同步密码）。</li>
-<li>点「保存并立即同步」，看到「已同步」就完成了。之后自动同步，
-不用手动上传下载。</li>
-</ol>
-<p class="small">本服务是局域网明文 HTTP：不要把 __PORT__ 端口映射到公网；
-外网使用请走 VPN / FN Connect / 反向代理 HTTPS。密文即使被截获也解不开，
-但令牌需要保护。</p></section>
-
-<section class="card"><h2>访问令牌</h2>
-__SETUP_SECTION__
-<label for="access_token">本页使用的访问令牌（管理下方代理设置时用）</label>
-<input id="access_token" type="password" autocomplete="off" spellcheck="false"
- placeholder="填入与 AI Pro 三端相同的令牌">
-<div class="row">
-<button type="button" id="save_token_session">验证令牌</button>
-<button type="button" class="ghost" id="clear_token">清除</button>
-<label style="margin:0;font-weight:400"><input type="checkbox" id="show_token"
- style="width:auto"> 显示令牌</label>
-</div>
-<p id="token_msg" role="status" aria-live="polite"></p>
-<p class="small">令牌只保存在本标签页的 sessionStorage 里，关掉标签页即清除；
-它只会作为 Authorization 头发送给本服务，不会发往任何第三方。</p>
-</section>
-
-<details class="card"><summary><h2 style="display:inline">高级设置：本应用代理（一般不用管）</h2></summary>
-<p class="small">仅本应用使用，不影响 NAS 系统与其他应用。</p>
-<p id="proxy_status_text" role="status" aria-live="polite">填写上方访问令牌后，将自动加载当前代理状态。</p>
-<label for="mode">模式</label><select id="mode">
-<option value="none">不用代理（直连）</option>
-<option value="socks5">SOCKS5 代理</option>
-<option value="http">HTTP 代理</option>
-<option value="subscription">机场订阅（需 sing-box 核心）</option>
-</select>
-<label for="proxy_url">SOCKS5 / HTTP 代理地址（如 socks5://127.0.0.1:7890）</label>
-<input id="proxy_url" autocomplete="off" spellcheck="false"
- placeholder="socks5://user:pass@host:port（已保存时留空=保留原值）">
-<label style="font-weight:400"><input type="checkbox" id="clear_proxy_url"
- style="width:auto"> 清除已保存的代理地址</label>
-<label for="subscription_url">机场订阅链接（Clash / sing-box / base64）</label>
-<input id="subscription_url" autocomplete="off" spellcheck="false"
- placeholder="https://…（已保存时留空=保留原值）">
-<label style="font-weight:400"><input type="checkbox" id="clear_subscription_url"
- style="width:auto"> 清除已保存的订阅链接</label>
-<label for="core_path">sing-box 核心路径（订阅节点走流量必需；SOCKS5/HTTP 不需要）</label>
-<input id="core_path" autocomplete="off" spellcheck="false" placeholder="/vol1/…/sing-box">
-<label for="selected_node">节点</label><select id="selected_node"><option value="">暂无节点（先刷新订阅）</option></select>
-<div class="row">
-<button type="button" id="save_proxy">保存设置</button>
-<button type="button" id="refresh_sub">刷新订阅</button>
-<button type="button" id="check_proxy">连通性检测</button>
-</div>
-<p id="msg" role="status" aria-live="polite"></p>
-<p class="small">说明：SOCKS5/HTTP 代理由本服务直接实现出站；订阅里的
-ss/vmess/trojan/vless 节点本服务只负责解析与列出，真正走流量需要你提供
-sing-box 二进制路径，本服务会生成配置并以本地 SOCKS5（127.0.0.1:__CORE_PORT__）
-拉起它，仅供本应用使用。已保存的代理/订阅密钥不会回显到本页。</p>
-</details>
-
-<script>
-"use strict";
-const TOKEN_SET = __TOKEN_SET__;
-const $ = id => document.getElementById(id);
-const SESSION_KEY = "ai-pro-sync-token";
-$("server_addr").textContent = location.origin;
-document.querySelectorAll(".addr_copy").forEach(el => el.textContent = location.origin);
-
-// Migrate legacy ?token= links into sessionStorage and strip it from the URL.
-try {
-  const q = new URLSearchParams(location.search);
-  if (q.get("token")) {
-    sessionStorage.setItem(SESSION_KEY, q.get("token"));
-    history.replaceState(null, "", location.pathname);
-  }
-  const saved = sessionStorage.getItem(SESSION_KEY);
-  if (saved) $("access_token").value = saved;
-} catch (e) { /* sessionStorage unavailable: token input still works per-page */ }
-
-const tokenValue = () => $("access_token").value.trim();
-function authHeaders(json) {
-  const h = {};
-  if (json) h["Content-Type"] = "application/json";
-  if (tokenValue()) h["Authorization"] = "Bearer " + tokenValue();
-  return h;
-}
-function setMsg(text) { $("msg").textContent = text; }
-async function copyText(text, doneText, target) {
-  const el = target || $("msg");
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-    } else {  // plain-HTTP LAN page: clipboard API is usually unavailable
-      const ta = document.createElement("textarea");
-      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-      document.body.appendChild(ta); ta.select();
-      document.execCommand("copy"); ta.remove();
-    }
-    el.textContent = doneText;
-  } catch (e) { el.textContent = "复制失败，请长按/选中手动复制。"; }
-}
-
-async function loadProxy() {
-  let r, j;
-  try {
-    r = await fetch("/proxy/status", {headers: authHeaders(false)});
-    j = await r.json().catch(() => ({}));
-  } catch (e) { setMsg("❌ 无法连接本服务，请确认 NAS 与本页地址可达。"); return; }
-  if (r.status === 401) {
-    $("proxy_status_text").textContent =
-      "🔒 代理状态需要访问令牌：在上方填入与 AI Pro 三端相同的令牌后点「验证令牌」。";
-    if (tokenValue()) $("token_msg").textContent =
-      "❌ 令牌不正确：和 NAS 上设置的不一致。忘了就到飞牛「应用设置 → AI Pro 同步」重置，再更新三端。";
-    return;
-  }
-  if (tokenValue()) $("token_msg").textContent =
-    "✅ 令牌正确。在 AI Pro 三端填同一串令牌即可。";
-  if (!r.ok) { setMsg("❌ " + (j.error || ("HTTP " + r.status))); return; }
-  $("mode").value = j.mode || "none";
-  $("clear_proxy_url").checked = false;
-  $("clear_subscription_url").checked = false;
-  $("core_path").value = j.core_path || "";
-  if (j.proxy) $("proxy_url").placeholder = "已保存：" + j.proxy + "（留空=保留原值）";
-  if (j.subscription) $("subscription_url").placeholder =
-    "已保存：" + j.subscription + "（留空=保留原值）";
-  const sel = $("selected_node");
-  sel.innerHTML = "";
-  if (!(j.nodes || []).length) {
-    const o = document.createElement("option");
-    o.value = ""; o.textContent = "暂无节点（先刷新订阅）";
-    sel.appendChild(o);
-  }
-  (j.nodes || []).forEach(n => {
-    const o = document.createElement("option");
-    o.value = n.name || "";
-    o.textContent = (n.name || "") + "（" + (n.type || "") + " " +
-      (n.server || "") + ":" + (n.port || "") + "）";
-    if (n.name === j.selected_node) o.selected = true;
-    sel.appendChild(o);
-  });
-  const c = j.last_check || {};
-  const checkTxt = !c.at ? "未检测" :
-    ((c.ok ? "✅ 通" : "❌ 不通") + " · " + c.latency_ms + " ms · " + c.via +
-     " · " + c.at + (c.error ? " · " + c.error : ""));
-  $("proxy_status_text").textContent =
-    "当前模式：" + (j.mode || "none") + " · 节点：" + (j.selected_node || "—") +
-    " · sing-box 核心：" + (j.core_running ? "运行中" : "未运行") +
-    " · 连通性：" + checkTxt;
-}
-
-let proxyBusy = false;
-async function postProxy(path, body) {
-  if (proxyBusy) return;
-  proxyBusy = true;
-  ["save_proxy", "refresh_sub", "check_proxy"].forEach(id => $(id).disabled = true);
-  setMsg("正在处理…");
-  try {
-    let r, j;
-    try {
-      r = await fetch(path, {method: "POST", headers: authHeaders(true),
-                             body: JSON.stringify(body)});
-      j = await r.json().catch(() => ({}));
-    } catch (e) { setMsg("❌ 无法连接本服务，请确认 NAS 与本页地址可达。"); return; }
-    if (r.status === 401) {
-      setMsg("❌ 令牌不正确或未填写：请在上方填入与 AI Pro 三端相同的访问令牌。");
-      return;
-    }
-    if (!r.ok) { setMsg("❌ " + (j.error || ("HTTP " + r.status))); return; }
-    setMsg("✅ 成功。");
-    loadProxy();
-  } finally {
-    proxyBusy = false;
-    ["save_proxy", "refresh_sub", "check_proxy"].forEach(id => $(id).disabled = false);
-  }
-}
-const val = id => $(id).value.trim();
-$("save_proxy").addEventListener("click", () => postProxy("/proxy/config", {
-  mode: val("mode"),
-  proxy_url: $("clear_proxy_url").checked ? null : val("proxy_url"),
-  subscription_url: $("clear_subscription_url").checked ? null
-    : val("subscription_url"),
-  core_path: val("core_path"),
-  selected_node: val("selected_node")}));
-$("refresh_sub").addEventListener("click", () =>
-  postProxy("/proxy/subscription/refresh", {subscription_url: val("subscription_url")}));
-$("check_proxy").addEventListener("click", () => postProxy("/proxy/check", {}));
-
-$("copy_addr").addEventListener("click", () =>
-  copyText(location.origin, "✅ 服务器地址已复制，粘贴到 AI Pro 同步设置的「NAS 地址」。"));
-$("save_token_session").addEventListener("click", () => {
-  try { sessionStorage.setItem(SESSION_KEY, tokenValue()); } catch (e) {}
-  $("token_msg").textContent = tokenValue() ? "正在验证令牌…" : "先粘贴令牌再验证。";
-  loadProxy();
-});
-$("clear_token").addEventListener("click", () => {
-  try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
-  $("access_token").value = "";
-  $("access_token").type = "password";
-  $("show_token").checked = false;
-  $("token_msg").textContent = "";
-  $("proxy_status_text").textContent = "已清除本页令牌。填写访问令牌后将自动加载代理状态。";
-  setMsg("");
-});
-$("show_token").addEventListener("change", e => {
-  $("access_token").type = e.target.checked ? "text" : "password";
-});
-$("access_token").addEventListener("change", () => {
-  try { sessionStorage.setItem(SESSION_KEY, tokenValue()); } catch (e) {}
-  if (tokenValue()) loadProxy();
-});
-
-// First-run token setup (elements exist only while no token is set).
-if ($("generate_token")) {
-  const generateToken = () => {
-    try {
-      const bytes = new Uint8Array(32);
-      crypto.getRandomValues(bytes);
-      $("generated_token").value =
-        Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
-      $("setup_msg").textContent = "已生成（尚未保存）。先复制保存好，再点「保存令牌」。";
-    } catch (e) {
-      $("setup_msg").textContent =
-        "浏览器无法生成随机令牌，请自己在上方输入 16 位以上的一串字符再保存。";
-    }
-  };
-  $("generate_token").addEventListener("click", generateToken);
-  generateToken();  // show a ready-to-copy token immediately
-  $("setup_msg").textContent =
-    "已自动生成。先点「复制令牌」保存好，再点「保存令牌」。";
-  $("copy_generated").addEventListener("click", () => {
-    const t = $("generated_token").value.trim();
-    if (t) copyText(t, "✅ 令牌已复制，请保存到密码管理器，并填到 AI Pro 三端。",
-                    $("setup_msg"));
-    else $("setup_msg").textContent = "还没有令牌，先点「生成令牌」。";
-  });
-  $("save_generated_token").addEventListener("click", async () => {
-    const t = $("generated_token").value.trim();
-    if (t.length < 16) {
-      $("setup_msg").textContent = "令牌至少 16 位：点「换一个」重新生成，或自己输入更长的一串。";
-      return;
-    }
-    $("save_generated_token").disabled = true;
-    let r, j;
-    try {
-      r = await fetch("/setup/token", {
-        method: "POST",
-        headers: {"Content-Type": "application/json", "X-AI-Pro-Setup": "1"},
-        body: JSON.stringify({token: t})});
-      j = await r.json().catch(() => ({}));
-    } catch (e) {
-      $("setup_msg").textContent = "❌ 无法连接本服务，请确认 NAS 与本页地址可达。";
-      $("save_generated_token").disabled = false;
-      return;
-    }
-    if (!r.ok) { $("setup_msg").textContent = "❌ " + (j.error || ("HTTP " + r.status));
-      $("save_generated_token").disabled = false; return; }
-    $("setup_msg").textContent = "✅ 令牌已保存到 NAS。";
-    $("setup_done").hidden = false;
-    $("generate_token").disabled = true;
-    $("save_generated_token").disabled = true;
-    $("token_status_text").textContent = "已设置（本页不会显示令牌内容）";
-    $("access_token").value = t;
-    try { sessionStorage.setItem(SESSION_KEY, t); } catch (e) {}
-    loadProxy();
-  });
-}
-
-if (tokenValue() || !TOKEN_SET) loadProxy();
-</script></body></html>"""
-        page = (page.replace("__SETUP_SECTION__", setup_section)
-                    .replace("__VERSION__", html.escape(VERSION))
+        page = (page.replace("__VERSION__", html.escape(VERSION))
                     .replace("__PORT__", str(PORT))
                     .replace("__CORE_PORT__", str(CORE_SOCKS_PORT))
-                    .replace("__UPTIME__", str(uptime))
+                    .replace("__UPTIME__", str(int(time.time() - STARTED)))
                     .replace("__BLOB__", html.escape(blob_txt))
-                    .replace("__TOKEN_TXT__", html.escape(token_txt))
+                    .replace("__TOKEN_TXT__", "已设置（本页不会显示令牌内容）"
+                             if token_set else "未设置（下方已自动生成，复制后点保存）")
                     .replace("__TOKEN_SET__", "true" if token_set else "false"))
         body = page.encode()
         self.send_response(200)
@@ -1456,6 +2920,7 @@ if (tokenValue() || !TOKEN_SET) loadProxy();
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'unsafe-inline'; "
                          "style-src 'unsafe-inline'; connect-src 'self'; "
+                         "img-src 'self' data:; frame-src 'self'; "
                          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         self.end_headers()
         if self.command != "HEAD":
@@ -1487,6 +2952,7 @@ def main():
         pass
     finally:
         stop_core()
+        stop_chat_listeners()
         srv.server_close()
 
 

@@ -364,6 +364,15 @@ public class PureLogicTest {
         check("sheet nav padding", InsetMath.sheetBottomPadding(72, 144, 0), 216);
         check("sheet ime padding", InsetMath.sheetBottomPadding(72, 144, 900), 972);
         check("sheet no inset", InsetMath.sheetBottomPadding(0, 0, 0), 0);
+        // IME animation translation: layout keeps start padding, the
+        // screen rides the keyboard by translation only (no per-frame
+        // WebView resize); settled state is translation 0.
+        check("ime open mid", InsetMath.imeTranslationY(0, 450), -450);
+        check("ime open done", InsetMath.imeTranslationY(0, 900), -900);
+        check("ime close mid", InsetMath.imeTranslationY(900, 450), 450);
+        check("ime close done", InsetMath.imeTranslationY(900, 0), 900);
+        check("ime settled", InsetMath.imeTranslationY(900, 900), 0);
+        check("ime negative clamped", InsetMath.imeTranslationY(-5, -1), 0);
 
         // WebView identity consistency (WebCompat)
         String wvUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A; wv) "
@@ -462,6 +471,17 @@ public class PureLogicTest {
                 QuotaProbe.NO_SIGNAL, QuotaProbe.MAX_ATTEMPTS - 1), false);
         check("quota no retry when ok",
                 QuotaProbe.shouldRetry(QuotaProbe.OK, 0), false);
+        check("quota warning low percent",
+                QuotaProbe.isWarning("剩余 12%（已用 88%）"), true);
+        check("quota warning boundary 20",
+                QuotaProbe.isWarning("今日剩余 20%"), true);
+        check("quota warning healthy",
+                QuotaProbe.isWarning("剩余 63%（已用 38%）"), false);
+        check("quota warning exhausted",
+                QuotaProbe.isWarning("已用尽"), true);
+        check("quota warning unknown not guessed",
+                QuotaProbe.isWarning("") || QuotaProbe.isWarning(null)
+                        || QuotaProbe.isWarning("额度充足"), false);
         check("quota endpoints chatgpt platform first",
                 QuotaProbe.endpointsFor("chatgpt")[0], "/backend-api/me");
         check("quota endpoints include desktop generic",

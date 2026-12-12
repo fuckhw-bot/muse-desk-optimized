@@ -205,7 +205,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'action-check-updates',
         label: '检查软件更新',
-        sublabel: '从 GitHub Releases 检查 AI Pro 新版本',
+        sublabel: '检查并安装新版本',
         icon: <RefreshCw className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />,
         run: onCheckUpdates,
       },
@@ -221,7 +221,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         ? [{ id: 'action-notes', label: '打开笔记本', icon: <NotebookPen className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onOpenNotes }]
         : []),
       ...(onOpenBroadcast
-        ? [{ id: 'action-broadcast', label: '群聊编排（多账号并行/接力）', icon: <Users className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onOpenBroadcast }]
+        ? [{ id: 'action-broadcast', label: '群聊（多账号并行/接力）', icon: <Users className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onOpenBroadcast }]
         : []),
       ...(hasFocusedAccount && onExportConversation
         ? [{ id: 'action-export-md', label: '导出当前对话为 Markdown', icon: <Download className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onExportConversation }]

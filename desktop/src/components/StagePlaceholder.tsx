@@ -130,7 +130,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
         <div className="flex flex-col items-center gap-3.5 text-center px-6">
           <div className="relative">
             <span className="block animate-pulse">
-              <AccountAvatar avatarUrl={activeAccount.avatarUrl}
+              <AccountAvatar platform={activeAccount.platform} avatarUrl={activeAccount.avatarUrl}
                 color={activeAccount.color} size={48}
                 alt={activeAccount.name} className="rounded-[14px]" />
             </span>

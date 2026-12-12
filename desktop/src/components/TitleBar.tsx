@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { EDITORIAL_SWATCHES } from '../theme/tokens';
 import type { Account, AccountRuntimeState, SplitState } from '../types';
-import { DefaultMuseAvatar } from './DefaultMuseAvatar';
+import { AccountAvatar } from './AccountAvatar';
 
 interface TitleBarProps {
   accounts: Account[];
@@ -174,11 +174,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                     : 'bg-[var(--wf-well)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
                 }`}
               >
-                {acct.avatarUrl ? (
-                  <img src={acct.avatarUrl} alt={acct.name} className="w-6 h-6 rounded-[6px] object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-                ) : (
-                  <DefaultMuseAvatar color={acct.color} size={24} className="rounded-[6px]" />
-                )}
+                <AccountAvatar platform={acct.platform} avatarUrl={acct.avatarUrl}
+                  color={acct.color} size={24} alt={acct.name} />
                 <span className="max-w-[88px] truncate">{acct.note?.trim() || acct.name}</span>
               </button>
             );
@@ -289,12 +286,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             >
             {focusedAccount ? (
               <>
-                {focusedAccount.avatarUrl ? (
-                  <img src={focusedAccount.avatarUrl} alt={focusedAccount.name}
-                    className="w-6 h-6 rounded-[6px] object-cover border border-[var(--wf-hairline)] shrink-0" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-                ) : (
-                  <DefaultMuseAvatar color={focusedAccount.color} size={24} className="rounded-[6px]" />
-                )}
+                <AccountAvatar platform={focusedAccount.platform}
+                  avatarUrl={focusedAccount.avatarUrl} color={focusedAccount.color}
+                  size={24} alt={focusedAccount.name} />
                 <span className="text-[13px] font-medium text-[var(--wf-ink)] truncate max-w-[180px]">
                   {focusedAccount.note?.trim() || focusedAccount.name}
                 </span>

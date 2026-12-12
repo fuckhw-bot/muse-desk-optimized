@@ -182,13 +182,14 @@ class RootAndSetupTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("text/html", hdrs.get("Content-Type"))
         page = body.decode()
-        for needle in ("AI Pro 同步", server.VERSION, "正常运行", "同步文件",
+        for needle in ("AI Pro", server.VERSION, "正常运行", "同步文件",
                        "保存并立即同步", "NAS 地址", "验证令牌", "sessionStorage",
                        'id="access_token"', 'id="mode"', 'id="proxy_url"',
-                       'id="subscription_url"', "已设置"):
+                       'id="subscription_url"', "已设置", "消息", "平台",
+                       "发现", "四端同步中枢", "健康检查", "额度与登录提醒",
+                       "修复登录", 'id="chat-frame"', "添加账号"):
             self.assertIn(needle, page)
         self.assertNotIn("test-token-123", page)  # existing token never exposed
-        self.assertNotIn("unauthorized", page)
         self.assertEqual(req("HEAD", "/", token=None)[0], 200)
 
     def test_api_endpoints_still_require_token(self):
@@ -519,6 +520,422 @@ class ProxyOutboundTest(unittest.TestCase):
         result = server.run_connectivity_check("http://127.0.0.1:9/")
         self.assertFalse(result["ok"])
         self.assertIn("sing-box", result["error"])
+
+
+
+def jreq(method, path, payload=None, token="test-token-123", headers=None):
+    body = json.dumps(payload).encode() if payload is not None else None
+    hdrs = {"Content-Type": "application/json"}
+    hdrs.update(headers or {})
+    code, resp_headers, resp = req(method, path, body, token=token, headers=hdrs)
+    try:
+        data = json.loads(resp) if resp else {}
+    except ValueError:
+        data = {}
+    return code, resp_headers, data, resp
+
+
+class AccountsTest(unittest.TestCase):
+    def setUp(self):
+        server.save_accounts([])
+        server.save_settings(dict(server._DEFAULT_SETTINGS))
+        server.save_proxy_cfg({"mode": "none"})
+
+    def test_account_crud_cookie_import_never_echoes_values(self):
+        code, _, data, raw = jreq("POST", "/api/accounts", {
+            "platform": "muse", "name": "Muse 主号",
+            "cookies": "session=SECRET-VALUE; theme=dark"})
+        self.assertEqual(code, 201, data)
+        acct = data["account"]
+        self.assertEqual(acct["cookie_count"], 2)
+        self.assertNotIn("SECRET-VALUE", raw.decode())
+        self.assertEqual(oct(os.stat(server.ACCOUNTS_PATH).st_mode)[-3:], "600")
+        # List/overview also never expose cookie values.
+        for path in ("/api/accounts", "/api/overview", "/api/accounts/export"):
+            code, _, body = req("GET", path)
+            self.assertEqual(code, 200, path)
+            self.assertNotIn("SECRET-VALUE", body.decode(), path)
+        overview = json.loads(req("GET", "/api/overview")[2])
+        self.assertEqual([e["id"] for e in overview["ends"]],
+                         ["android", "windows", "macos", "nas"])
+        # Rename, then delete.
+        code, _, data, _ = jreq("PATCH", "/api/accounts/" + acct["id"],
+                                {"name": "改名号", "note": "工作"})
+        self.assertEqual(data["account"]["name"], "改名号")
+        self.assertEqual(jreq("DELETE", "/api/accounts/" + acct["id"])[0], 200)
+        self.assertEqual(json.loads(req("GET", "/api/accounts")[2])["accounts"], [])
+
+    def test_cookie_import_formats_and_domain_rejection(self):
+        acct = {"platform": "chatgpt", "custom_url": ""}
+        cookies, rejected = server.parse_cookie_import(
+            [{"name": "a", "value": "1", "domain": ".chatgpt.com"},
+             {"name": "b", "value": "2", "domain": ".evil.example.com"},
+             {"name": "c", "value": "3", "domain": "auth.openai.com"}], acct)
+        self.assertEqual([c["name"] for c in cookies], ["a", "c"])
+        self.assertEqual(rejected, 1)
+        cookies, _ = server.parse_cookie_import(
+            ".chatgpt.com\tTRUE\t/\tTRUE\t1893456000\tsess\txyz\n", acct)
+        self.assertEqual(cookies[0]["name"], "sess")
+        cookies, _ = server.parse_cookie_import('{"x": "1", "y": "2"}', acct)
+        self.assertEqual(len(cookies), 2)
+        # Custom site must be https and non-private; platform override host-checked.
+        self.assertEqual(jreq("POST", "/api/accounts", {
+            "platform": "custom", "custom_url": "http://example.com"})[0], 400)
+        self.assertEqual(jreq("POST", "/api/accounts", {
+            "platform": "custom", "custom_url": "https://192.168.1.1"})[0], 400)
+        self.assertEqual(jreq("POST", "/api/accounts", {
+            "platform": "muse", "custom_url": "https://evil.example.com"})[0], 400)
+        self.assertEqual(jreq("POST", "/api/accounts", {
+            "platform": "nope"})[0], 400)
+
+    def test_api_auth_session_and_cross_site(self):
+        self.assertEqual(req("GET", "/api/accounts", token=None)[0], 401)
+        self.assertEqual(req("GET", "/api/overview", token=None)[0], 401)
+        self.assertEqual(jreq("POST", "/api/accounts",
+                              {"platform": "hark"}, token=None)[0], 401)
+        # Cross-site state change rejected even with a token.
+        code, _, _, _ = jreq("POST", "/api/accounts", {"platform": "hark"},
+                             headers={"Origin": "https://evil.example.com"})
+        self.assertEqual(code, 403)
+        # Session cookie flow (what the chat iframe uses).
+        code, hdrs, data, _ = jreq("POST", "/api/session",
+                                   {"token": "test-token-123"}, token=None)
+        self.assertEqual(code, 200)
+        cookie = hdrs.get("Set-Cookie")
+        self.assertIn("HttpOnly", cookie)
+        session = cookie.split(";")[0]
+        code, _, _ = req("GET", "/api/accounts", token=None,
+                         headers={"Cookie": session})
+        self.assertEqual(code, 200)
+        self.assertEqual(jreq("POST", "/api/session", {"token": "wrong"},
+                              token=None)[0], 401)
+
+    def test_import_export_metadata_only(self):
+        code, _, data, _ = jreq("POST", "/api/accounts/import", {"accounts": [
+            {"platform": "hark", "name": "H1", "cookies": "s=SHOULD-NOT-IMPORT"},
+            {"platform": "bogus"}]})
+        self.assertEqual((data["created"], data["skipped"]), (1, 1))
+        # Import is metadata-only: cookies in the file are stripped.
+        imported = json.loads(req("GET", "/api/accounts")[2])["accounts"]
+        self.assertFalse(imported[0]["has_cookies"])
+        body = req("GET", "/api/accounts/export")[2].decode()
+        self.assertNotIn("SHOULD-NOT-IMPORT", body)
+        self.assertIn("H1", body)
+
+
+class QuotaAlertsHealthTest(unittest.TestCase):
+    def setUp(self):
+        server.save_accounts([])
+        server.save_settings(dict(server._DEFAULT_SETTINGS))
+        server.save_proxy_cfg({"mode": "none"})
+        self._orig_outbound = server.outbound_request
+
+    def tearDown(self):
+        server.outbound_request = self._orig_outbound
+
+    def _make(self, platform, cookies="sess=abc"):
+        code, _, data, _ = jreq("POST", "/api/accounts",
+                                {"platform": platform, "cookies": cookies})
+        self.assertEqual(code, 201, data)
+        return data["account"]["id"]
+
+    def test_chatgpt_and_claude_quota_parse(self):
+        seen = {}
+        def fake(url, method="GET", headers=None, body=None, **kw):
+            seen[url] = headers or {}
+            if "wham/usage" in url:
+                return 200, [("Set-Cookie", "refreshed=1; Path=/; Secure")], \
+                    json.dumps({"plan_type": "plus", "rate_limit": {
+                        "primary_window": {"used_percent": 82,
+                                           "reset_at": 1893456000},
+                        "secondary_window": {"used_percent": 40,
+                                             "reset_at": 1893456000}}}).encode()
+            if url.endswith("/api/organizations"):
+                return 200, [], json.dumps(
+                    [{"uuid": "org-1", "name": "Claude 号"}]).encode()
+            if "/usage" in url:
+                return 200, [], json.dumps({
+                    "five_hour": {"utilization": 95,
+                                  "resets_at": "2030-01-01T00:00:00Z"},
+                    "seven_day": {"utilization": 30,
+                                  "resets_at": "2030-01-07T00:00:00Z"}}).encode()
+            return 404, [], b"{}"
+        server.outbound_request = fake
+        gid = self._make("chatgpt")
+        code, _, data, _ = jreq("POST", "/api/accounts/%s/quota" % gid, {})
+        self.assertEqual(data["quota"]["status"], "ok")
+        self.assertEqual(data["quota"]["windows"][0]["remaining_percent"], 18.0)
+        self.assertEqual(data["quota"]["plan"], "plus")
+        # Stored cookie was sent server-side; refreshed cookie merged in.
+        self.assertIn("sess=abc", seen[
+            "https://chatgpt.com/backend-api/wham/usage"]["Cookie"])
+        stored = server.find_account(server.load_accounts(), gid)
+        self.assertIn("refreshed", [c["name"] for c in stored["cookies"]])
+        cid = self._make("claude")
+        code, _, data, _ = jreq("POST", "/api/accounts/%s/quota" % cid, {})
+        self.assertEqual(data["quota"]["status"], "ok")
+        labels = [w["label"] for w in data["quota"]["windows"]]
+        self.assertIn("5 小时窗口", labels)
+        # Low quota (5% left) + 18% left both alert at the 20% threshold.
+        alerts = json.loads(req("GET", "/api/alerts")[2])["alerts"]
+        low = [a for a in alerts if a["type"] == "quota_low"]
+        self.assertGreaterEqual(len(low), 2)
+
+    def test_muse_no_signal_and_unauthorized_and_no_cookies(self):
+        def fake(url, method="GET", headers=None, body=None, **kw):
+            if url.endswith("/api/me"):
+                return 200, [], json.dumps(
+                    {"name": "Muse 用户", "email": "u@example.com"}).encode()
+            return 404, [], b"{}"
+        server.outbound_request = fake
+        mid = self._make("muse")
+        code, _, data, _ = jreq("POST", "/api/accounts/%s/quota" % mid, {})
+        self.assertEqual(data["quota"]["status"], "no_signal")
+        self.assertIn("无信号", data["quota"]["summary"])
+        self.assertEqual(data["account"]["name"], "Muse 用户")  # auto identity
+        server.outbound_request = lambda *a, **k: (401, [], b"{}")
+        hid = self._make("hark")
+        code, _, data, _ = jreq("POST", "/api/accounts/%s/quota" % hid, {})
+        self.assertEqual(data["quota"]["status"], "unauthorized")
+        alerts = json.loads(req("GET", "/api/alerts")[2])["alerts"]
+        self.assertTrue(any(a["type"] == "login" and a["action"] == "repair"
+                            for a in alerts))
+        code, _, data, _ = jreq("POST", "/api/accounts", {"platform": "grok"})
+        nid = data["account"]["id"]
+        code, _, data, _ = jreq("POST", "/api/accounts/%s/quota" % nid, {})
+        self.assertEqual(data["quota"]["status"], "no_cookies")
+
+    def test_health_settings_diagnose_repair(self):
+        aid = self._make("muse", cookies="")
+        code, _, data, _ = jreq("GET", "/api/health-check")
+        self.assertEqual(code, 200)
+        ids = [c["id"] for c in data["checks"]]
+        for cid in ("service", "token", "sync", "accounts", "alerts",
+                    "proxy", "storage"):
+            self.assertIn(cid, ids)
+        code, _, data, _ = jreq("PUT", "/api/settings",
+                                {"quota_alert_remaining_percent": 30,
+                                 "quota_stale_hours": 12})
+        self.assertEqual(data["quota_alert_remaining_percent"], 30)
+        self.assertEqual(jreq("PUT", "/api/settings",
+                              {"quota_alert_remaining_percent": 999})[0], 400)
+        code, _, data, _ = jreq("GET", "/api/accounts/%s/diagnose" % aid)
+        self.assertFalse(data["healthy"])
+        self.assertTrue(any("Cookie" in s for s in data["steps"]))
+        code, _, data, _ = jreq("POST", "/api/accounts/%s/repair" % aid,
+                                {"action": "clear_both"})
+        self.assertEqual(code, 200)
+        self.assertEqual(jreq("POST", "/api/accounts/%s/repair" % aid,
+                              {"action": "explode"})[0], 400)
+
+
+class WebUiPerformanceTest(unittest.TestCase):
+    def test_no_heavy_animations_or_external_assets(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "fpk",
+                               "app", "webui.html"), encoding="utf-8") as f:
+            page = f.read()
+        for forbidden in ("backdrop-filter", "filter:blur", "filter: blur",
+                          "will-change", "transition:all", "transition: all",
+                          "http://cdn", "https://cdn", "<link"):
+            self.assertNotIn(forbidden, page)
+        # Only keyframe animation allowed is the loading spinner.
+        import re as _re
+        self.assertEqual(_re.findall(r"@keyframes\s+(\w+)", page), ["spin"])
+        # Every transition duration stays <= 220ms.
+        for dur in _re.findall(r"transition:[^;}]*?(\d*\.?\d+)s", page):
+            self.assertLessEqual(float(dur), 0.22, dur)
+        self.assertIn("prefers-reduced-motion", page)
+        self.assertIn("content-visibility:auto", page)
+
+
+class ChatProxyTest(unittest.TestCase):
+    """Fake upstream on loopback (ALLOW_PRIVATE_UPSTREAM test flag)."""
+    @classmethod
+    def setUpClass(cls):
+        from http.server import BaseHTTPRequestHandler
+        seen = cls.seen = []
+
+        class Upstream(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def log_message(self, *a):
+                pass
+            def _send(self, code, body, ctype="text/html", extra=None):
+                data = body.encode() if isinstance(body, str) else body
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(data)
+            def do_GET(self):
+                seen.append(("GET", self.path, dict(self.headers)))
+                if (self.headers.get("Upgrade") or "").lower() == "websocket":
+                    self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\n"
+                                     b"Upgrade: websocket\r\n"
+                                     b"Connection: Upgrade\r\n"
+                                     b"Sec-WebSocket-Accept: dummy\r\n"
+                                     b"Set-Cookie: ws=1; Path=/\r\n\r\n")
+                    self.wfile.flush()
+                    self.connection.settimeout(10)
+                    data = self.rfile.read1(4096)
+                    if data:
+                        self.wfile.write(b"echo:" + data)
+                        self.wfile.flush()
+                    self.close_connection = True
+                    return
+                if self.path == "/":
+                    port = self.server.server_address[1]
+                    self._send(200,
+                        "<html><head><title>t</title></head><body>"
+                        "<a href=\"/next\">n</a>"
+                        "<script src=\"http://127.0.0.1:%d/app.js\"></script>"
+                        "cookie=" % port + (self.headers.get("Cookie") or "none") +
+                        "</body></html>",
+                        extra={"Set-Cookie": "upstream=NEW; Path=/; HttpOnly",
+                               "X-Frame-Options": "DENY",
+                               "Content-Security-Policy": "default-src 'none'",
+                               "Strict-Transport-Security": "max-age=999"})
+                elif self.path == "/redir":
+                    self._send(302, "", extra={
+                        "Location": "http://127.0.0.1:%d/next" %
+                                    self.server.server_address[1]})
+                elif self.path == "/sse":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    for chunk in (b"data: one\n\n", b"data: two\n\n"):
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.close_connection = True
+                else:
+                    self._send(200, "path=" + self.path, "text/plain")
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                seen.append(("POST", self.path, dict(self.headers)))
+                self._send(200, json.dumps({
+                    "body": body.decode(), "origin": self.headers.get("Origin"),
+                    "cookie": self.headers.get("Cookie")}), "application/json")
+
+        cls.upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        cls.uport = cls.upstream.server_address[1]
+        threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
+
+    def setUp(self):
+        server.save_accounts([])
+        server.save_proxy_cfg({"mode": "none"})
+        self._allow = server.ALLOW_PRIVATE_UPSTREAM
+        server.ALLOW_PRIVATE_UPSTREAM = True
+        self.__class__.seen.clear()
+
+    def tearDown(self):
+        server.ALLOW_PRIVATE_UPSTREAM = self._allow
+
+    def _make_custom(self, name, cookie):
+        code, _, data, _ = jreq("POST", "/api/accounts", {
+            "platform": "custom", "name": name,
+            "custom_url": "http://127.0.0.1:%d/" % self.uport,
+            "cookies": cookie})
+        self.assertEqual(code, 201, data)
+        return data["account"]["id"]
+
+    def test_chat_proxy_isolation_rewrite_and_cookie_capture(self):
+        a1 = self._make_custom("号一", "sess=ONE")
+        a2 = self._make_custom("号二", "sess=TWO")
+        # Unauthenticated chat is refused.
+        self.assertEqual(req("GET", "/chat/%s/" % a1, token=None)[0], 401)
+        code, hdrs, body = req("GET", "/chat/%s/" % a1)
+        page = body.decode()
+        self.assertEqual(code, 200)
+        self.assertIn("cookie=sess=ONE", page)          # own cookie injected
+        self.assertIn('href="/chat/%s/next"' % a1, page)  # root-relative rewrite
+        self.assertIn("/chat/%s/__host/127.0.0.1/app.js" % a1, page)
+        self.assertIn("'ai-pro:'+P+':'", page)  # storage namespace per account
+        self.assertIsNone(hdrs.get("Set-Cookie"))        # never to browser
+        self.assertIsNone(hdrs.get("X-Frame-Options"))
+        self.assertIsNone(hdrs.get("Content-Security-Policy"))
+        self.assertIsNone(hdrs.get("Strict-Transport-Security"))
+        # Upstream Set-Cookie captured into account 1's jar only.
+        stored1 = server.find_account(server.load_accounts(), a1)
+        stored2 = server.find_account(server.load_accounts(), a2)
+        self.assertIn("upstream", [c["name"] for c in stored1["cookies"]])
+        self.assertNotIn("upstream", [c["name"] for c in stored2["cookies"]])
+        code, _, body = req("GET", "/chat/%s/" % a2)
+        self.assertIn("cookie=sess=TWO", body.decode())  # isolation
+        # Disallowed host and redirect rewrite.
+        self.assertEqual(req("GET", "/chat/%s/__host/evil.example.com/" % a1)[0], 403)
+        import http.client as _hc
+        conn = _hc.HTTPConnection("127.0.0.1", PORT, timeout=10)
+        conn.request("GET", "/chat/%s/redir" % a1,
+                     headers={"Authorization": "Bearer test-token-123"})
+        resp = conn.getresponse(); resp.read(); conn.close()
+        self.assertEqual(resp.status, 302)
+        self.assertEqual(resp.getheader("Location"), "/chat/%s/next" % a1)
+
+    def test_per_account_chat_origin_listener(self):
+        a1 = self._make_custom("号一", "sess=ONE")
+        a2 = self._make_custom("号二", "sess=TWO")
+        code, _, data, _ = jreq("POST", "/api/accounts/%s/chat-session" % a1, {})
+        self.assertEqual(code, 200, data)
+        self.assertTrue(data["isolated_origin"])
+        port = data["chat_port"]
+        self.assertTrue(18800 <= port < 18880)
+        def on_chat_origin(path, token="test-token-123"):
+            r = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path))
+            if token:
+                r.add_header("Authorization", "Bearer " + token)
+            try:
+                with urllib.request.urlopen(r, timeout=10) as resp:
+                    return resp.status, resp.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read()
+        # Own account chat works; admin API and other accounts do not exist
+        # on this origin, so platform JS cannot reach them.
+        code, body = on_chat_origin("/chat/%s/" % a1)
+        self.assertEqual(code, 200)
+        self.assertIn(b"cookie=sess=ONE", body)
+        self.assertEqual(on_chat_origin("/api/accounts")[0], 404)
+        self.assertEqual(on_chat_origin("/sync")[0], 404)
+        self.assertEqual(on_chat_origin("/chat/%s/" % a2)[0], 404)
+        self.assertEqual(on_chat_origin("/health", token=None)[0], 200)
+        server.stop_chat_listeners()
+
+    def test_chat_proxy_post_sse_and_websocket(self):
+        a1 = self._make_custom("号一", "sess=ONE")
+        code, _, body = req("POST", "/chat/%s/api/echo" % a1,
+                            b'{"hi":1}',
+                            headers={"Content-Type": "application/json",
+                                     "Origin": "http://127.0.0.1:%d" % PORT})
+        data = json.loads(body)
+        self.assertEqual(data["body"], '{"hi":1}')
+        # Absolute allowed-host URLs in JSON are rewritten through the proxy.
+        self.assertEqual(data["origin"], "/chat/%s/__host/127.0.0.1" % a1)
+        self.assertEqual(data["cookie"], "sess=ONE")
+        # Cross-site POST into the chat proxy is rejected.
+        self.assertEqual(req("POST", "/chat/%s/api/echo" % a1, b"{}",
+                             headers={"Origin": "https://evil.example.com"})[0], 403)
+        code, _, body = req("GET", "/chat/%s/sse" % a1)
+        self.assertIn(b"data: one", body)
+        self.assertIn(b"data: two", body)
+        # WebSocket upgrade relay (raw socket, bearer auth).
+        with socket.create_connection(("127.0.0.1", PORT), timeout=10) as sock:
+            sock.sendall(("GET /chat/%s/ws HTTP/1.1\r\nHost: x\r\n"
+                          "Authorization: Bearer test-token-123\r\n"
+                          "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+                          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                          "Sec-WebSocket-Version: 13\r\n\r\n" % a1).encode())
+            resp = b""
+            while b"\r\n\r\n" not in resp:
+                resp += sock.recv(4096)
+            self.assertIn(b"101", resp.split(b"\r\n")[0])
+            self.assertNotIn(b"Set-Cookie", resp)
+            sock.sendall(b"hello-frame")
+            echoed = sock.recv(4096)
+            self.assertIn(b"echo:hello-frame", echoed)
 
 
 if __name__ == "__main__":

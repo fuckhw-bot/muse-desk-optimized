@@ -56,6 +56,7 @@ import { decideProfileUpdate } from '../src/lib/profileValidation';
 import {
   diagnoseQuotaProbe,
   parseQuotaProbe,
+  quotaAlertLevel,
   QUOTA_PROBE_SCRIPT,
   type QuotaDiagnostics,
   type QuotaProbeResult,
@@ -857,21 +858,19 @@ export class ViewManager {
       // Keep last good reading if this probe found nothing (page may
       // not expose quota until Settings>Usage data loads).
       if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
-      const patch: Partial<Account> = {};
-      if (label && accountQuotaChanged(this.store.getAccount(accountId), label)) {
-        patch.quotaLabel = label;
-      }
+      const patch: Partial<Account> = { quotaCheckedAt: diag.at };
+      const labelChanged = Boolean(label)
+        && accountQuotaChanged(this.store.getAccount(accountId), label!);
+      if (labelChanged) patch.quotaLabel = label!;
       if (label) {
         if (account.quotaUnknownReason) patch.quotaUnknownReason = undefined;
-        if (Object.keys(patch).length > 0) patch.quotaCheckedAt = diag.at;
       } else if (account.quotaUnknownReason !== diag.reason) {
         patch.quotaUnknownReason = diag.reason;
-        patch.quotaCheckedAt = diag.at;
       }
-      if (Object.keys(patch).length > 0) {
-        // Local-only display fields: never mark sync data dirty.
-        this.store.updateAccount(accountId, patch, { touch: false });
-      }
+      // Quota syncs four-end: a changed reading marks data dirty so
+      // auto-sync uploads it; an unchanged re-probe does not churn.
+      this.store.updateAccount(accountId, patch, { touch: labelChanged });
+      if (labelChanged) this.maybeQuotaAlert(account, label!);
       this.emitSnapshot();
       return diag;
     };
@@ -3167,6 +3166,43 @@ export class ViewManager {
     await Promise.all(jobs);
     this.emitSnapshot();
     return { checked, needsLogin, sleeping };
+  }
+
+  /** Quota alert: notify once per transition into low/exhausted
+   *  (label changed), respecting mute + lock like reply notices. */
+  private maybeQuotaAlert(account: Account, label: string): void {
+    const level = quotaAlertLevel(label);
+    if (!level) return;
+    if (quotaAlertLevel(account.quotaLabel) === level) return;
+    if (this.getWindowFlags().isLocked) return;
+    if (this.store.getSettings().muteNotifications || account.muted) return;
+    if (!Notification.isSupported()) return;
+    const name = account.note?.trim() || account.name;
+    const n = new Notification({
+      title: level === 'exhausted' ? `${name} 额度已用尽` : `${name} 额度偏低`,
+      body: label,
+      silent: false,
+    });
+    n.on('click', () => {
+      if (this.mainWindow.isDestroyed()) return;
+      if (this.mainWindow.isMinimized()) this.mainWindow.restore();
+      this.mainWindow.show();
+      this.mainWindow.focus();
+      void this.activateAccount(account.id);
+    });
+    n.show();
+  }
+
+  /** Login repair: wake the account and land on its platform login
+   *  page (email/phone path; Hark/Google-blocked callers route to
+   *  Cookie import in the renderer instead). */
+  public async repairLogin(accountId: string): Promise<{ ok: boolean; error?: string }> {
+    const account = this.store.getAccount(accountId);
+    if (!account) return { ok: false, error: '账号不存在' };
+    await this.activateAccount(accountId);
+    const loginUrl = platformLoginUrl(accountPlatform(account), account.url);
+    this.navigate(loginUrl, accountId);
+    return { ok: true };
   }
 
   public addNote(draft: NoteDraft): NoteItem {

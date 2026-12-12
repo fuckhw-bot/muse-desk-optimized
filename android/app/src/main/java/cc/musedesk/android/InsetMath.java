@@ -28,4 +28,16 @@ final class InsetMath {
                 + Math.max(Math.max(0, navInsetBottom),
                         Math.max(0, imeInsetBottom));
     }
+
+    /** Screen translationY during an IME animation. The layout
+     *  keeps the start-of-animation bottom padding (root padding =
+     *  start IME), so translating by start-current puts the screen
+     *  bottom exactly at the keyboard top at every frame without
+     *  resizing the WebView; the final padding (one resize) is
+     *  applied when the animation ends and translation returns
+     *  to 0. Opening: negative (up). Closing: positive (down). */
+    static int imeTranslationY(int imeStartBottom, int imeCurrentBottom) {
+        return Math.max(0, imeStartBottom)
+                - Math.max(0, imeCurrentBottom);
+    }
 }

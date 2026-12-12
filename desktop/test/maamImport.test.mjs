@@ -218,7 +218,7 @@ test('maam mapping: accounts, proxy, cookies, groups, notes, prompts', () => {
   assert.match(groupNote.body, /大家好/);
   const note = mapped.notes.find((n) => n.id === 'maam-note-note-1');
   assert.equal(note.pinned, true);
-  assert.deepEqual(note.tags, ['叠号导入', '工作']);
+  assert.deepEqual(note.tags, ['工作']);
   assert.equal(mapped.prompts.length, 1);
   assert.equal(mapped.prompts[0].body, '总结：\n');
   assert.ok(mapped.warnings.some((w) => w.includes('未导入')));
@@ -406,11 +406,11 @@ test('maam envelope variants: nested, base64url, alt field names', async () => {
   assert.equal(dec.accounts[0].providerId, 'muse');
 });
 
-test('maam error messages guide to 从叠号导入 / 口令', async () => {
-  assert.throws(() => parseMaamPlain('{"nope":1}'), /从叠号导入/);
+test('maam error messages guide to 导入配置 / 口令', async () => {
+  assert.throws(() => parseMaamPlain('{"nope":1}'), /导入配置/);
   assert.throws(() => parseMaamPlain('{"nope":1}'), /同步口令/);
   const env = specEncrypt(fixturePayload(), 'pass1234');
   assert.throws(() => parseMaamPlain(env), /同步口令/);
   await assert.rejects(decryptMaamBundle('{"accounts":[]}', 'pass1234'),
-    /从叠号导入/);
+    /导入配置/);
 });
