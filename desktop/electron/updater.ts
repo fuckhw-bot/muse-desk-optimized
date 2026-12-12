@@ -191,7 +191,7 @@ export class UpdateService {
       const res = await net.fetch(RELEASES_API, {
         headers: {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'MuseDesk-Updater',
+          'User-Agent': 'AIPro-Updater',
         },
       });
       if (!res.ok) {

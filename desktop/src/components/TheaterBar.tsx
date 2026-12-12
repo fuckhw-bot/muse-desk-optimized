@@ -88,8 +88,8 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
       if (ok1 && ok2) {
         setStatusText('已为两侧开启「旁聊」');
       } else if (ok1 || ok2) {
-        const okName = ok1 ? primary.name : secondary.name;
-        const failName = ok1 ? secondary.name : primary.name;
+        const okName = ok1 ? (primary.note?.trim() || primary.name) : (secondary.note?.trim() || secondary.name);
+        const failName = ok1 ? (secondary.note?.trim() || secondary.name) : (primary.note?.trim() || primary.name);
         setStatusText(`仅「${okName}」开启成功，「${failName}」请手动点击「≡ → 旁聊 +」`);
       } else {
         setStatusText('未检测到旁聊入口，请手动点击两侧顶部「≡ → 旁聊 +」');
@@ -107,15 +107,15 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
       const to = direction === 'left-to-right' ? secondary : primary;
       const reply = await window.museDesk.theaterExtractLastReply(from.id);
       if (!reply) {
-        setStatusText(`未能抓取到「${from.name}」的回复，请先等它回复完成`);
+        setStatusText(`未能抓取到「${(from.note?.trim() || from.name)}」的回复，请先等它回复完成`);
         return;
       }
-      const payload = `【来自 ${from.name}】：${reply}`;
+      const payload = `【来自 ${(from.note?.trim() || from.name)}】：${reply}`;
       const ok = await window.museDesk.theaterSendText(to.id, payload, true);
       setStatusText(
         ok
-          ? `已将「${from.name}」的回复发给「${to.name}」`
-          : `未找到「${to.name}」的输入框`
+          ? `已将「${(from.note?.trim() || from.name)}」的回复发给「${(to.note?.trim() || to.name)}」`
+          : `未找到「${(to.note?.trim() || to.name)}」的输入框`
       );
     } finally {
       setBusy(false);
@@ -168,8 +168,8 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
         const ok = await window.museDesk.theaterSendText(primary.id, opener, true);
         setStatusText(
           ok
-            ? `已向左屏「${primary.name}」开场，回复后可点「传给右屏 →」`
-            : `未找到「${primary.name}」的输入框`
+            ? `已向左屏「${(primary.note?.trim() || primary.name)}」开场，回复后可点「传给右屏 →」`
+            : `未找到「${(primary.note?.trim() || primary.name)}」的输入框`
         );
       } finally {
         setBusy(false);
@@ -185,22 +185,22 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
       let speaker = primary;
       let listener = secondary;
       let prevReply = await window.museDesk.theaterExtractLastReply(speaker.id);
-      setStatusText(`自动剧场：向「${speaker.name}」发送开场…`);
+      setStatusText(`自动剧场：向「${(speaker.note?.trim() || speaker.name)}」发送开场…`);
 
       const sent = await window.museDesk.theaterSendText(speaker.id, opener, true);
       if (!sent) {
-        setStatusText(`未找到「${speaker.name}」的输入框`);
+        setStatusText(`未找到「${(speaker.note?.trim() || speaker.name)}」的输入框`);
         return;
       }
 
       const totalSteps = rounds * 2;
       for (let step = 1; step <= totalSteps; step++) {
         if (stopRef.current) break;
-        setStatusText(`第 ${Math.ceil(step / 2)}/${rounds} 轮：等待「${speaker.name}」回复…`);
+        setStatusText(`第 ${Math.ceil(step / 2)}/${rounds} 轮：等待「${(speaker.note?.trim() || speaker.name)}」回复…`);
         const reply = await waitForStableNewReply(speaker.id, prevReply);
         if (stopRef.current) break;
         if (!reply) {
-          setStatusText(`等待「${speaker.name}」回复超时，已自动暂停`);
+          setStatusText(`等待「${(speaker.note?.trim() || speaker.name)}」回复超时，已自动暂停`);
           break;
         }
         if (step === totalSteps) {
@@ -209,11 +209,11 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
         }
 
         const listenerPrev = await window.museDesk.theaterExtractLastReply(listener.id);
-        const relayMsg = `${noMemoryGuard && step === 1 ? NO_MEMORY_PREFIX : ''}【来自 ${speaker.name}】：${reply}`;
-        setStatusText(`转发「${speaker.name}」→「${listener.name}」…`);
+        const relayMsg = `${noMemoryGuard && step === 1 ? NO_MEMORY_PREFIX : ''}【来自 ${(speaker.note?.trim() || speaker.name)}】：${reply}`;
+        setStatusText(`转发「${(speaker.note?.trim() || speaker.name)}」→「${(listener.note?.trim() || listener.name)}」…`);
         const ok = await window.museDesk.theaterSendText(listener.id, relayMsg, true);
         if (!ok) {
-          setStatusText(`未找到「${listener.name}」输入框，已停止`);
+          setStatusText(`未找到「${(listener.note?.trim() || listener.name)}」输入框，已停止`);
           break;
         }
 
@@ -241,7 +241,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
               <button
                 key={item.id}
                 type="button"
-                disabled={autoRunning}
+                disabled={autoRunning} aria-pressed={mode === item.id}
                 onClick={() => setMode(item.id)}
                 className={`px-2 py-0.5 rounded-full text-[11px] transition-colors ${
                   mode === item.id
@@ -277,7 +277,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={onClose} title="关闭互动剧场" aria-label="关闭互动剧场"
             className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
           >
             <X className="w-3.5 h-3.5" />
@@ -297,7 +297,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
               void handleStartOpening(false);
             }
           }}
-          placeholder="输入开场话题（如：猫派和狗派谁更胜一筹？）"
+          placeholder="输入开场话题（如：猫派和狗派谁更胜一筹？）" aria-label="开场话题"
           className="flex-1 min-w-[190px] h-7.5 px-3 rounded-full bg-[var(--wf-well)] text-[12px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
         />
 
@@ -315,7 +315,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
             type="button"
             disabled={busy || autoRunning}
             onClick={() => void handleRelayOnce('left-to-right')}
-            title={`抓取「${primary.name}」最后一条回复直接发给「${secondary.name}」`}
+            title={`抓取「${(primary.note?.trim() || primary.name)}」最后一条回复直接发给「${(secondary.note?.trim() || secondary.name)}」`}
             className="wf-press h-6.5 px-2.5 rounded-full text-[11px] font-medium text-[var(--wf-ink)] hover:bg-[var(--wf-page)] inline-flex items-center gap-1 disabled:opacity-40"
           >
             传给右屏
@@ -325,7 +325,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
             type="button"
             disabled={busy || autoRunning}
             onClick={() => void handleRelayOnce('right-to-left')}
-            title={`抓取「${secondary.name}」最后一条回复直接发给「${primary.name}」`}
+            title={`抓取「${(secondary.note?.trim() || secondary.name)}」最后一条回复直接发给「${(primary.note?.trim() || primary.name)}」`}
             className="wf-press h-6.5 px-2.5 rounded-full text-[11px] font-medium text-[var(--wf-ink)] hover:bg-[var(--wf-page)] inline-flex items-center gap-1 disabled:opacity-40"
           >
             <ArrowLeft className="w-3 h-3 text-[#C8641E]" />
@@ -335,6 +335,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
 
         <div className="flex items-center gap-1">
           <select
+            aria-label="自动接力轮数"
             value={rounds}
             disabled={autoRunning}
             onChange={(e) => setRounds(Number(e.target.value))}
@@ -372,7 +373,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
         </div>
       </div>
 
-      <div className="text-[11px] text-[var(--wf-tertiary)] truncate">{statusText}</div>
+      <div className="text-[11px] text-[var(--wf-tertiary)] truncate" role="status" aria-live="polite" title={statusText}>{statusText}</div>
     </div>
   );
 };

@@ -20,6 +20,8 @@ jobs:
         working-directory: android
     steps:
       - uses: actions/checkout@v5
+      - name: Icon regression check (vector pathData)
+        run: sh android/check-icons.sh
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

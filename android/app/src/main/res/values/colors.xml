@@ -25,7 +25,7 @@
     <color name="hark_teal">#0F766E</color>
     <color name="hark_teal_soft">#D9ECE9</color>
     <color name="custom_soft">#DBEAFE</color>
-    <color name="danger">#E5484D</color>
+    <color name="danger">#D92D20</color>
     <color name="warn_bg">#FDF0E2</color>
     <color name="warn_ink">#9A5B13</color>
 </resources>

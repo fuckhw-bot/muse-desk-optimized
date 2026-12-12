@@ -5,5 +5,4 @@ export const URL_PRESETS = [
   { label: 'Hark', url: 'https://hark.com', hint: 'hark.com', platform: 'hark' as const },
   { label: 'MuseAI 国内版', url: 'https://www.museai.cc', hint: 'museai.cc', platform: 'muse' as const },
   { label: 'MuseDAM', url: 'https://www.musedam.cc', hint: 'musedam.cc', platform: 'muse' as const },
-  { label: '自定义', url: 'https://example.com', hint: 'custom', platform: 'custom' as const },
 ];

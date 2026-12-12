@@ -6,16 +6,16 @@ import type { AccentColorKey } from '../types';
 export const WARM_FOLIO_TOKENS = {
   light: {
     canvas: '#EDEDED', page: '#FFFFFF', well: '#E7E7E7', hairline: '#E5E5E5',
-    ink: '#111111', secondary: '#666666', tertiary: '#767676',
-    accent: '#1677FF', accentHover: '#0F66E0', accentSoft: '#E3EEFF',
-    barMuted: '#767676', chip: '#EDEDED', flag: '#D93A3E',
+    ink: '#111111', secondary: '#666666', tertiary: '#666666',
+    accent: '#0F66E0', accentHover: '#0B57C4', accentSoft: '#EAF2FF',
+    barMuted: '#666666', chip: '#EDEDED', flag: '#D93A3E',
     dangerSolid: '#D93A3E', warning: '#9A5B13',
   },
   dark: {
     canvas: '#111111', page: '#191919', well: '#2C2C2C', hairline: '#262626',
-    ink: '#EDEDED', secondary: '#A6A6A6', tertiary: '#8A8A8A',
+    ink: '#EDEDED', secondary: '#A6A6A6', tertiary: '#949494',
     accent: '#4D9FFF', accentHover: '#6DB0FF', accentSoft: '#17345C',
-    barMuted: '#8A8A8A', chip: '#2C2C2C', flag: '#FA5151',
+    barMuted: '#949494', chip: '#2C2C2C', flag: '#FA5151',
     dangerSolid: '#D93A3E', warning: '#E0A458',
   },
 } as const;

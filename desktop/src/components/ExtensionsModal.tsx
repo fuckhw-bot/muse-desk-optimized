@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { accountPlatform } from '../types';
+import { useModalA11y } from '../lib/useModalA11y';
 import type {
   Account,
   SharedExtension,
@@ -72,6 +73,8 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
     }
   }, [open, activeAccountId, accounts]); // museAccounts derived from accounts
 
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
+
   if (!open) return null;
 
   const resetForm = () => {
@@ -113,10 +116,11 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
     setBusy(true);
     try {
       const ok = await window.museDesk.auditAccountExtensions(auditAccountId);
-      const acctName = accounts.find((a) => a.id === auditAccountId)?.name ?? '该账号';
+      const auditAcct = accounts.find((a) => a.id === auditAccountId);
+      const acctName = auditAcct?.note?.trim() || auditAcct?.name || '该账号';
       setStatusText(
         ok
-          ? `已向「${acctName}」发送盘点指令，等它回复完整 JSON 后点右侧「② 读取回复并导入」`
+          ? `已向「${acctName}」发送盘点指令，等它回复完整 JSON 后点右侧「第 2 步：读取回复并导入」`
           : `未能向「${acctName}」发送盘点指令，请先打开对话页面并确认输入框可用`
       );
     } finally {
@@ -148,6 +152,10 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
     }
     if (kind === 'mcp' && mcpTransport !== 'stdio' && !mcpUrl.trim()) {
       setStatusText('远程 MCP 请填写服务 URL（本地 VM 工具请切换为 stdio）');
+      return;
+    }
+    if (kind === 'skill' && !skillContent.trim()) {
+      setStatusText('请粘贴 SKILL.md 内容，或导入本地 .md 文件');
       return;
     }
 
@@ -187,8 +195,8 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
       if (res.ok) {
         setStatusText(
           ext.kind === 'mcp'
-            ? `已向「${acct.name}」发送 MCP 连接指令，切过去确认/授权即可使用`
-            : `已向「${acct.name}」发送 Skill 安装规则，等待它确认保存即可`
+            ? `已向「${acct.note?.trim() || acct.name}」发送 MCP 连接指令，切过去确认/授权即可使用`
+            : `已向「${acct.note?.trim() || acct.name}」发送 Skill 安装规则，等待它确认保存即可`
         );
       } else {
         setStatusText(res.error || '同步发送失败');
@@ -208,7 +216,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
       );
       if (res.ok) {
         setStatusText(
-          `已将 ${res.count} 项 Skill / MCP 一键发送给「${acct.name}」，切过去确认/授权即可`
+          `已将 ${res.count} 项 Skill / MCP 一键发送给「${acct.note?.trim() || acct.name}」，切过去确认/授权即可`
         );
       } else {
         setStatusText(res.error || '一键批量同步失败');
@@ -248,7 +256,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[680px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] wf-modal-pop overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="技能与 MCP 共享中心" tabIndex={-1} className="w-full max-w-[680px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] wf-modal-pop overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
@@ -257,7 +265,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
             </div>
             <div>
               <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">
-                技能 &amp; MCP <em className="italic text-[var(--wf-accent)]">共享中心</em>
+                技能 &amp; MCP 共享中心
               </h2>
               <p className="text-[12px] text-[var(--wf-secondary)]">
                 集中查看与备份自定义 Skill / MCP Connector（已收录 {mcpCount} 个 MCP · {skillCount} 个 Skill），一键同步到其他 Muse 账号
@@ -277,14 +285,14 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
         <div className="px-5 py-3 bg-[var(--wf-well)]/55 border-b border-[var(--wf-hairline)] space-y-2 shrink-0">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <select
+              <select aria-label="盘点账号"
                 value={auditAccountId}
                 onChange={(e) => setAuditAccountId(e.target.value)}
                 className="h-7.5 px-2.5 rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] text-[12px] text-[var(--wf-ink)] outline-none"
               >
                 {museAccounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name}
+                    {a.note?.trim() || a.name}
                   </option>
                 ))}
               </select>
@@ -296,7 +304,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                 className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1 disabled:opacity-40"
               >
                 <Send className="w-3 h-3" />
-                ① 让该 Muse 盘点已装列表
+                第 1 步：让该 Muse 盘点已装列表
               </button>
 
               <button
@@ -306,7 +314,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                 className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:border-[var(--wf-accent)] text-[var(--wf-ink)] inline-flex items-center gap-1 disabled:opacity-40"
               >
                 <Download className="w-3 h-3 text-[var(--wf-accent)]" />
-                ② 读取回复并导入
+                第 2 步：读取回复并导入
               </button>
             </div>
 
@@ -326,7 +334,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
             </div>
           )}
           {statusText && (
-            <div className="text-[12px] text-[var(--wf-accent)] font-medium">
+            <div role="status" className={`text-[12px] font-medium ${/失败|请|未能|没有/.test(statusText) ? 'text-[var(--wf-flag)]' : 'text-[var(--wf-ink)]'}`}>
               {statusText}
             </div>
           )}
@@ -342,7 +350,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1 rounded-full bg-[var(--wf-page)] p-0.5 border border-[var(--wf-hairline)]">
                   <button
-                    type="button"
+                    type="button" aria-pressed={kind === 'mcp'}
                     onClick={() => setKind('mcp')}
                     className={`px-3 py-1 rounded-full text-[12px] font-medium inline-flex items-center gap-1 ${
                       kind === 'mcp'
@@ -354,7 +362,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                     MCP / Connector
                   </button>
                   <button
-                    type="button"
+                    type="button" aria-pressed={kind === 'skill'}
                     onClick={() => setKind('skill')}
                     className={`px-3 py-1 rounded-full text-[12px] font-medium inline-flex items-center gap-1 ${
                       kind === 'skill'
@@ -374,14 +382,14 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
-                  type="text"
+                  type="text" aria-label="名称"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder={kind === 'mcp' ? 'MCP 名称（如 Notion MCP）' : 'Skill 名称（如 日报生成器）'}
                   className="h-8.5 px-3 rounded-xl bg-[var(--wf-page)] border border-[var(--wf-hairline)] text-[13px] text-[var(--wf-ink)] outline-none select-text"
                 />
                 <input
-                  type="text"
+                  type="text" aria-label="用途说明"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="一句话用途说明（可选）"
@@ -393,7 +401,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {mcpTransport === 'stdio' ? (
                     <input
-                      type="text"
+                      type="text" aria-label="安装/启动命令"
                       value={mcpCommand}
                       onChange={(e) => setMcpCommand(e.target.value)}
                       placeholder="安装/启动命令（如 npx -y ...，可选）"
@@ -401,14 +409,14 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                     />
                   ) : (
                     <input
-                      type="text"
+                      type="text" aria-label="远程 MCP URL"
                       value={mcpUrl}
                       onChange={(e) => setMcpUrl(e.target.value)}
                       placeholder="远程 MCP URL (https://.../mcp)"
                       className="sm:col-span-1 h-8.5 px-3 rounded-xl bg-[var(--wf-page)] border border-[var(--wf-hairline)] text-[12px] text-[var(--wf-ink)] outline-none select-text"
                     />
                   )}
-                  <select
+                  <select aria-label="传输方式"
                     value={mcpTransport}
                     onChange={(e) =>
                       setMcpTransport(
@@ -421,7 +429,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                     <option value="sse">SSE</option>
                     <option value="stdio">本地 / stdio (VM 内安装)</option>
                   </select>
-                  <select
+                  <select aria-label="认证方式"
                     value={mcpAuth}
                     onChange={(e) =>
                       setMcpAuth(e.target.value as 'oauth' | 'api-key' | 'none')
@@ -450,7 +458,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                       />
                     </label>
                   </div>
-                  <textarea
+                  <textarea aria-label="SKILL.md 内容"
                     rows={4}
                     value={skillContent}
                     onChange={(e) => setSkillContent(e.target.value)}
@@ -482,7 +490,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                           }
                           className="w-3.5 h-3.5 accent-[var(--wf-accent)]"
                         />
-                        {a.name}
+                        {a.note?.trim() || a.name}
                       </label>
                     );
                   })}
@@ -522,7 +530,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
               ).map((tab) => (
                 <button
                   key={tab.id}
-                  type="button"
+                  type="button" aria-pressed={filterKind === tab.id}
                   onClick={() => setFilterKind(tab.id)}
                   className={`px-3 py-1 rounded-full text-[12px] transition-colors ${
                     filterKind === tab.id
@@ -551,7 +559,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                       className="wf-press h-7 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1 disabled:opacity-40"
                     >
                       <Send className="w-3 h-3" />
-                      一键同步 ({pendingCount}项) → {acct.name}
+                      一键同步 ({pendingCount}项) → {acct.note?.trim() || acct.name}
                     </button>
                   ) : (
                     <span
@@ -559,7 +567,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                       className="h-7 px-2.5 rounded-full text-[11px] text-[var(--wf-tertiary)] bg-[var(--wf-well)] inline-flex items-center gap-1"
                     >
                       <Check className="w-3 h-3 text-[var(--wf-accent)]" />
-                      {acct.name} 已同步
+                      {acct.note?.trim() || acct.name} 已同步
                     </span>
                   );
                 })}
@@ -574,7 +582,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                 暂无已收录的 Skill 或 MCP
               </p>
               <p className="text-[12px] text-[var(--wf-secondary)] max-w-md mx-auto leading-relaxed">
-                在上方选好主账号，点击「① 让该 Muse 盘点已装列表」，等 Muse 输出清单后点「② 读取回复并导入」，或点右上角「手动添加」导入本地 `SKILL.md` / 远程 MCP。
+                在上方选好主账号，点击「第 1 步：让该 Muse 盘点已装列表」，等 Muse 输出清单后点「第 2 步：读取回复并导入」，或点右上角「手动添加」导入本地 `SKILL.md` / 远程 MCP。
               </p>
             </div>
           ) : (
@@ -628,15 +636,15 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                       <button
                         type="button"
                         onClick={() => openEditForm(ext)}
-                        title="编辑"
+                        title="编辑" aria-label={`编辑 ${ext.name}`}
                         className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => void window.museDesk.deleteExtension(ext.id)}
-                        title="删除记录"
+                        onClick={() => { if (window.confirm(`删除收录项「${ext.name}」？已同步到账号的内容不受影响。`)) void window.museDesk.deleteExtension(ext.id); }}
+                        title="删除记录" aria-label={`删除 ${ext.name}`}
                         className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-flag)] hover:bg-[var(--wf-page)]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -656,11 +664,11 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                             onClose();
                             onSelectAccount(acct.id);
                           }}
-                          title={`「${acct.name}」已配置，点击切到该账号`}
+                          title={`「${acct.note?.trim() || acct.name}」已配置，点击切到该账号`}
                           className="h-6.5 px-2.5 rounded-full text-[11px] font-medium bg-[var(--wf-accent-soft)] text-[var(--wf-accent)] inline-flex items-center gap-1"
                         >
                           <Check className="w-3 h-3" />
-                          {acct.name}
+                          {acct.note?.trim() || acct.name}
                         </button>
                       ) : (
                         <button
@@ -668,11 +676,11 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleSyncToAccount(ext, acct)}
-                          title={`一键同步到「${acct.name}」`}
+                          title={`一键同步到「${acct.note?.trim() || acct.name}」`}
                           className="wf-press h-6.5 px-2.5 rounded-full text-[11px] font-medium bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:border-[var(--wf-accent)] text-[var(--wf-ink)] inline-flex items-center gap-1 disabled:opacity-40"
                         >
                           <Send className="w-2.5 h-2.5 text-[var(--wf-accent)]" />
-                          同步到 {acct.name}
+                          同步到 {acct.note?.trim() || acct.name}
                         </button>
                       );
                     })}

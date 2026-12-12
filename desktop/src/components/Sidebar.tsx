@@ -8,9 +8,12 @@ import {
   Clock,
   Columns2,
   Compass,
+  Gauge,
+  Heart,
   MessageCircle,
+  MessageSquareQuote,
+  MessagesSquare,
   Moon,
-  MoonStar,
   MoreHorizontal,
   Plus,
   PlusCircle,
@@ -31,7 +34,11 @@ import {
   LayoutGrid,
   NotebookPen,
   Shuffle,
+  Share2,
   ShieldCheck,
+  Wrench,
+  X,
+  Zap,
 } from 'lucide-react';
 import { PlatformIcon } from './PlatformIcon';
 import { DESIGN_TOKENS } from '../theme/tokens';
@@ -47,7 +54,6 @@ import { DefaultMuseAvatar } from './DefaultMuseAvatar';
 import { AVATAR_FRAMES, t, type AvatarFrame, type UiLang } from '../lib/features';
 import { loadShellPrefs, PREFS_EVENT } from '../lib/prefs';
 import type { ToolboxTab } from './ToolboxModal';
-import { Heart, MessageSquareQuote, Share2, Wrench, Zap } from 'lucide-react';
 
 interface SidebarProps {
   accounts: Account[];
@@ -72,6 +78,7 @@ interface SidebarProps {
   onOpenNotes?: () => void;
   onOpenBroadcast?: () => void;
   onOpenToolbox?: (tab: ToolboxTab) => void;
+  onExpandSidebar?: () => void;
   hideDiscoverTheater?: boolean;
   hideDiscoverSkills?: boolean;
 }
@@ -126,7 +133,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectAccount, onOpenInSplit, onReorderAccounts, onAddAccount,
   onSetTheme, onOpenSettings, onOpenTasks, onOpenExtensions,
   onOpenCommandPalette, onSmartSwitch, onOpenOverview, onOpenNotes,
-  onOpenBroadcast, onOpenToolbox, hideDiscoverTheater, hideDiscoverSkills,
+  onOpenBroadcast, onOpenToolbox, onExpandSidebar, hideDiscoverTheater, hideDiscoverSkills,
 }) => {
   const [query, setQuery] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | 'intl' | 'cn' | 'custom'>('all');
@@ -261,9 +268,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onDrop={() => handleDrop(acct.id)}
           onDragEnd={() => { setDragId(null); setDragOverId(null); }}
           onClick={() => onSelectAccount(acct.id)}
-          role="button" tabIndex={0} aria-current={isSelected || undefined}
-          aria-label={`${displayName} · ${PLATFORM_LABEL[platform]} · ${anomaly ?? statusText}`}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectAccount(acct.id); } }}
           onContextMenu={(e) => { e.preventDefault(); window.museDesk.showAccountContextMenu(acct.id); }}
           title={`${displayName}${index < 9 ? ` (Ctrl+${index + 1})` : ''} · 右键：备注 / 置顶 / 更多`}
           className={`group relative flex items-center gap-3 ${contactsStyle ? 'min-h-[60px] py-2' : 'min-h-[70px] py-2.5'} px-4 cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--wf-accent)] ${
@@ -274,7 +278,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : 'hover:bg-[var(--wf-list-hover)]'
           } ${dragOverId === acct.id ? 'ring-2 ring-inset ring-[var(--wf-accent)]/50' : ''}`}
         >
-          <div className="relative shrink-0">
+          <button type="button" onClick={() => onSelectAccount(acct.id)}
+            aria-current={isSelected || undefined}
+            aria-label={`${displayName} · ${PLATFORM_LABEL[platform]} · ${anomaly ?? statusText}`}
+            className="flex flex-1 min-w-0 items-center gap-3 text-left rounded-[8px]">
+          <span className="relative shrink-0 block">
             {acct.avatarUrl ? (
               <img src={acct.avatarUrl} alt={displayName} style={frameStyle}
                 className={`${contactsStyle ? 'w-10 h-10' : 'w-12 h-12'} rounded-[6px] object-cover bg-[var(--wf-well)]`} />
@@ -294,10 +302,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {rt?.hasUnread && acct.muted && (
               <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[var(--wf-tertiary)] ring-2 ring-[var(--wf-list)]" title="免打扰 · 有新消息" />
             )}
-          </div>
+          </span>
 
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-1.5">
+          <span className="flex-1 min-w-0 block">
+            <span className="flex items-center gap-1.5">
               <span className={`text-[16px] leading-snug text-[var(--wf-ink)] truncate ${isSelected ? 'font-medium' : ''}`}>
                 {displayName}
               </span>
@@ -306,16 +314,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {tag}
                 </span>
               ))}
-            </div>
+            </span>
             {!contactsStyle && (
-            <div className={`mt-0.5 flex items-center gap-1 text-[13px] leading-snug truncate ${anomaly ? 'text-[var(--wf-warning)]' : 'text-[var(--wf-secondary)]'}`}>
+            <span className={`mt-0.5 flex items-center gap-1 text-[13px] leading-snug truncate ${anomaly ? 'text-[var(--wf-warning)]' : 'text-[var(--wf-secondary)]'}`}>
               {anomaly && (cooling
                 ? <Clock className="w-3 h-3 shrink-0" />
                 : <AlertTriangle className="w-3 h-3 shrink-0" />)}
               <span className="truncate">{subtitle}</span>
-            </div>
+            </span>
             )}
-          </div>
+          </span>
+          </button>
 
           {/* WeChat right column: time on top, badge / mute below */}
           <div className="shrink-0 flex flex-col items-end gap-1.5 group-hover:invisible">
@@ -327,22 +336,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
             <span className="flex items-center gap-1">
               {acct.muted && <BellOff className="w-3.5 h-3.5 text-[var(--wf-tertiary)]" aria-label="消息免打扰" />}
-              <span className="px-1.5 py-0.5 rounded-full text-[11px] font-medium leading-none"
-                style={{ color: badge.fg, backgroundColor: badge.bg }}>
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium leading-none text-[var(--wf-secondary)]"
+                style={{ backgroundColor: badge.bg }}>
+                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: badge.fg }} aria-hidden="true" />
                 {PLATFORM_LABEL[platform]}
               </span>
             </span>
           </div>
 
-          <div className="absolute right-3 top-1/2 -translate-y-1/2 hidden group-hover:flex items-center gap-1">
+          <div className="absolute right-3 top-1/2 -translate-y-1/2 hidden group-hover:flex group-focus-within:flex items-center gap-1">
             {accounts.length > 1 && !isSecondary && (
-              <button type="button" title="在右侧分屏打开"
+              <button type="button" title="在右侧分屏打开" aria-label={`在右侧分屏打开 ${displayName}`}
                 onClick={(e) => { e.stopPropagation(); onOpenInSplit(acct.id); }}
                 className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--wf-list)] border border-[var(--wf-hairline)] text-[var(--wf-secondary)] hover:text-[var(--wf-accent)]">
                 <Columns2 className="w-3.5 h-3.5" />
               </button>
             )}
-            <button type="button" title="更多操作（备注 / 置顶 / 删除）"
+            <button type="button" title="更多操作（备注 / 置顶 / 删除）" aria-label={`${displayName} 更多操作`}
               onClick={(e) => { e.stopPropagation(); window.museDesk.showAccountContextMenu(acct.id); }}
               className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--wf-list)] border border-[var(--wf-hairline)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]">
               <MoreHorizontal className="w-4 h-4" />
@@ -360,7 +370,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const online = list.filter(isOnline).length;
     return (
       <div key={key} ref={(el) => { groupRefs.current[key] = el; }}>
-        <button type="button"
+        <button type="button" aria-expanded={!isCollapsedGroup}
           onClick={() => setCollapsedGroups((s) => ({ ...s, [key]: !s[key] }))}
           className="sticky top-0 z-10 w-full flex items-center gap-1.5 h-8 px-4 bg-[var(--wf-canvas)] text-left text-[13px] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]">
           <span>{label}</span>
@@ -375,10 +385,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   /** WeChat contacts entry row: colored rounded-square icon + label. */
-  const entryRow = (label: string, Icon: typeof Users, color: string, onClick: () => void, value?: string) => (
+  const entryRow = (label: string, Icon: typeof Users, color: string, onClick: () => void, value?: string, disabled = false) => (
     <div key={label}>
-    <button type="button" onClick={onClick}
-      className="w-full flex items-center gap-3 min-h-[60px] px-4 text-left hover:bg-[var(--wf-list-hover)] active:bg-[var(--wf-list-selected)] transition-colors">
+    <button type="button" onClick={onClick} disabled={disabled}
+      className="w-full flex items-center gap-3 min-h-[60px] px-4 text-left hover:bg-[var(--wf-list-hover)] active:bg-[var(--wf-list-selected)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--wf-accent)] disabled:opacity-45 disabled:pointer-events-none">
       <span className="w-10 h-10 shrink-0 rounded-[8px] flex items-center justify-center text-white" style={{ backgroundColor: color }}>
         <Icon className="w-5 h-5" />
       </span>
@@ -390,10 +400,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </div>
   );
 
-  const cellRow = (label: string, Icon: typeof Users, color: string, onClick: () => void, value?: string) => (
+  const cellRow = (label: string, Icon: typeof Users, color: string, onClick: () => void, value?: string, disabled = false) => (
     <div key={label}>
-    <button type="button" onClick={onClick}
-      className="w-full flex items-center gap-3 min-h-[56px] px-4 text-left bg-[var(--wf-list)] hover:bg-[var(--wf-list-hover)] active:bg-[var(--wf-list-selected)] transition-colors">
+    <button type="button" onClick={onClick} disabled={disabled}
+      className="w-full flex items-center gap-3 min-h-[56px] px-4 text-left bg-[var(--wf-list)] hover:bg-[var(--wf-list-hover)] active:bg-[var(--wf-list-selected)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--wf-accent)] disabled:opacity-45 disabled:pointer-events-none">
       <Icon className="w-6 h-6 shrink-0" style={{ color }} />
       <span className="flex-1 min-w-0 text-[15px] text-[var(--wf-ink)] truncate">{label}</span>
       {value && <span className="text-[14px] tabular-nums text-[var(--wf-tertiary)]">{value}</span>}
@@ -419,7 +429,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const rail = (
     <div className="shrink-0 flex flex-col items-center py-4 w-16 bg-[var(--wf-rail)] border-r border-[var(--wf-hairline)]">
       <button type="button" title={activeAccount ? (activeAccount.note?.trim() || activeAccount.name) : 'AI Pro'}
-        aria-label="我的" onClick={() => setView('me')} className="shrink-0">
+        aria-label="我的" onClick={() => { setView('me'); if (collapsed) onExpandSidebar?.(); }} className="shrink-0 rounded-[6px]">
         {activeAccount?.avatarUrl
           ? <img src={activeAccount.avatarUrl} alt="" className="w-11 h-11 rounded-[6px] object-cover" />
           : activeAccount
@@ -427,10 +437,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             : <span className="w-11 h-11 rounded-[6px] bg-[var(--wf-wechat)] text-white flex items-center justify-center"><Layers className="w-5 h-5" aria-hidden="true" /></span>}
       </button>
       <nav className="mt-6 flex flex-col items-center gap-2" aria-label="主导航">
-        {railButton(t(lang, 'messages'), MessageCircle, !collapsed && view === 'messages', () => setView('messages'))}
-        {railButton(t(lang, 'contacts'), Users, !collapsed && view === 'contacts', () => setView('contacts'))}
-        {railButton(t(lang, 'discover'), Compass, !collapsed && view === 'discover', () => setView('discover'))}
-        {railButton(t(lang, 'me'), User, !collapsed && view === 'me', () => setView('me'), hasUpdateAvailable)}
+        {railButton(t(lang, 'messages'), MessageCircle, !collapsed && view === 'messages', () => { setView('messages'); if (collapsed) onExpandSidebar?.(); })}
+        {railButton(t(lang, 'contacts'), Users, !collapsed && view === 'contacts', () => { setView('contacts'); if (collapsed) onExpandSidebar?.(); })}
+        {railButton(t(lang, 'discover'), Compass, !collapsed && view === 'discover', () => { setView('discover'); if (collapsed) onExpandSidebar?.(); })}
+        {railButton(t(lang, 'me'), User, !collapsed && view === 'me', () => { setView('me'); if (collapsed) onExpandSidebar?.(); })}
       </nav>
 
       {collapsed && (
@@ -440,7 +450,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             return (
               <button key={acct.id} type="button" onClick={() => onSelectAccount(acct.id)}
                 onContextMenu={(e) => { e.preventDefault(); window.museDesk.showAccountContextMenu(acct.id); }}
-                title={acct.note?.trim() || acct.name}
+                title={acct.note?.trim() || acct.name} aria-label={acct.note?.trim() || acct.name}
+                aria-current={selected || undefined}
                 className={`relative shrink-0 rounded-[8px] p-0.5 ${selected ? 'ring-2 ring-[var(--wf-wechat)]' : ''}`}>
                 {acct.avatarUrl
                   ? <img src={acct.avatarUrl} alt={acct.name} className="w-12 h-12 rounded-[6px] object-cover" />
@@ -451,7 +462,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             );
           })}
-          <button type="button" onClick={onAddAccount} title="添加朋友"
+          <button type="button" onClick={onAddAccount} title="添加朋友" aria-label="添加朋友"
             className="shrink-0 w-11 h-11 rounded-[8px] flex items-center justify-center text-[var(--wf-rail-muted)] hover:text-[var(--wf-rail-ink)] hover:bg-[var(--wf-list-hover)]">
             <Plus className="w-5 h-5" />
           </button>
@@ -490,7 +501,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ...(!hideDiscoverSkills && onOpenExtensions ? [{ label: '技能 · MCP', Icon: Blocks, color: '#2AB7A9', action: onOpenExtensions }] : []),
     ...(onOpenTasks ? [{ label: '日程任务', Icon: CalendarClock, color: '#E07856', action: onOpenTasks }] : []),
     ...(onOpenNotes ? [{ label: '笔记本', Icon: NotebookPen, color: '#E0A526', action: onOpenNotes }] : []),
-    ...(onOpenBroadcast ? [{ label: '群聊编排', Icon: Users, color: '#1677FF', action: onOpenBroadcast }] : []),
+    ...(onOpenBroadcast ? [{ label: '群聊编排', Icon: MessagesSquare, color: '#1677FF', action: onOpenBroadcast }] : []),
     ...(onOpenOverview ? [{ label: '账号总览', Icon: LayoutGrid, color: '#4C8DFF', action: onOpenOverview }] : []),
   ];
 
@@ -509,7 +520,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="w-[72px] flex items-center justify-end gap-1">
               <span className="relative">
                 <button type="button" onClick={() => setPlusOpen((v) => !v)}
-                  title="更多" aria-haspopup="menu" aria-expanded={plusOpen}
+                  title="更多" aria-label="更多" aria-haspopup="menu" aria-expanded={plusOpen}
+                  onKeyDown={(e) => { if (e.key === 'Escape') setPlusOpen(false); }}
                   className="wf-press w-9 h-9 rounded-full flex items-center justify-center text-[var(--wf-ink)] hover:bg-[var(--wf-well)]">
                   <PlusCircle className="w-6 h-6" />
                 </button>
@@ -543,11 +555,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <Search className="w-4 h-4 shrink-0" />
                 <input id="friend-search" value={query} onChange={(e) => setQuery(e.target.value)}
                   placeholder={t(lang, 'search')} aria-label="搜索朋友"
+                  onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); } }}
                   className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] [&::placeholder]:text-center [&::placeholder]:pr-6 outline-none select-text" />
                 {query && (
                   <button type="button" aria-label="清除搜索" onClick={() => setQuery('')}
                     className="wf-press shrink-0 w-6 h-6 -mr-1 rounded-full flex items-center justify-center bg-[var(--wf-border-strong)]/60 text-[var(--wf-page)] hover:bg-[var(--wf-tertiary)]">
-                    <Plus className="w-3.5 h-3.5 rotate-45" />
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 )}
               </label>
@@ -555,7 +568,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        {view === 'messages' && platformFilter !== 'all' && (
+        {(view === 'messages' || view === 'contacts') && platformFilter !== 'all' && (
           <button type="button" onClick={() => setPlatformFilter('all')}
             className="mx-4 mb-1 text-left text-[12px] text-[var(--wf-accent)]">
             平台筛选：{platformFilter === 'intl' ? '国际 AI' : platformFilter === 'cn' ? '国内 AI' : '自定义'}（点击清除）
@@ -570,7 +583,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {!hideDiscoverTheater && cellRow('双账号分屏剧场', Columns2, '#1677FF', () => {
                 const other = accounts.find((a) => a.id !== activeAccountId);
                 if (other) onOpenInSplit(other.id);
-              })}
+              }, accounts.length < 2 ? '需 2 个账号' : undefined, accounts.length < 2)}
               {onSmartSwitch && cellRow('智能切换', Shuffle, '#2AB7A9', onSmartSwitch)}
               {onOpenToolbox && (
                 <>
@@ -589,7 +602,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {view === 'me' && (
             <div className="pb-4">
               {/* WeChat profile header: avatar + name + ID + status pill */}
-              <div className="px-5 pt-2 pb-5 flex items-start gap-4">
+              <button type="button" onClick={() => onOpenSettings('general')} aria-label="打开通用设置"
+                className="w-full px-5 pt-2 pb-5 flex items-start gap-4 text-left hover:bg-[var(--wf-list-hover)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--wf-accent)]">
                 {activeAccount?.avatarUrl ? (
                   <img src={activeAccount.avatarUrl} alt={activeAccount.name}
                     className="w-16 h-16 rounded-[8px] object-cover bg-[var(--wf-well)]" />
@@ -607,20 +621,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       ? `${PLATFORM_LABEL[accountPlatform(activeAccount)]} · ${extractHost(activeAccount.url)}`
                       : '20+ AI 平台多账号'}
                   </p>
-                  <span className="mt-2.5 inline-flex items-center gap-1 h-7 px-3 rounded-full border border-[var(--wf-border-strong)] text-[12px] text-[var(--wf-secondary)]">
-                    <Plus className="w-3.5 h-3.5" />
-                    {activeCount > 0 ? `${activeCount} 位朋友在线` : '状态'}
+                  <span className="mt-2.5 inline-flex items-center gap-1.5 h-7 px-3 rounded-full border border-[var(--wf-border-strong)] text-[12px] text-[var(--wf-secondary)]">
+                    <span className={`w-2 h-2 rounded-full ${activeCount > 0 ? 'bg-[var(--wf-wechat)]' : 'bg-[var(--wf-tertiary)]'}`} aria-hidden="true" />
+                    {activeCount > 0 ? `${activeCount} 位朋友在线` : '暂无朋友在线'}
                   </span>
                 </div>
                 <ChevronRight className="w-5 h-5 mt-6 shrink-0 text-[var(--wf-tertiary)]" />
-              </div>
+              </button>
 
               <div className="h-2 bg-[var(--wf-canvas)]" aria-hidden="true" />
               {cellRow('账号与安全', Lock, '#1677FF', () => onOpenSettings('security'))}
               {cellRow('通用', Settings, '#4C8DFF', () => onOpenSettings('general'))}
               {cellRow('外观', ThemeIcon, '#2AB7A9', () => onOpenSettings('appearance'))}
               <div className="h-2 bg-[var(--wf-canvas)]" aria-hidden="true" />
-              {cellRow('性能与存储', MoonStar, '#8E7CC3', () => onOpenSettings('performance'),
+              {cellRow('性能与存储', Gauge, '#8E7CC3', () => onOpenSettings('performance'),
                 totalMemoryMB > 0 ? `${totalMemoryMB} MB` : undefined)}
               {cellRow('更新', RefreshCw, '#1677FF', () => onOpenSettings('update'),
                 hasUpdateAvailable ? '有新版本' : undefined)}
@@ -654,10 +668,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <>
                 {/* WeChat contacts entry rows */}
                 {entryRow('新的朋友', UserPlus, '#F5A623', onAddAccount)}
-                {entryRow('群聊 · 双账号剧场', Users, '#1677FF', () => {
+                {entryRow('群聊 · 双账号剧场', MessagesSquare, '#1677FF', () => {
                   const other = accounts.find((a) => a.id !== activeAccountId);
                   if (other) onOpenInSplit(other.id);
-                })}
+                }, accounts.length < 2 ? '需 2 个账号' : undefined, accounts.length < 2)}
                 {entryRow('标签 · 平台筛选', Tag, '#4C8DFF', () => {
                   const order: ('all' | 'intl' | 'cn' | 'custom')[] = ['all', 'intl', 'cn', 'custom'];
                   setPlatformFilter(order[(order.indexOf(platformFilter) + 1) % order.length]);
@@ -677,10 +691,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Contacts index rail (WeChat alphabet rail, platform edition) */}
         {view === 'contacts' && visibleAccounts.length > 0 && (
           <div className="absolute right-1 top-1/2 -translate-y-1/2 z-10 flex flex-col items-center gap-1 py-2 px-0.5 rounded-full bg-[var(--wf-list)]/80 backdrop-blur-sm">
-            {['pinned', ...GROUP_ORDER.filter((p) => visibleAccounts.some((a) => accountPlatform(a) === p))].map((key) => (
+            {[...(pinned.length > 0 ? ['pinned'] : []), ...GROUP_ORDER.filter((p) => visibleAccounts.some((a) => accountPlatform(a) === p))].map((key) => (
               <button key={key} type="button" onClick={() => scrollToGroup(key)}
                 title={key === 'pinned' ? '星标朋友' : GROUP_LABEL[key as AccountPlatform]}
-                className="w-5 h-5 text-[11px] text-[var(--wf-tertiary)] hover:text-[var(--wf-wechat)] transition-colors flex items-center justify-center">
+                aria-label={`跳到${key === 'pinned' ? '星标朋友' : GROUP_LABEL[key as AccountPlatform]}`}
+                className="w-6 h-6 text-[11px] text-[var(--wf-tertiary)] hover:text-[var(--wf-wechat)] transition-colors flex items-center justify-center rounded-full">
                 {key === 'pinned'
                   ? <Star className="w-3 h-3" aria-hidden="true" />
                   : <PlatformIcon platform={key as AccountPlatform} className="w-3 h-3" />}

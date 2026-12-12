@@ -109,7 +109,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
             <AlertCircle className="w-5 h-5 text-[var(--wf-flag)]" />
           </div>
           <h3 className="text-[17px] font-medium text-[var(--wf-ink)] mb-1">
-            「{activeAccount.name}」页面未能打开
+            「{activeAccount.note?.trim() || activeAccount.name}」页面未能打开
           </h3>
           <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)] mb-5 break-all">
             {activeRuntime?.errorMessage || '请检查网络连接或该账号的代理设置'}
@@ -150,8 +150,8 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
           <div>
             <p className="text-[15px] font-medium text-[var(--wf-ink)]">
               {activeRuntime?.status === 'sleeping'
-                ? `正在唤醒「${activeAccount.name}」…`
-                : `正在打开「${activeAccount.name}」…`}
+                ? `正在唤醒「${activeAccount.note?.trim() || activeAccount.name}」…`
+                : `正在打开「${activeAccount.note?.trim() || activeAccount.name}」…`}
             </p>
             <p className="text-[12px] text-[var(--wf-secondary)] mt-1 break-all">
               独立沙盒会话 · {activeAccount.url}
@@ -164,7 +164,14 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
       {split.enabled && split.primaryId && split.secondaryId && (
         <div
           onPointerDown={handleDividerPointerDown}
-          title="拖拽调整分屏比例"
+          role="slider" tabIndex={0} aria-label="分屏比例"
+          aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(split.ratio * 100)}
+          aria-valuetext={`左屏 ${Math.round(split.ratio * 100)}%`}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') { e.preventDefault(); onUpdateSplitRatio(Math.max(0.25, split.ratio - 0.05)); }
+            if (e.key === 'ArrowRight') { e.preventDefault(); onUpdateSplitRatio(Math.min(0.75, split.ratio + 0.05)); }
+          }}
+          title="拖拽或用 ←/→ 调整分屏比例"
           style={{ left: `calc(${split.ratio * 100}% - 4px)` }}
           className="absolute top-0 bottom-0 w-2 cursor-col-resize flex items-center justify-center bg-[var(--wf-canvas)] hover:bg-[var(--wf-accent-soft)] transition-colors z-10"
         >

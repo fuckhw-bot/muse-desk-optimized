@@ -65,6 +65,30 @@ function escapePsLiteral(val: string): string {
   return val.replace(/'/g, "''");
 }
 
+/** Zip a directory's contents. Was PowerShell-only, so the whole
+ *  environment backup/restore silently failed on macOS. */
+async function zipDirectoryContents(srcDir: string, zipPath: string): Promise<void> {
+  if (process.platform === 'win32') {
+    const psCmd = `Compress-Archive -Path '${escapePsLiteral(srcDir)}\\*' -DestinationPath '${escapePsLiteral(zipPath)}' -Force`;
+    await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], { windowsHide: true });
+  } else if (process.platform === 'darwin') {
+    await execFileAsync('ditto', ['-c', '-k', '--sequesterRsrc', srcDir, zipPath]);
+  } else {
+    await execFileAsync('zip', ['-r', '-q', zipPath, '.'], { cwd: srcDir });
+  }
+}
+
+async function unzipToDirectory(zipPath: string, destDir: string): Promise<void> {
+  if (process.platform === 'win32') {
+    const psCmd = `Expand-Archive -Path '${escapePsLiteral(zipPath)}' -DestinationPath '${escapePsLiteral(destDir)}' -Force`;
+    await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], { windowsHide: true });
+  } else if (process.platform === 'darwin') {
+    await execFileAsync('ditto', ['-x', '-k', zipPath, destDir]);
+  } else {
+    await execFileAsync('unzip', ['-o', '-q', zipPath, '-d', destDir]);
+  }
+}
+
 export async function backupEnvironment(
   mainWindow: BrowserWindow
 ): Promise<{ ok: boolean; path?: string; error?: string }> {
@@ -96,10 +120,7 @@ export async function backupEnvironment(
       fs.unlinkSync(saveRes.filePath);
     }
 
-    const psCmd = `Compress-Archive -Path '${escapePsLiteral(tempRoot)}\\*' -DestinationPath '${escapePsLiteral(saveRes.filePath)}' -Force`;
-    await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], {
-      windowsHide: true,
-    });
+    await zipDirectoryContents(tempRoot, saveRes.filePath);
 
     return { ok: true, path: saveRes.filePath };
   } catch (err) {
@@ -116,7 +137,7 @@ export async function restoreEnvironment(
   mainWindow: BrowserWindow
 ): Promise<{ ok: boolean; error?: string }> {
   const openRes = await dialog.showOpenDialog(mainWindow, {
-    title: '选择 MuseDesk 完整环境备份 (.zip)',
+    title: '选择 AI Pro 完整环境备份 (.zip)',
     filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }],
     properties: ['openFile'],
   });
@@ -129,10 +150,7 @@ export async function restoreEnvironment(
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'musedesk-restore-'));
 
   try {
-    const psCmd = `Expand-Archive -Path '${escapePsLiteral(zipPath)}' -DestinationPath '${escapePsLiteral(tempRoot)}' -Force`;
-    await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], {
-      windowsHide: true,
-    });
+    await unzipToDirectory(zipPath, tempRoot);
 
     const cfgExtracted = path.join(tempRoot, 'musedesk-config.json');
     if (!fs.existsSync(cfgExtracted)) {
@@ -152,7 +170,7 @@ export async function restoreEnvironment(
       cancelId: 0,
       title: '恢复完整环境',
       message: '确认用该备份覆盖当前的账号配置与登录状态吗？',
-      detail: '恢复完成后 MuseDesk 将自动重启以加载新的会话分区。',
+      detail: '恢复完成后 AI Pro 将自动重启以加载新的会话分区。',
     });
 
     if (confirm.response !== 1) {

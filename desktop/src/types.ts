@@ -44,34 +44,33 @@ export interface PlatformDefinition {
   museSpecificFeatures: boolean;
   region: 'intl' | 'cn' | 'custom';
   color: string;
-  glyph: string;
 }
 
 /** Platform registry: mainstream AI web apps, each an isolated friend.
  *  URLs verified against public listings 2026-12; no copied logos,
- *  glyph+color badges only. Login limits documented in README. */
+ *  Lucide icon + color badges only. Login limits documented in README. */
 export const PLATFORM_REGISTRY: PlatformDefinition[] = [
-  { id: 'muse', label: 'Muse', homeUrl: 'https://muse.ai', cookieDomain: '.muse.ai', museSpecificFeatures: true, region: 'intl', color: '#B85A42', glyph: 'M' },
-  { id: 'hark', label: 'Hark', homeUrl: 'https://hark.com', cookieDomain: '.hark.com', museSpecificFeatures: false, region: 'intl', color: '#0F766E', glyph: 'H' },
-  { id: 'chatgpt', label: 'ChatGPT', homeUrl: 'https://chatgpt.com', cookieDomain: '.chatgpt.com', museSpecificFeatures: false, region: 'intl', color: '#10A37F', glyph: 'G' },
-  { id: 'claude', label: 'Claude', homeUrl: 'https://claude.ai', cookieDomain: '.claude.ai', museSpecificFeatures: false, region: 'intl', color: '#D97757', glyph: 'C' },
-  { id: 'gemini', label: 'Gemini', homeUrl: 'https://gemini.google.com', cookieDomain: '.gemini.google.com', museSpecificFeatures: false, region: 'intl', color: '#4285F4', glyph: '✦' },
-  { id: 'grok', label: 'Grok', homeUrl: 'https://grok.com', cookieDomain: '.grok.com', museSpecificFeatures: false, region: 'intl', color: '#111111', glyph: 'X' },
-  { id: 'perplexity', label: 'Perplexity', homeUrl: 'https://www.perplexity.ai', cookieDomain: '.perplexity.ai', museSpecificFeatures: false, region: 'intl', color: '#20808D', glyph: 'P' },
-  { id: 'copilot', label: 'Copilot', homeUrl: 'https://copilot.microsoft.com', cookieDomain: '.copilot.microsoft.com', museSpecificFeatures: false, region: 'intl', color: '#7B5EA7', glyph: 'Co' },
-  { id: 'poe', label: 'Poe', homeUrl: 'https://poe.com', cookieDomain: '.poe.com', museSpecificFeatures: false, region: 'intl', color: '#5B5BD6', glyph: 'Po' },
-  { id: 'metaai', label: 'Meta AI', homeUrl: 'https://www.meta.ai', cookieDomain: '.meta.ai', museSpecificFeatures: false, region: 'intl', color: '#0082FB', glyph: '∞' },
-  { id: 'deepseek', label: 'DeepSeek', homeUrl: 'https://chat.deepseek.com', cookieDomain: '.chat.deepseek.com', museSpecificFeatures: false, region: 'cn', color: '#4D6BFE', glyph: 'D' },
-  { id: 'doubao', label: '豆包', homeUrl: 'https://www.doubao.com', cookieDomain: '.doubao.com', museSpecificFeatures: false, region: 'cn', color: '#3B6FF6', glyph: '豆' },
-  { id: 'kimi', label: 'Kimi', homeUrl: 'https://kimi.moonshot.cn', cookieDomain: '.kimi.moonshot.cn', museSpecificFeatures: false, region: 'cn', color: '#16161A', glyph: 'K' },
-  { id: 'qianwen', label: '通义千问', homeUrl: 'https://www.qianwen.com', cookieDomain: '.qianwen.com', museSpecificFeatures: false, region: 'cn', color: '#615CED', glyph: '千' },
-  { id: 'wenxin', label: '文心一言', homeUrl: 'https://yiyan.baidu.com', cookieDomain: '.yiyan.baidu.com', museSpecificFeatures: false, region: 'cn', color: '#315EFB', glyph: '文' },
-  { id: 'chatglm', label: '智谱清言', homeUrl: 'https://chatglm.cn', cookieDomain: '.chatglm.cn', museSpecificFeatures: false, region: 'cn', color: '#3859FF', glyph: '智' },
-  { id: 'yuanbao', label: '腾讯元宝', homeUrl: 'https://yuanbao.tencent.com', cookieDomain: '.yuanbao.tencent.com', museSpecificFeatures: false, region: 'cn', color: '#00B578', glyph: '元' },
-  { id: 'xinghuo', label: '讯飞星火', homeUrl: 'https://xinghuo.xfyun.cn', cookieDomain: '.xinghuo.xfyun.cn', museSpecificFeatures: false, region: 'cn', color: '#E60012', glyph: '星' },
-  { id: 'hailuo', label: '海螺 MiniMax', homeUrl: 'https://hailuoai.com', cookieDomain: '.hailuoai.com', museSpecificFeatures: false, region: 'cn', color: '#FF5C38', glyph: '海' },
-  { id: 'stepfun', label: '跃问 StepFun', homeUrl: 'https://chat.stepfun.com', cookieDomain: '.chat.stepfun.com', museSpecificFeatures: false, region: 'cn', color: '#6C3CE9', glyph: '跃' },
-  { id: 'custom', label: '自定义站点', homeUrl: 'https://example.com', cookieDomain: '', museSpecificFeatures: false, region: 'custom', color: '#1677FF', glyph: '自' },
+  { id: 'muse', label: 'Muse', homeUrl: 'https://muse.ai', cookieDomain: '.muse.ai', museSpecificFeatures: true, region: 'intl', color: '#B85A42' },
+  { id: 'hark', label: 'Hark', homeUrl: 'https://hark.com', cookieDomain: '.hark.com', museSpecificFeatures: false, region: 'intl', color: '#0F766E' },
+  { id: 'chatgpt', label: 'ChatGPT', homeUrl: 'https://chatgpt.com', cookieDomain: '.chatgpt.com', museSpecificFeatures: false, region: 'intl', color: '#10A37F' },
+  { id: 'claude', label: 'Claude', homeUrl: 'https://claude.ai', cookieDomain: '.claude.ai', museSpecificFeatures: false, region: 'intl', color: '#D97757' },
+  { id: 'gemini', label: 'Gemini', homeUrl: 'https://gemini.google.com', cookieDomain: '.gemini.google.com', museSpecificFeatures: false, region: 'intl', color: '#4285F4' },
+  { id: 'grok', label: 'Grok', homeUrl: 'https://grok.com', cookieDomain: '.grok.com', museSpecificFeatures: false, region: 'intl', color: '#111111' },
+  { id: 'perplexity', label: 'Perplexity', homeUrl: 'https://www.perplexity.ai', cookieDomain: '.perplexity.ai', museSpecificFeatures: false, region: 'intl', color: '#20808D' },
+  { id: 'copilot', label: 'Copilot', homeUrl: 'https://copilot.microsoft.com', cookieDomain: '.copilot.microsoft.com', museSpecificFeatures: false, region: 'intl', color: '#7B5EA7' },
+  { id: 'poe', label: 'Poe', homeUrl: 'https://poe.com', cookieDomain: '.poe.com', museSpecificFeatures: false, region: 'intl', color: '#5B5BD6' },
+  { id: 'metaai', label: 'Meta AI', homeUrl: 'https://www.meta.ai', cookieDomain: '.meta.ai', museSpecificFeatures: false, region: 'intl', color: '#0082FB' },
+  { id: 'deepseek', label: 'DeepSeek', homeUrl: 'https://chat.deepseek.com', cookieDomain: '.chat.deepseek.com', museSpecificFeatures: false, region: 'cn', color: '#4D6BFE' },
+  { id: 'doubao', label: '豆包', homeUrl: 'https://www.doubao.com', cookieDomain: '.doubao.com', museSpecificFeatures: false, region: 'cn', color: '#3B6FF6' },
+  { id: 'kimi', label: 'Kimi', homeUrl: 'https://kimi.moonshot.cn', cookieDomain: '.kimi.moonshot.cn', museSpecificFeatures: false, region: 'cn', color: '#16161A' },
+  { id: 'qianwen', label: '通义千问', homeUrl: 'https://www.qianwen.com', cookieDomain: '.qianwen.com', museSpecificFeatures: false, region: 'cn', color: '#615CED' },
+  { id: 'wenxin', label: '文心一言', homeUrl: 'https://yiyan.baidu.com', cookieDomain: '.yiyan.baidu.com', museSpecificFeatures: false, region: 'cn', color: '#315EFB' },
+  { id: 'chatglm', label: '智谱清言', homeUrl: 'https://chatglm.cn', cookieDomain: '.chatglm.cn', museSpecificFeatures: false, region: 'cn', color: '#3859FF' },
+  { id: 'yuanbao', label: '腾讯元宝', homeUrl: 'https://yuanbao.tencent.com', cookieDomain: '.yuanbao.tencent.com', museSpecificFeatures: false, region: 'cn', color: '#00B578' },
+  { id: 'xinghuo', label: '讯飞星火', homeUrl: 'https://xinghuo.xfyun.cn', cookieDomain: '.xinghuo.xfyun.cn', museSpecificFeatures: false, region: 'cn', color: '#E60012' },
+  { id: 'hailuo', label: '海螺 MiniMax', homeUrl: 'https://hailuoai.com', cookieDomain: '.hailuoai.com', museSpecificFeatures: false, region: 'cn', color: '#FF5C38' },
+  { id: 'stepfun', label: '跃问 StepFun', homeUrl: 'https://chat.stepfun.com', cookieDomain: '.chat.stepfun.com', museSpecificFeatures: false, region: 'cn', color: '#6C3CE9' },
+  { id: 'custom', label: '自定义站点', homeUrl: 'https://example.com', cookieDomain: '', museSpecificFeatures: false, region: 'custom', color: '#1677FF' },
 ];
 
 export const PLATFORM_LABEL: Record<AccountPlatform, string> = {

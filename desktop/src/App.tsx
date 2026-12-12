@@ -28,6 +28,7 @@ import {
 } from './lib/prefs';
 import { accountPlatform } from './types';
 import { TitleBar } from './components/TitleBar';
+import { Loader2 } from 'lucide-react';
 import { ACCENT_PALETTES } from './constants';
 import type {
   AcceleratorCommand,
@@ -64,7 +65,7 @@ export const App: React.FC = () => {
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.8.1',
+    currentVersion: '1.8.2',
     canAutoInstall: false,
   });
 
@@ -154,9 +155,14 @@ export const App: React.FC = () => {
     opener();
   }, []);
 
+  const anyOverlayRef = useRef(false);
+  anyOverlayRef.current = anyOverlayOpen;
   const handleAccelerator = useCallback((cmd: AcceleratorCommand) => {
     const snap = snapshotRef.current;
     if (!snap) return;
+    // A modal owns the keyboard: account/tab shortcuts must not fire
+    // behind it. Palette toggle (close) and lock still work.
+    if (anyOverlayRef.current && cmd.type !== 'command-palette' && cmd.type !== 'lock-app') return;
 
     switch (cmd.type) {
       case 'switch-index': {
@@ -280,6 +286,7 @@ export const App: React.FC = () => {
       } else if (evt.action === 'open-settings') {
         void openModalWithBackdrop(() => setSettingsModalOpen(true));
       } else if (evt.action === 'check-updates') {
+        setSettingsSection('update');
         void openModalWithBackdrop(() => setSettingsModalOpen(true));
         void window.museDesk.checkForUpdates();
       }
@@ -551,7 +558,8 @@ export const App: React.FC = () => {
 
   if (!snapshot) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[var(--wf-canvas)] text-[var(--wf-secondary)] text-[13px]">
+      <div className="h-screen w-screen flex items-center justify-center gap-2 bg-[var(--wf-canvas)] text-[var(--wf-secondary)] text-[13px]" role="status">
+        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
         正在准备 AI Pro…
       </div>
     );
@@ -657,6 +665,7 @@ export const App: React.FC = () => {
               void openModalWithBackdrop(() => setBroadcastOpen(true))
             }
             onOpenToolbox={openToolbox}
+            onExpandSidebar={() => void window.museDesk.updateSettings({ sidebarCollapsed: false })}
             hideDiscoverTheater={Boolean(snapshot.settings.hideDiscoverTheater)}
             hideDiscoverSkills={Boolean(snapshot.settings.hideDiscoverSkills)}
           />
@@ -802,6 +811,7 @@ export const App: React.FC = () => {
           void openModalWithBackdrop(() => setSettingsModalOpen(true))
         }
         onCheckUpdates={() => {
+          setSettingsSection('update');
           void openModalWithBackdrop(() => setSettingsModalOpen(true));
           void window.museDesk.checkForUpdates();
         }}
@@ -812,7 +822,7 @@ export const App: React.FC = () => {
         onExportConversation={async () => {
           if (!focusedAccount) return;
           const page = await window.museDesk.extractPage(focusedAccount.id);
-          if (!page) return;
+          if (!page) { window.museDesk.showNotification('AI Pro', '导出失败：当前页面未就绪'); return; }
           const name = `${safeFileName(page.title || focusedAccount.name)}.md`;
           const res = await window.museDesk.saveTextFile(
             name,
@@ -820,6 +830,9 @@ export const App: React.FC = () => {
           );
           if (res.ok && res.path) {
             rememberRecentFile({ path: res.path, name, at: Date.now(), kind: '对话导出' });
+            window.museDesk.showNotification('AI Pro', `对话已导出：${name}`);
+          } else if (res.error && res.error !== '已取消') {
+            window.museDesk.showNotification('AI Pro', `导出失败：${res.error}`);
           }
         }}
         onScreenshot={async () => {
@@ -832,13 +845,19 @@ export const App: React.FC = () => {
               at: Date.now(),
               kind: '截图',
             });
+            window.museDesk.showNotification('AI Pro', '聊天截图已保存为 PNG');
+          } else if (res.error && res.error !== '已取消') {
+            window.museDesk.showNotification('AI Pro', `截图失败：${res.error}`);
           }
         }}
         onSummarizePage={async () => {
           if (!focusedAccount) return;
           const page = await window.museDesk.extractPage(focusedAccount.id);
           if (page?.text.trim()) {
-            await window.museDesk.theaterSendText(focusedAccount.id, summarizePrompt(page), false);
+            const ok = await window.museDesk.theaterSendText(focusedAccount.id, summarizePrompt(page), false);
+            window.museDesk.showNotification('AI Pro', ok ? '总结提示词已填入输入框（未发送）' : '填入失败：未找到输入框');
+          } else {
+            window.museDesk.showNotification('AI Pro', '总结失败：当前页面未就绪');
           }
         }}
       />

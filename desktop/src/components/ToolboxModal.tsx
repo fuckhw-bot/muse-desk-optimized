@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlarmClock, BarChart3, Bell, BookOpen, Camera, Check, ClipboardList, Copy, Download,
   FileText, Globe, HardDrive, Heart, Image as ImageIcon, Keyboard, Languages, Link2,
-  MessageSquareQuote, Network, Pin, Plus, QrCode, Search, Share2, Sparkles, Star,
+  MessageSquareQuote, Network, Pin, Plus, QrCode, Search, Share2, Sparkles,
   Trash2, Users, Wrench, X, Zap,
 } from 'lucide-react';
 import {
@@ -23,6 +23,7 @@ import {
   saveReminders, saveShellPrefs, saveUsage,
 } from '../lib/prefs';
 import { accountPlatform, PLATFORM_LABEL, PLATFORM_REGISTRY } from '../types';
+import { useModalA11y } from '../lib/useModalA11y';
 import type { Account, AccountPlatform, AccountRuntimeState, AppSettings, NoteItem } from '../types';
 
 export type ToolboxTab = 'prompts' | 'favorites' | 'export' | 'accounts' | 'efficiency' | 'system';
@@ -87,6 +88,7 @@ export const ToolboxModal: React.FC<Props> = ({
   const focused = accounts.find((a) => a.id === focusedAccountId) ?? accounts[0] ?? null;
 
   useEffect(() => { if (open) { setTab(initialTab); setFeedback(''); setPrefs(loadShellPrefs()); } }, [open, initialTab]);
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
 
   const say = (msg: string) => setFeedback(msg);
   const copyText = useCallback((text: string, label = '已复制') => {
@@ -106,7 +108,7 @@ export const ToolboxModal: React.FC<Props> = ({
 
   const tabs: { id: ToolboxTab; label: string; Icon: typeof Zap }[] = [
     { id: 'prompts', label: t(lang, 'prompts'), Icon: MessageSquareQuote },
-    { id: 'favorites', label: t(lang, 'favorites'), Icon: Star },
+    { id: 'favorites', label: t(lang, 'favorites'), Icon: Heart },
     { id: 'export', label: t(lang, 'exportShare'), Icon: Share2 },
     { id: 'accounts', label: t(lang, 'accountTools'), Icon: Users },
     { id: 'efficiency', label: t(lang, 'efficiency'), Icon: Zap },
@@ -116,7 +118,7 @@ export const ToolboxModal: React.FC<Props> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="w-full max-w-[980px] h-[86vh] flex rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="工具箱" tabIndex={-1} className="w-full max-w-[980px] h-[86vh] flex rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
         <nav className="w-[176px] shrink-0 bg-[var(--wf-list)] border-r border-[var(--wf-hairline)] px-2 py-4 flex flex-col" aria-label="工具箱">
           <p className="px-3 pb-3 text-[17px] font-medium text-[var(--wf-ink)]">{t(lang, 'toolbox')}</p>
           {tabs.map(({ id, label, Icon }) => (
@@ -141,7 +143,7 @@ export const ToolboxModal: React.FC<Props> = ({
                 {focused ? `当前账号：${focused.note?.trim() || focused.name} · ${PLATFORM_LABEL[accountPlatform(focused)]}` : '暂无账号'}
               </p>
             </div>
-            {feedback && <span className="shrink-0 max-w-[420px] truncate rounded-full bg-[var(--wf-accent-soft)] px-3 py-1 text-[12px] text-[var(--wf-accent)]" role="status">{feedback}</span>}
+            {feedback && <span title={feedback} className="shrink-0 max-w-[420px] truncate rounded-full bg-[var(--wf-accent-soft)] px-3 py-1 text-[12px] text-[var(--wf-ink)]" role="status">{feedback}</span>}
             <button type="button" onClick={onClose} aria-label="关闭"
               className="wf-press w-9 h-9 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]">
               <X className="w-4 h-4" />
@@ -206,7 +208,9 @@ const PromptsTab: React.FC<{
   }, [prompts, query, category]);
 
   const usePrompt = async (p: PromptTemplate, mode: 'insert' | 'copy') => {
-    const text = fillTemplate(p.body, varValues);
+    const own: Record<string, string> = {};
+    for (const v of extractVariables(p.body)) own[v] = varValues[`${p.id}:${v}`] ?? '';
+    const text = fillTemplate(p.body, own);
     persist(prompts.map((x) => (x.id === p.id ? { ...x, useCount: x.useCount + 1 } : x)));
     if (mode === 'copy') copyText(text, `已复制提示词「${p.title}」`);
     else await insertText(text);
@@ -275,12 +279,13 @@ const PromptsTab: React.FC<{
                   {p.useCount > 0 && <span className="text-[11px] text-[var(--wf-tertiary)]">用过 {p.useCount} 次</span>}
                   <span className="flex-1" />
                   <button type="button" className={btnCls} title={p.pinned ? '取消置顶' : '置顶'}
+                    aria-label={`${p.pinned ? '取消置顶' : '置顶'}模板 ${p.title}`} aria-pressed={p.pinned}
                     onClick={() => persist(prompts.map((x) => x.id === p.id ? { ...x, pinned: !x.pinned } : x))}>
-                    <Pin className="w-3.5 h-3.5" style={{ color: p.pinned ? '#1677FF' : undefined }} />
+                    <Pin className="w-3.5 h-3.5" style={{ color: p.pinned ? 'var(--wf-accent)' : undefined }} />
                   </button>
                   <button type="button" className={btnCls} onClick={() => setEditing(p)}>编辑</button>
                   <button type="button" className={btnCls} aria-label={`删除 ${p.title}`}
-                    onClick={() => persist(prompts.filter((x) => x.id !== p.id))}>
+                    onClick={() => { if (window.confirm(`删除模板「${p.title}」？`)) persist(prompts.filter((x) => x.id !== p.id)); }}>
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -288,8 +293,8 @@ const PromptsTab: React.FC<{
                 {vars.length > 0 && (
                   <div className="mt-2 flex gap-2 flex-wrap">
                     {vars.map((v) => (
-                      <input key={v} value={varValues[v] ?? ''} placeholder={v} aria-label={`变量 ${v}`}
-                        onChange={(e) => setVarValues((s) => ({ ...s, [v]: e.target.value }))}
+                      <input key={v} value={varValues[`${p.id}:${v}`] ?? ''} placeholder={v} aria-label={`变量 ${v}`}
+                        onChange={(e) => setVarValues((s) => ({ ...s, [`${p.id}:${v}`]: e.target.value }))}
                         className={`${inputCls} !w-[160px] !h-8`} />
                     ))}
                   </div>
@@ -377,8 +382,9 @@ const PromptsTab: React.FC<{
             <div key={c.id} className="flex items-center gap-2 rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-3 py-2">
               <span className="flex-1 min-w-0 text-[12px] text-[var(--wf-secondary)] truncate">{c.text}</span>
               <button type="button" className={btnCls} title={c.pinned ? '取消置顶' : '置顶'}
+                aria-label={c.pinned ? '取消置顶记录' : '置顶记录'} aria-pressed={c.pinned}
                 onClick={() => { const next = clipboard.map((x) => x.id === c.id ? { ...x, pinned: !x.pinned } : x); setClipboard(next); saveClipboard(next); }}>
-                <Pin className="w-3.5 h-3.5" style={{ color: c.pinned ? '#1677FF' : undefined }} />
+                <Pin className="w-3.5 h-3.5" style={{ color: c.pinned ? 'var(--wf-accent)' : undefined }} />
               </button>
               <button type="button" className={btnCls} onClick={() => void insertText(c.text)}>填入</button>
               <button type="button" className={btnCls} onClick={() => copyText(c.text)}>复制</button>
@@ -439,7 +445,7 @@ const FavoritesTab: React.FC<{
         <span className="flex-1" />
         <button type="button" className={btnCls} onClick={async () => {
           const md = ['# AI Pro 收藏夹', '', ...favorites.map((f) =>
-            `- [${f.title}](${f.url})${f.pinned ? ' 📌' : ''}${f.tags.length ? ` (${f.tags.map((t) => `#${t}`).join(' ')})` : ''}`)].join('\n');
+            `- [${f.title}](${f.url})${f.pinned ? '（置顶）' : ''}${f.tags.length ? ` (${f.tags.map((t) => `#${t}`).join(' ')})` : ''}`)].join('\n');
           const res = await window.museDesk.saveTextFile('ai-pro-favorites.md', md);
           if (res.ok && res.path) { rememberRecentFile({ path: res.path, name: 'ai-pro-favorites.md', at: Date.now(), kind: '收藏' }); say('收藏夹已导出'); }
         }}><Download className="w-3.5 h-3.5" />导出</button>
@@ -465,11 +471,11 @@ const FavoritesTab: React.FC<{
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索收藏"
             className="flex-1 bg-transparent text-[13px] outline-none select-text" aria-label="搜索收藏" />
         </label>
-        <button type="button" className={onlyPinned ? primaryCls : btnCls} onClick={() => setOnlyPinned((v) => !v)}>
+        <button type="button" aria-pressed={onlyPinned} className={onlyPinned ? primaryCls : btnCls} onClick={() => setOnlyPinned((v) => !v)}>
           <Pin className="w-3.5 h-3.5" />只看置顶
         </button>
         {tags.map((t) => (
-          <button key={t} type="button" className={tagFilter === t ? primaryCls : btnCls}
+          <button key={t} type="button" aria-pressed={tagFilter === t} className={tagFilter === t ? primaryCls : btnCls}
             onClick={() => setTagFilter(tagFilter === t ? '' : t)}>#{t}</button>
         ))}
       </div>
@@ -478,7 +484,7 @@ const FavoritesTab: React.FC<{
         {visible.map((f) => (
           <div key={f.id} className="rounded-xl border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-3.5 py-3">
             <div className="flex items-center gap-2">
-              {f.pinned && <Pin className="w-3.5 h-3.5 shrink-0" style={{ color: '#1677FF' }} />}
+              {f.pinned && <Pin className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--wf-accent)' }} />}
               <span className="flex-1 min-w-0 text-[14px] font-medium text-[var(--wf-ink)] truncate">{f.title}</span>
               <span className="text-[11px] text-[var(--wf-tertiary)]">{f.accountName}</span>
             </div>
@@ -502,7 +508,7 @@ const FavoritesTab: React.FC<{
                 className={`${inputCls} !w-[150px] !h-8`}
                 onBlur={(e) => persist(favorites.map((x) => x.id === f.id ? { ...x, tags: parseTags(e.target.value) } : x))} />
               <button type="button" className={btnCls} aria-label="删除收藏"
-                onClick={() => persist(favorites.filter((x) => x.id !== f.id))}>
+                onClick={() => { if (window.confirm(`删除收藏「${f.title}」？`)) persist(favorites.filter((x) => x.id !== f.id)); }}>
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -663,21 +669,22 @@ const ExportTab: React.FC<{
       <section>
         <h3 className={sectionTitle}>分享账号配置</h3>
         <p className={hintCls}>分享码只含名称/网址/平台/标签/分组，不含登录态与密码。深链 aipro:// 可直接打开本机对应账号。</p>
+        {accounts.length === 0 && <p className={`${hintCls} mt-2`}>还没有账号，先添加朋友后才能分享配置。</p>}
         <div className="mt-3 flex gap-2 flex-wrap items-center">
-          <select value={shareAccount?.id ?? ''} onChange={(e) => setShareAccountId(e.target.value)}
+          <select value={shareAccount?.id ?? ''} disabled={accounts.length === 0} onChange={(e) => setShareAccountId(e.target.value)}
             className={`${inputCls} !w-[200px]`} aria-label="选择要分享的账号">
             {accounts.map((a) => <option key={a.id} value={a.id}>{a.note?.trim() || a.name}</option>)}
           </select>
-          <button type="button" className={btnCls} onClick={() => copyText(shareCode, '分享码已复制')}>
+          <button type="button" className={btnCls} disabled={!shareAccount} onClick={() => copyText(shareCode, '分享码已复制')}>
             <Copy className="w-3.5 h-3.5" />复制分享码
           </button>
-          <button type="button" className={btnCls} onClick={() => copyText(deepLink, '深链已复制')}>
+          <button type="button" className={btnCls} disabled={!shareAccount} onClick={() => copyText(deepLink, '深链已复制')}>
             <Link2 className="w-3.5 h-3.5" />复制深链
           </button>
-          <button type="button" className={qrMode === 'link' ? primaryCls : btnCls} onClick={() => setQrMode('link')}>
+          <button type="button" aria-pressed={qrMode === 'link'} className={qrMode === 'link' ? primaryCls : btnCls} onClick={() => setQrMode('link')}>
             <QrCode className="w-3.5 h-3.5" />深链二维码
           </button>
-          <button type="button" className={qrMode === 'code' ? primaryCls : btnCls} onClick={() => setQrMode('code')}>
+          <button type="button" aria-pressed={qrMode === 'code'} className={qrMode === 'code' ? primaryCls : btnCls} onClick={() => setQrMode('code')}>
             <QrCode className="w-3.5 h-3.5" />分享码二维码
           </button>
         </div>
@@ -686,7 +693,7 @@ const ExportTab: React.FC<{
             className="rounded-xl border border-[var(--wf-hairline)] bg-white" aria-label="分享二维码" />
           <div className="flex-1 min-w-0">
             <p className="text-[12px] text-[var(--wf-tertiary)] break-all">{qrText}</p>
-            <button type="button" className={`${btnCls} mt-2`} onClick={async () => {
+            <button type="button" className={`${btnCls} mt-2`} disabled={!shareAccount} onClick={async () => {
               const canvas = qrCanvasRef.current;
               if (!canvas) return;
               const res = await window.museDesk.savePngDataUrl('ai-pro-qr.png', canvas.toDataURL('image/png'));
@@ -745,6 +752,7 @@ const AccountsTab: React.FC<{
   const [remWhen, setRemWhen] = useState('');
   const [remRepeat, setRemRepeat] = useState<ReminderItem['repeat']>('none');
   const [memoPreview, setMemoPreview] = useState(false);
+  const [memoDraft, setMemoDraft] = useState<string | null>(null);
 
   const editAccount = accounts.find((a) => a.id === editId) ?? focused;
   const allTags = useMemo(() => collectTags(accounts), [accounts]);
@@ -765,11 +773,11 @@ const AccountsTab: React.FC<{
       a.name, a.note, a.url, a.group, a.memo, PLATFORM_LABEL[accountPlatform(a)], ...(a.tags ?? []),
     ]).map((a) => ({ kind: '账号' as const, id: a.id, title: a.note?.trim() || a.name, sub: `${PLATFORM_LABEL[accountPlatform(a)]} · ${a.url}` }));
     const noteHits = rankBySearch(notes, query, (n) => [n.title, n.body, ...(n.tags ?? [])])
-      .map((n) => ({ kind: '笔记' as const, id: n.id, title: n.title, sub: n.body.slice(0, 60) }));
+      .map((n) => ({ kind: '笔记' as const, id: n.id, title: n.title, sub: n.body.slice(0, 60), content: `${n.title}\n\n${n.body}` }));
     const promptHits = rankBySearch(loadPrompts(), query, (p) => [p.title, p.body, p.category])
-      .map((p) => ({ kind: '提示词' as const, id: p.id, title: p.title, sub: p.category }));
+      .map((p) => ({ kind: '提示词' as const, id: p.id, title: p.title, sub: p.category, content: p.body }));
     const favHits = rankBySearch(loadFavorites(), query, (f) => [f.title, f.url, f.excerpt])
-      .map((f) => ({ kind: '收藏' as const, id: f.id, title: f.title, sub: f.url }));
+      .map((f) => ({ kind: '收藏' as const, id: f.id, title: f.title, sub: f.url, content: f.url }));
     return [...acct, ...noteHits, ...promptHits, ...favHits];
   }, [query, accounts, notes]);
 
@@ -819,7 +827,7 @@ const AccountsTab: React.FC<{
     <div className="space-y-6">
       <section>
         <h3 className={sectionTitle}>全局搜索</h3>
-        <p className={hintCls}>跨账号（名称/备注/标签/分组/备忘录）、笔记本、提示词库与收藏夹搜索。</p>
+        <p className={hintCls}>跨账号（名称/备注/标签/分组/备忘录）、笔记本、提示词库与收藏夹搜索。点账号直达；点笔记/提示词/收藏复制其内容。</p>
         <label className="mt-2.5 flex items-center gap-2 h-9 px-3 rounded-md bg-[var(--wf-well)]/70">
           <Search className="w-4 h-4 text-[var(--wf-tertiary)]" />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="输入关键词…"
@@ -833,7 +841,7 @@ const AccountsTab: React.FC<{
                 className="w-full flex items-center gap-2.5 rounded-md px-3 py-2 text-left hover:bg-[var(--wf-list-hover)]"
                 onClick={() => {
                   if (r.kind === '账号') { onSelectAccount(r.id); onClose(); }
-                  else copyText(r.title, `已复制${r.kind}标题`);
+                  else copyText(r.content ?? r.title, `已复制${r.kind}内容`);
                 }}>
                 <span className="px-2 py-0.5 rounded-full text-[11px] bg-[var(--wf-accent-soft)] text-[var(--wf-accent)] shrink-0">{r.kind}</span>
                 <span className="flex-1 min-w-0">
@@ -854,11 +862,11 @@ const AccountsTab: React.FC<{
             {accounts.map((a) => <option key={a.id} value={a.id}>{a.note?.trim() || a.name}</option>)}
           </select>
           {allTags.map((t) => (
-            <button key={t} type="button" className={tagFilter === t ? primaryCls : btnCls}
+            <button key={t} type="button" aria-pressed={tagFilter === t} className={tagFilter === t ? primaryCls : btnCls}
               onClick={() => setTagFilter(tagFilter === t ? '' : t)}>#{t}</button>
           ))}
           {allGroups.map((g) => (
-            <button key={g} type="button" className={groupFilter === g ? primaryCls : btnCls}
+            <button key={g} type="button" aria-pressed={groupFilter === g} className={groupFilter === g ? primaryCls : btnCls}
               onClick={() => setGroupFilter(groupFilter === g ? '' : g)}>{g}</button>
           ))}
           {(tagFilter || groupFilter) && (
@@ -870,12 +878,13 @@ const AccountsTab: React.FC<{
             <div className="flex gap-2">
               <input key={`tags-${editAccount.id}`} defaultValue={(editAccount.tags ?? []).join(' ')}
                 placeholder="标签（空格分隔，如：工作 常用）" className={inputCls} aria-label="账号标签"
-                onBlur={(e) => void window.museDesk.updateAccount(editAccount.id, { tags: parseTags(e.target.value) })} />
+                onBlur={(e) => { void window.museDesk.updateAccount(editAccount.id, { tags: parseTags(e.target.value) }); say('标签已保存'); }} />
               <input key={`group-${editAccount.id}`} defaultValue={editAccount.group ?? ''}
                 placeholder="分组名（如：工作组）" className={`${inputCls} !w-[180px]`} aria-label="账号分组"
-                onBlur={(e) => void window.museDesk.updateAccount(editAccount.id, { group: e.target.value.trim() })} />
+                onBlur={(e) => { void window.museDesk.updateAccount(editAccount.id, { group: e.target.value.trim() }); say('分组已保存'); }} />
             </div>
             <textarea key={`memo-${editAccount.id}`} defaultValue={editAccount.memo ?? ''} rows={4}
+              onChange={(e) => setMemoDraft(e.target.value)}
               placeholder={'账号备忘录（支持 Markdown：# 标题、**粗体**、- 列表、[链接](https://…)）'}
               className={`${inputCls} !h-auto py-2 leading-relaxed`} aria-label="账号备忘录"
               onBlur={(e) => { void window.museDesk.updateAccount(editAccount.id, { memo: e.target.value }); say('备忘录已保存'); }} />
@@ -883,11 +892,11 @@ const AccountsTab: React.FC<{
               <button type="button" className={btnCls} onClick={() => setMemoPreview((v) => !v)}>
                 <BookOpen className="w-3.5 h-3.5" />{memoPreview ? '收起预览' : 'Markdown 预览'}
               </button>
-              <span className={hintCls}>{wordCount(editAccount.memo ?? '')} 字</span>
+              <span className={hintCls}>{wordCount(memoDraft ?? editAccount.memo ?? '')} 字 · 失焦自动保存</span>
             </div>
             {memoPreview && (
               <div className="rounded-md bg-[var(--wf-well)]/50 px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--wf-ink)] [&_h3]:text-[16px] [&_h3]:font-semibold [&_h4]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_a]:text-[var(--wf-accent)] [&_code]:bg-[var(--wf-well)] [&_code]:px-1 [&_code]:rounded"
-                dangerouslySetInnerHTML={{ __html: markdownToHtml(editAccount.memo ?? '') || '<p>（空）</p>' }} />
+                dangerouslySetInnerHTML={{ __html: markdownToHtml(memoDraft ?? editAccount.memo ?? '') || '<p>（空）</p>' }} />
             )}
           </div>
         )}
@@ -909,7 +918,7 @@ const AccountsTab: React.FC<{
           <span className={hintCls}>已选 {selected.size} 个</span>
           <span className="flex-1" />
           <button type="button" className={btnCls}
-            onClick={() => setSelected(new Set(filtered.map((a) => a.id)))}>全选当前列表</button>
+            onClick={() => { setSelected(new Set(filtered.map((a) => a.id))); setConfirmDelete(false); }}>全选当前列表</button>
           <button type="button" className={btnCls} onClick={() => { setSelected(new Set()); setConfirmDelete(false); }}>清空选择</button>
         </div>
         <div className="mt-2.5 grid grid-cols-2 gap-1.5">
@@ -917,22 +926,22 @@ const AccountsTab: React.FC<{
             <label key={a.id} className="flex items-center gap-2 rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-3 py-2 cursor-pointer">
               <input type="checkbox" checked={selected.has(a.id)}
                 onChange={() => { setSelected(toggleSelection(selected, a.id)); setConfirmDelete(false); }}
-                className="accent-[#1677FF] w-4 h-4" />
+                className="accent-[var(--wf-accent)] w-4 h-4" />
               <span className="flex-1 min-w-0 text-[13px] text-[var(--wf-ink)] truncate">{a.note?.trim() || a.name}</span>
               <span className="text-[11px] text-[var(--wf-tertiary)]">{PLATFORM_LABEL[accountPlatform(a)]}</span>
-              {a.pinned && <Pin className="w-3 h-3" style={{ color: '#1677FF' }} />}
+              {a.pinned && <Pin className="w-3 h-3" style={{ color: 'var(--wf-accent)' }} />}
             </label>
           ))}
         </div>
         <div className="mt-2.5 flex gap-2 flex-wrap">
-          <button type="button" className={btnCls} onClick={() => void batch('pin')}>批量置顶</button>
-          <button type="button" className={btnCls} onClick={() => void batch('unpin')}>取消置顶</button>
-          <button type="button" className={btnCls} onClick={() => void batch('mute')}>批量免打扰</button>
-          <button type="button" className={btnCls} onClick={() => void batch('unmute')}>取消免打扰</button>
-          <button type="button" className={btnCls} onClick={() => void batch('export')}>
+          <button type="button" className={btnCls} disabled={selected.size === 0} onClick={() => void batch('pin')}>批量置顶</button>
+          <button type="button" className={btnCls} disabled={selected.size === 0} onClick={() => void batch('unpin')}>取消置顶</button>
+          <button type="button" className={btnCls} disabled={selected.size === 0} onClick={() => void batch('mute')}>批量免打扰</button>
+          <button type="button" className={btnCls} disabled={selected.size === 0} onClick={() => void batch('unmute')}>取消免打扰</button>
+          <button type="button" className={btnCls} disabled={selected.size === 0} onClick={() => void batch('export')}>
             <Download className="w-3.5 h-3.5" />导出所选配置
           </button>
-          <button type="button" className={confirmDelete ? primaryCls : btnCls} onClick={() => void batch('delete')}>
+          <button type="button" className={confirmDelete ? primaryCls : btnCls} disabled={selected.size === 0} onClick={() => void batch('delete')}>
             <Trash2 className="w-3.5 h-3.5" />{confirmDelete ? '确认删除所选' : '批量删除'}
           </button>
         </div>
@@ -954,7 +963,7 @@ const AccountsTab: React.FC<{
             return (
               <div key={a.id} className="flex items-center gap-3 rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-3 py-2">
                 <span className="w-10 text-center text-[15px] font-semibold tabular-nums"
-                  style={{ color: score >= 85 ? '#1677FF' : score >= 60 ? '#B7791F' : '#D93A3E' }}>{score}</span>
+                  style={{ color: score >= 85 ? 'var(--wf-accent)' : score >= 60 ? '#B7791F' : '#D93A3E' }}>{score}</span>
                 <span className="flex-1 min-w-0">
                   <span className="block text-[13px] text-[var(--wf-ink)] truncate">{a.note?.trim() || a.name}
                     <span className="ml-2 text-[11px] text-[var(--wf-tertiary)]">{label} · {PLATFORM_LABEL[accountPlatform(a)]}</span>
@@ -977,7 +986,7 @@ const AccountsTab: React.FC<{
 
       <section>
         <div className="flex items-center gap-2">
-          <h3 className={sectionTitle}><BarChart3 className="inline w-4 h-4 mr-1" style={{ color: '#1677FF' }} />使用统计（本地）</h3>
+          <h3 className={sectionTitle}><BarChart3 className="inline w-4 h-4 mr-1" style={{ color: 'var(--wf-accent)' }} />使用统计（本地）</h3>
           <span className="flex-1" />
           <button type="button" className={btnCls} onClick={async () => {
             const csv = usageToCsv(usageRows.map((r) => ({
@@ -989,14 +998,14 @@ const AccountsTab: React.FC<{
               say('使用统计已导出 CSV');
             }
           }}><Download className="w-3.5 h-3.5" />导出 CSV</button>
-          <button type="button" className={btnCls} onClick={() => { saveUsage({}); setUsage({}); say('统计已重置'); }}>重置</button>
+          <button type="button" className={btnCls} onClick={() => { if (window.confirm('重置全部使用统计？')) { saveUsage({}); setUsage({}); say('统计已重置'); } }}>重置</button>
         </div>
         <div className="mt-2.5 space-y-1.5">
           {usageRows.map((r) => (
             <div key={r.account.id} className="flex items-center gap-3 text-[12px]">
               <span className="w-[140px] truncate text-[var(--wf-ink)]">{r.account.note?.trim() || r.account.name}</span>
               <span className="flex-1 h-2.5 rounded-full bg-[var(--wf-well)] overflow-hidden">
-                <span className="block h-full rounded-full" style={{ width: `${Math.round((r.seconds / maxSeconds) * 100)}%`, backgroundColor: '#1677FF' }} />
+                <span className="block h-full rounded-full" style={{ width: `${Math.round((r.seconds / maxSeconds) * 100)}%`, backgroundColor: 'var(--wf-accent)' }} />
               </span>
               <span className="w-[150px] text-right tabular-nums text-[var(--wf-secondary)]">
                 打开 {r.opens} 次 · {formatDuration(r.seconds)}
@@ -1008,7 +1017,7 @@ const AccountsTab: React.FC<{
       </section>
 
       <section>
-        <h3 className={sectionTitle}><AlarmClock className="inline w-4 h-4 mr-1" style={{ color: '#1677FF' }} />账号定时提醒</h3>
+        <h3 className={sectionTitle}><AlarmClock className="inline w-4 h-4 mr-1" style={{ color: 'var(--wf-accent)' }} />账号定时提醒</h3>
         <div className="mt-2.5 flex gap-2 flex-wrap">
           <select value={remAccount || focused?.id || ''} onChange={(e) => setRemAccount(e.target.value)}
             className={`${inputCls} !w-[170px]`} aria-label="提醒账号">
@@ -1025,6 +1034,7 @@ const AccountsTab: React.FC<{
             <option value="weekly">每周</option>
           </select>
           <button type="button" className={primaryCls} disabled={!remText.trim() || !remWhen} onClick={() => {
+            if (remRepeat === 'none' && new Date(remWhen).getTime() <= Date.now()) { say('提醒时间已过去，请选未来时间'); return; }
             const acct = accounts.find((a) => a.id === (remAccount || focused?.id));
             if (!acct) return;
             const next = [...reminders, {
@@ -1049,6 +1059,7 @@ const AccountsTab: React.FC<{
                 setReminders(next); saveReminders(next);
               }}>{r.done ? '恢复' : '完成'}</button>
               <button type="button" className={btnCls} aria-label="删除提醒" onClick={() => {
+                if (!window.confirm(`删除提醒「${r.text}」？`)) return;
                 const next = reminders.filter((x) => x.id !== r.id);
                 setReminders(next); saveReminders(next);
               }}><Trash2 className="w-3.5 h-3.5" /></button>
@@ -1089,7 +1100,7 @@ const EfficiencyTab: React.FC<{
         <p className={hintCls}>对当前账号页面应用对比度/护眼滤镜，切换页面后需重新应用。</p>
         <div className="mt-2.5 flex gap-2 flex-wrap">
           {([['off', '关闭'], ['contrast', '高对比'], ['sepia', '护眼纸感'], ['night', '夜间柔和']] as [ReadingMode, string][]).map(([mode, label]) => (
-            <button key={mode} type="button" className={prefs.readingMode === mode ? primaryCls : btnCls}
+            <button key={mode} type="button" aria-pressed={prefs.readingMode === mode} className={prefs.readingMode === mode ? primaryCls : btnCls}
               onClick={() => void applyReading(mode)}>{label}</button>
           ))}
         </div>
@@ -1103,7 +1114,7 @@ const EfficiencyTab: React.FC<{
             {accounts.map((a) => <option key={a.id} value={a.id}>{a.note?.trim() || a.name}</option>)}
           </select>
           <input type="range" min={0.5} max={2} step={0.05} value={zoomAccount?.zoomFactor ?? 1}
-            aria-label="缩放比例" className="flex-1 min-w-[160px] accent-[#1677FF]"
+            aria-label="缩放比例" className="flex-1 min-w-[160px] accent-[var(--wf-accent)]"
             onChange={(e) => {
               if (zoomAccount) void window.museDesk.updateAccount(zoomAccount.id, { zoomFactor: clampZoom(Number(e.target.value)) });
             }} />
@@ -1118,10 +1129,10 @@ const EfficiencyTab: React.FC<{
       </section>
 
       <section>
-        <h3 className={sectionTitle}><Languages className="inline w-4 h-4 mr-1" style={{ color: '#1677FF' }} />翻译 · 总结 · 解释</h3>
+        <h3 className={sectionTitle}><Languages className="inline w-4 h-4 mr-1" style={{ color: 'var(--wf-accent)' }} />翻译 · 总结 · 解释</h3>
         <div className="mt-2.5 flex gap-2 flex-wrap">
           <button type="button" className={btnCls} onClick={async () => {
-            if (!focused) return;
+            if (!focused) { say('没有当前账号'); return; }
             const page = await window.museDesk.extractPage(focused.id);
             const text = page?.selection?.trim();
             if (!text) { say('请先在页面中选中要翻译的文字'); return; }
@@ -1129,13 +1140,13 @@ const EfficiencyTab: React.FC<{
             say('已在系统浏览器打开翻译');
           }}>翻译页面选中文字</button>
           <button type="button" className={btnCls} onClick={async () => {
-            if (!focused) return;
+            if (!focused) { say('没有当前账号'); return; }
             const page = await window.museDesk.extractPage(focused.id);
             if (!page?.text.trim()) { say('提取失败：页面未就绪'); return; }
             await insertText(summarizePrompt(page));
           }}><Sparkles className="w-3.5 h-3.5" />总结当前页面（填入输入框）</button>
           <button type="button" className={btnCls} onClick={async () => {
-            if (!focused) return;
+            if (!focused) { say('没有当前账号'); return; }
             const page = await window.museDesk.extractPage(focused.id);
             const text = page?.selection?.trim();
             if (!text) { say('请先在页面中选中要解释的文字'); return; }
@@ -1157,33 +1168,35 @@ const EfficiencyTab: React.FC<{
         <div className="mt-3 space-y-4">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="w-[130px] text-[13px] text-[var(--wf-ink)]">界面语言</span>
-            <button type="button" className={prefs.lang === 'zh' ? primaryCls : btnCls}
+            <button type="button" aria-pressed={prefs.lang === 'zh'} className={prefs.lang === 'zh' ? primaryCls : btnCls}
               onClick={() => patchPrefs({ lang: 'zh' })}>中文</button>
-            <button type="button" className={prefs.lang === 'en' ? primaryCls : btnCls}
+            <button type="button" aria-pressed={prefs.lang === 'en'} className={prefs.lang === 'en' ? primaryCls : btnCls}
               onClick={() => patchPrefs({ lang: 'en' })}>English</button>
             <span className={hintCls}>作用于导航与工具箱外壳文案</span>
           </div>
           <div className="flex items-center gap-3 flex-wrap">
             <span className="w-[130px] text-[13px] text-[var(--wf-ink)]">按时段自动深浅色</span>
-            <button type="button" className={prefs.themeByTime ? primaryCls : btnCls}
+            <button type="button" aria-pressed={prefs.themeByTime} className={prefs.themeByTime ? primaryCls : btnCls}
               onClick={() => patchPrefs({ themeByTime: !prefs.themeByTime })}>
               {prefs.themeByTime ? '已开启' : '已关闭'}
             </button>
             <label className="text-[12px] text-[var(--wf-secondary)]">深色从
               <input type="number" min={0} max={23} value={prefs.darkStart} aria-label="深色开始小时"
-                className={`${inputCls} !w-[64px] !h-8 mx-1.5 inline-block`}
+                disabled={!prefs.themeByTime}
+                className={`${inputCls} !w-[64px] !h-8 mx-1.5 inline-block disabled:opacity-40`}
                 onChange={(e) => patchPrefs({ darkStart: Math.min(23, Math.max(0, Number(e.target.value) || 0)) })} />点
             </label>
             <label className="text-[12px] text-[var(--wf-secondary)]">到
               <input type="number" min={0} max={23} value={prefs.darkEnd} aria-label="深色结束小时"
-                className={`${inputCls} !w-[64px] !h-8 mx-1.5 inline-block`}
+                disabled={!prefs.themeByTime}
+                className={`${inputCls} !w-[64px] !h-8 mx-1.5 inline-block disabled:opacity-40`}
                 onChange={(e) => patchPrefs({ darkEnd: Math.min(23, Math.max(0, Number(e.target.value) || 0)) })} />点
             </label>
           </div>
           <div className="flex items-center gap-3 flex-wrap">
             <span className="w-[130px] text-[13px] text-[var(--wf-ink)]">界面字号（精细）</span>
             <input type="range" min={0.85} max={1.3} step={0.05} value={settings.uiFontScale ?? 1}
-              aria-label="界面字号" className="w-[220px] accent-[#1677FF]"
+              aria-label="界面字号" className="w-[220px] accent-[var(--wf-accent)]"
               onChange={(e) => onUpdateSettings({ uiFontScale: clampFontScale(Number(e.target.value)) })} />
             <span className="text-[13px] tabular-nums text-[var(--wf-ink)]">
               {Math.round((settings.uiFontScale ?? 1) * 100)}%
@@ -1192,7 +1205,7 @@ const EfficiencyTab: React.FC<{
           <div className="flex items-center gap-3 flex-wrap">
             <span className="w-[130px] text-[13px] text-[var(--wf-ink)]">新消息提示音</span>
             {(Object.keys(SOUND_THEMES) as SoundTheme[]).map((key) => (
-              <button key={key} type="button" className={prefs.soundTheme === key ? primaryCls : btnCls}
+              <button key={key} type="button" aria-pressed={prefs.soundTheme === key} className={prefs.soundTheme === key ? primaryCls : btnCls}
                 onClick={() => { patchPrefs({ soundTheme: key }); playSoundTheme(key); }}>
                 {SOUND_THEMES[key].label}
               </button>
@@ -1202,7 +1215,7 @@ const EfficiencyTab: React.FC<{
           <div className="flex items-center gap-3 flex-wrap">
             <span className="w-[130px] text-[13px] text-[var(--wf-ink)]">头像框</span>
             {(Object.keys(AVATAR_FRAMES) as AvatarFrame[]).map((key) => (
-              <button key={key} type="button" className={prefs.avatarFrame === key ? primaryCls : btnCls}
+              <button key={key} type="button" aria-pressed={prefs.avatarFrame === key} className={prefs.avatarFrame === key ? primaryCls : btnCls}
                 onClick={() => patchPrefs({ avatarFrame: key })}>
                 {AVATAR_FRAMES[key].label}
               </button>
@@ -1230,6 +1243,7 @@ const SystemTab: React.FC<{
   const [pingResults, setPingResults] = useState<{ host: string; ok: boolean; latencyMs?: number; status?: number; error?: string }[]>([]);
   const [pinging, setPinging] = useState(false);
   const [storage, setStorage] = useState<{ accountId: string; cacheBytes: number; cookieCount: number }[]>([]);
+  const [storageLoaded, setStorageLoaded] = useState(false);
   const [autoStart, setAutoStart] = useState<boolean | null>(null);
   const [backups, setBackups] = useState<{ name: string; path: string; at: number; size: number }[]>([]);
   const [recentFiles, setRecentFiles] = useState(loadRecentFiles);
@@ -1272,7 +1286,7 @@ const SystemTab: React.FC<{
     <div className="space-y-6">
       <section>
         <div className="flex items-center gap-2">
-          <h3 className={sectionTitle}><Network className="inline w-4 h-4 mr-1" style={{ color: '#1677FF' }} />网络诊断</h3>
+          <h3 className={sectionTitle}><Network className="inline w-4 h-4 mr-1" style={{ color: 'var(--wf-accent)' }} />网络诊断</h3>
           <span className={hintCls}>逐个探测账号与各 AI 平台主机的 HTTPS 可达性与延迟</span>
           <span className="flex-1" />
           <button type="button" className={primaryCls} disabled={pinging} onClick={() => void runPing()}>
@@ -1283,7 +1297,7 @@ const SystemTab: React.FC<{
           <div className="mt-2.5 grid grid-cols-2 gap-1.5">
             {pingResults.map((r) => (
               <div key={r.host} className="flex items-center gap-2 rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-3 py-2 text-[12px]">
-                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: r.ok ? '#1677FF' : '#D93A3E' }} />
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: r.ok ? 'var(--wf-accent)' : '#D93A3E' }} />
                 <span className="flex-1 min-w-0 truncate text-[var(--wf-ink)]">{r.host}</span>
                 <span className="tabular-nums text-[var(--wf-secondary)]">
                   {r.ok ? `${r.latencyMs} ms · HTTP ${r.status}` : '不可达'}
@@ -1296,15 +1310,16 @@ const SystemTab: React.FC<{
 
       <section>
         <div className="flex items-center gap-2">
-          <h3 className={sectionTitle}><HardDrive className="inline w-4 h-4 mr-1" style={{ color: '#1677FF' }} />存储分析 · 逐账号缓存</h3>
+          <h3 className={sectionTitle}><HardDrive className="inline w-4 h-4 mr-1" style={{ color: 'var(--wf-accent)' }} />存储分析 · 逐账号缓存</h3>
           <span className="flex-1" />
           <button type="button" className={btnCls} onClick={async () => {
             setStorage(await window.museDesk.accountStorage());
+            setStorageLoaded(true);
             say('存储分析已刷新');
           }}>刷新分析</button>
         </div>
         <div className="mt-2.5 space-y-1.5">
-          {storage.length === 0 && <p className={hintCls}>点「刷新分析」查看每个账号的缓存占用与 Cookie 数；清理缓存不影响登录态。</p>}
+          {storage.length === 0 && <p className={hintCls}>{storageLoaded ? '暂无账号缓存数据。' : '点「刷新分析」查看每个账号的缓存占用与 Cookie 数；清理缓存不影响登录态。'}</p>}
           {[...storage].sort((a, b) => b.cacheBytes - a.cacheBytes).map((row) => {
             const acct = accounts.find((a) => a.id === row.accountId);
             if (!acct) return null;
@@ -1313,7 +1328,7 @@ const SystemTab: React.FC<{
               <div key={row.accountId} className="flex items-center gap-3 text-[12px]">
                 <span className="w-[140px] truncate text-[var(--wf-ink)]">{acct.note?.trim() || acct.name}</span>
                 <span className="flex-1 h-2.5 rounded-full bg-[var(--wf-well)] overflow-hidden">
-                  <span className="block h-full rounded-full" style={{ width: `${Math.round((row.cacheBytes / max) * 100)}%`, backgroundColor: '#1677FF' }} />
+                  <span className="block h-full rounded-full" style={{ width: `${Math.round((row.cacheBytes / max) * 100)}%`, backgroundColor: 'var(--wf-accent)' }} />
                 </span>
                 <span className="w-[170px] text-right tabular-nums text-[var(--wf-secondary)]">
                   缓存 {formatBytes(row.cacheBytes)} · {row.cookieCount} Cookie
@@ -1344,7 +1359,7 @@ const SystemTab: React.FC<{
           <div className="flex items-center gap-3 flex-wrap">
             <span className="w-[130px] text-[13px] text-[var(--wf-ink)]">自动备份配置</span>
             {([0, 1, 7] as const).map((days) => (
-              <button key={days} type="button" className={prefs.autoBackupDays === days ? primaryCls : btnCls}
+              <button key={days} type="button" aria-pressed={prefs.autoBackupDays === days} className={prefs.autoBackupDays === days ? primaryCls : btnCls}
                 onClick={() => patchPrefs({ autoBackupDays: days })}>
                 {days === 0 ? '关闭' : days === 1 ? '每天' : '每周'}
               </button>
@@ -1367,6 +1382,7 @@ const SystemTab: React.FC<{
                     {new Date(b.at).toLocaleString('zh-CN')} · {formatBytes(b.size)}
                   </span>
                   <button type="button" className={btnCls} onClick={async () => {
+                    if (!window.confirm(`用备份 ${b.name} 覆盖当前账号配置？`)) return;
                     const res = await window.museDesk.restoreAutoBackup(b.path);
                     say(res.ok ? `已恢复备份（${res.count ?? 0} 个账号）` : `恢复失败：${res.error ?? ''}`);
                   }}>恢复</button>
@@ -1406,7 +1422,7 @@ const SystemTab: React.FC<{
       </section>
 
       <section>
-        <h3 className={sectionTitle}><Globe className="inline w-4 h-4 mr-1" style={{ color: '#1677FF' }} />更新日志</h3>
+        <h3 className={sectionTitle}><Globe className="inline w-4 h-4 mr-1" style={{ color: 'var(--wf-accent)' }} />更新日志</h3>
         <div className="mt-2.5 space-y-3">
           {CHANGELOG_180.map((entry) => (
             <div key={entry.version} className="rounded-xl border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-3.5 py-3">
@@ -1441,7 +1457,7 @@ const SystemTab: React.FC<{
       </section>
 
       <section>
-        <h3 className={sectionTitle}><Keyboard className="inline w-4 h-4 mr-1" style={{ color: '#1677FF' }} />键盘快捷键</h3>
+        <h3 className={sectionTitle}><Keyboard className="inline w-4 h-4 mr-1" style={{ color: 'var(--wf-accent)' }} />键盘快捷键</h3>
         <label className="mt-2.5 flex items-center gap-2 h-9 px-3 rounded-md bg-[var(--wf-well)]/70">
           <Search className="w-4 h-4 text-[var(--wf-tertiary)]" />
           <input value={shortcutQuery} onChange={(e) => setShortcutQuery(e.target.value)} placeholder="搜索快捷键"
@@ -1466,6 +1482,7 @@ const SystemTab: React.FC<{
 export const OnboardingModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
   const [step, setStep] = useState(0);
   useEffect(() => { if (open) setStep(0); }, [open]);
+  const dialogRef = useModalA11y<HTMLDivElement>(open, () => { saveShellPrefs({ onboarded: true }); onClose(); });
   if (!open) return null;
   const steps = [
     { title: '账号就是好友', body: '左侧「消息」是账号列表，「通讯录」按平台分组。点「添加朋友」可加入 Muse、Hark、ChatGPT、DeepSeek 等 20+ 平台账号，每个账号登录态完全隔离。' },
@@ -1477,14 +1494,14 @@ export const OnboardingModal: React.FC<{ open: boolean; onClose: () => void }> =
   const finish = () => { saveShellPrefs({ onboarded: true }); onClose(); };
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4">
-      <div className="w-full max-w-[440px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] p-6 wf-modal-pop">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="新手引导" tabIndex={-1} className="w-full max-w-[440px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] p-6 wf-modal-pop">
         <p className="text-[12px] text-[var(--wf-tertiary)]">新手引导 {step + 1} / {steps.length}</p>
         <h2 className="mt-1.5 text-[20px] font-medium text-[var(--wf-ink)]">{current.title}</h2>
         <p className="mt-2.5 text-[14px] leading-relaxed text-[var(--wf-secondary)]">{current.body}</p>
         <div className="mt-4 flex gap-1.5">
           {steps.map((_, i) => (
             <span key={i} className="h-1.5 flex-1 rounded-full"
-              style={{ backgroundColor: i <= step ? '#1677FF' : 'var(--wf-well)' }} />
+              style={{ backgroundColor: i <= step ? 'var(--wf-accent)' : 'var(--wf-well)' }} />
           ))}
         </div>
         <div className="mt-5 flex gap-2">

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Completeness audit: shake to switch (was ic_switch, same as smart switch). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FF000000" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M9,3 h6 a1.5,1.5 0 0 1 1.5,1.5 v15 A1.5,1.5 0 0 1 15,21 h-6 A1.5,1.5 0 0 1 7.5,19.5 v-15 A1.5,1.5 0 0 1 9,3 z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#FF000000" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M4,8 l-1.5,4 L4,16 M20,8 l1.5,4 L20,16"/>
+</vector>

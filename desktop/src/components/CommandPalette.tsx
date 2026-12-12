@@ -1,38 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Blocks,
-  CalendarClock,
-  Columns2,
-  ExternalLink,
-  Lock,
-  Minimize2,
-  MoonStar,
-  Pin,
-  Plus,
-  RefreshCw,
-  Search,
-  Settings,
-  SunMoon,
+  Blocks, CalendarClock, Camera, Columns2, Download,
+  ExternalLink, Heart, LayoutGrid, Lock, MessageSquareQuote, Minimize2,
+  MoonStar, NotebookPen, Pin, Plus, RefreshCw, Search, Settings,
+  Share2, Sparkles, SunMoon, Users, Wrench, Zap,
 } from 'lucide-react';
-import { EDITORIAL_SWATCHES } from '../theme/tokens';
+import { accountPlatform, PLATFORM_LABEL } from '../types';
 import type { Account, SplitState } from '../types';
+import { DefaultMuseAvatar } from './DefaultMuseAvatar';
 import type { ToolboxTab } from './ToolboxModal';
-import { AlarmClock, Camera, Download, Heart, LayoutGrid, MessageSquareQuote, Network, NotebookPen, Share2, Sparkles, Wrench, Zap } from 'lucide-react';
-
-const UsersIcon: React.FC = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="w-3.5 h-3.5 text-[var(--wf-accent)]" aria-hidden="true">
-    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" />
-    <path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" />
-  </svg>
-);
+import { useModalA11y } from '../lib/useModalA11y';
 
 interface CommandItem {
   id: string;
   label: string;
   sublabel?: string;
   badge?: string;
-  colorHex?: string;
   icon?: React.ReactNode;
+  avatarUrl?: string;
+  avatarColor?: Account['color'];
   run: () => void;
 }
 
@@ -100,6 +86,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
 
   useEffect(() => {
     if (open) {
@@ -109,12 +96,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [open]);
 
   const items = useMemo<CommandItem[]>(() => {
+    const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
     const accountItems: CommandItem[] = accounts.map((acct, i) => ({
       id: `switch-${acct.id}`,
-      label: `切换到 ${acct.name}`,
-      sublabel: acct.note || acct.url,
-      badge: i < 9 ? `Ctrl+${i + 1}` : undefined,
-      colorHex: (EDITORIAL_SWATCHES[acct.color] ?? EDITORIAL_SWATCHES.sage).hex,
+      label: `切换到 ${acct.note?.trim() || acct.name}`,
+      sublabel: `${PLATFORM_LABEL[accountPlatform(acct)]} · ${acct.url}`,
+      badge: i < 9 ? `${mod}${i + 1}` : undefined,
+      avatarUrl: acct.avatarUrl,
+      avatarColor: acct.color,
       run: () => onSelectAccount(acct.id),
     }));
 
@@ -122,7 +111,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       accounts.length > 1
         ? accounts.map((acct) => ({
             id: `split-${acct.id}`,
-            label: `在右侧分屏打开 ${acct.name}`,
+            label: `在右侧分屏打开 ${acct.note?.trim() || acct.name}`,
             sublabel: split.enabled ? '替换当前右侧分屏账号' : '与当前账号并排对比',
             icon: <Columns2 className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />,
             run: () => onOpenInSplit(acct.id),
@@ -135,7 +124,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             {
               id: 'action-new-tab',
               label: '为当前账号新建子标签页',
-              badge: 'Ctrl+T',
+              badge: `${mod}T`,
               icon: <Plus className="w-3.5 h-3.5 text-[var(--wf-accent)]" />,
               run: onCreateTab,
             },
@@ -150,14 +139,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'action-add',
         label: '添加朋友',
-        badge: 'Ctrl+N',
+        badge: `${mod}N`,
         icon: <Plus className="w-3.5 h-3.5 text-[var(--wf-accent)]" />,
         run: onAddAccount,
       },
       {
         id: 'action-mini',
         label: '切换桌面迷你伴侣小窗',
-        badge: 'Ctrl+M',
+        badge: `${mod}M`,
         icon: <Minimize2 className="w-3.5 h-3.5 text-[var(--wf-accent)]" />,
         run: onToggleMiniMode,
       },
@@ -175,7 +164,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         id: 'action-top',
-        label: isAlwaysOnTop ? '取消窗口置顶' : '将 AI Pro窗口置顶',
+        label: isAlwaysOnTop ? '取消窗口置顶' : '将 AI Pro 窗口置顶',
         icon: <Pin className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />,
         run: onToggleAlwaysOnTop,
       },
@@ -184,7 +173,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             {
               id: 'action-lock',
               label: '立即锁定应用',
-              badge: 'Ctrl+L',
+              badge: `${mod}L`,
               icon: <Lock className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />,
               run: onLockApp,
             },
@@ -204,15 +193,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         id: 'action-settings',
-        label: '打开 AI Pro设置',
-        badge: 'Ctrl+,',
+        label: '打开 AI Pro 设置',
+        badge: `${mod},`,
         icon: <Settings className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />,
         run: onOpenSettings,
       },
       {
         id: 'action-check-updates',
         label: '检查软件更新',
-        sublabel: '从 GitHub Releases 检查 AI Pro新版本',
+        sublabel: '从 GitHub Releases 检查 AI Pro 新版本',
         icon: <RefreshCw className="w-3.5 h-3.5 text-[var(--wf-secondary)]" />,
         run: onCheckUpdates,
       },
@@ -221,18 +210,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             { id: 'tb-prompts', label: '提示词库 / 快捷短语 / 剪贴板历史', sublabel: '工具箱', icon: <MessageSquareQuote className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('prompts') },
             { id: 'tb-favorites', label: '收藏夹 / 置顶收藏', sublabel: '工具箱', icon: <Heart className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('favorites') },
             { id: 'tb-export', label: '导出对话 / 截图 / 分享卡片 / 二维码', sublabel: '工具箱', icon: <Share2 className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('export') },
-            { id: 'tb-accounts', label: '账号标签分组 / 批量操作 / 健康看板 / 使用统计', sublabel: '工具箱', icon: <UsersIcon />, run: () => onOpenToolbox('accounts') },
-            { id: 'tb-reminders', label: '账号定时提醒', sublabel: '工具箱 · 账号工具', icon: <AlarmClock className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('accounts') },
+            { id: 'tb-accounts', label: '账号标签分组 / 批量操作 / 健康看板 / 使用统计 / 定时提醒', sublabel: '工具箱', icon: <Users className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('accounts') },
             { id: 'tb-efficiency', label: '阅读模式 / 缩放 / 翻译 / 语言 / 提示音 / 头像框', sublabel: '工具箱', icon: <Zap className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('efficiency') },
-            { id: 'tb-system', label: '网络诊断 / 存储分析 / 自动备份 / 更新日志', sublabel: '工具箱', icon: <Wrench className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('system') },
-            { id: 'tb-network', label: '网络诊断（平台可达性）', sublabel: '工具箱 · 系统工具', icon: <Network className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('system') },
+            { id: 'tb-system', label: '网络诊断（平台可达性）/ 存储分析 / 自动备份 / 更新日志', sublabel: '工具箱', icon: <Wrench className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('system') },
           ]
         : []),
       ...(onOpenNotes
         ? [{ id: 'action-notes', label: '打开笔记本', icon: <NotebookPen className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onOpenNotes }]
         : []),
       ...(onOpenBroadcast
-        ? [{ id: 'action-broadcast', label: '群聊编排（多账号并行/接力）', icon: <UsersIcon />, run: onOpenBroadcast }]
+        ? [{ id: 'action-broadcast', label: '群聊编排（多账号并行/接力）', icon: <Users className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onOpenBroadcast }]
         : []),
       ...(onOpenOverview
         ? [{ id: 'action-overview', label: '账号总览', icon: <LayoutGrid className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onOpenOverview }]
@@ -303,7 +290,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[520px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="命令面板" tabIndex={-1} className="w-full max-w-[520px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
         <div className="px-4 h-14 border-b border-[var(--wf-hairline)] flex items-center gap-2.5">
           <Search className="w-4 h-4 text-[var(--wf-tertiary)] shrink-0" />
           <input
@@ -331,7 +318,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onClose();
               }
             }}
-            placeholder="搜索朋友、切号或执行操作…"
+            placeholder="搜索朋友、切号或执行操作…" aria-label="搜索朋友、切号或执行操作" role="combobox" aria-expanded="true" aria-controls="command-listbox" aria-activedescendant={items[clampedIdx] ? `cmd-${items[clampedIdx].id}` : undefined}
             className="flex-1 bg-transparent text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
           />
           <kbd className="rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-well)] px-1.5 py-0.5 font-sans text-[11px] text-[var(--wf-secondary)]">
@@ -339,7 +326,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </kbd>
         </div>
 
-        <div ref={listRef} role="listbox" aria-label="命令" className="wf-scroll max-h-[360px] overflow-y-auto p-2">
+        <div ref={listRef} id="command-listbox" role="listbox" aria-label="命令" className="wf-scroll max-h-[360px] overflow-y-auto p-2">
           {items.length === 0 ? (
             <div className="py-10 flex flex-col items-center text-center">
               <Search className="w-6 h-6 text-[var(--wf-tertiary)]" />
@@ -349,8 +336,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           ) : (
             items.map((item, idx) => (
               <button
-                key={item.id}
-                type="button"
+                key={item.id} id={`cmd-${item.id}`}
+                type="button" tabIndex={-1}
                 role="option" aria-selected={idx === clampedIdx}
                 ref={idx === clampedIdx ? (el) => { el?.scrollIntoView({ block: 'nearest' }); } : undefined}
                 onMouseEnter={() => setSelectedIndex(idx)}
@@ -362,9 +349,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-8 h-8 rounded-[8px] bg-[var(--wf-well)] flex items-center justify-center shrink-0">
-                    {item.colorHex ? (
-                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.colorHex }} />
+                  <span className="w-8 h-8 rounded-[8px] bg-[var(--wf-well)] flex items-center justify-center shrink-0 overflow-hidden">
+                    {item.avatarUrl ? (
+                      <img src={item.avatarUrl} alt="" className="w-8 h-8 object-cover" />
+                    ) : item.avatarColor ? (
+                      <DefaultMuseAvatar color={item.avatarColor} size={32} className="rounded-[8px]" />
                     ) : (
                       item.icon
                     )}

@@ -14,6 +14,7 @@ import { accountPlatform, PLATFORM_HOME_URL, PLATFORM_LABEL, PLATFORM_REGISTRY }
 import type { AccentColorKey, Account, AccountDraft, AccountPlatform, ProxyTestResult } from '../types';
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
 import { PlatformIcon } from './PlatformIcon';
+import { useModalA11y } from '../lib/useModalA11y';
 
 interface AccountModalProps {
   open: boolean;
@@ -76,11 +77,14 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [testingProxy, setTestingProxy] = useState(false);
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
+  const [formError, setFormError] = useState('');
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setProxyResult(null);
+    setPlatformQuery('');
+    setFormError('');
     setCookieHeader('');
     setCookieFeedback('');
     if (editingAccount) {
@@ -109,6 +113,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     }
   }, [open, editingAccount, defaultUrl, nextIndex]);
 
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
+
   if (!open) return null;
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -120,13 +126,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setAvatarUrl(dataUrl);
       setCustomAvatar(true);
     } catch {
-      // Ignore unreadable image
+      setFormError('头像图片读取失败，请换一张 PNG/JPG 图片');
     }
   };
 
   const choosePlatform = (next: AccountPlatform) => {
     setPlatform(next);
-    setUrl(PLATFORM_HOME_URL[next]);
+    setUrl(next === 'custom' ? '' : PLATFORM_HOME_URL[next]);
     if (!editingAccount && /^(Muse|Hark|自定义)\s+\d+$/i.test(name.trim())) {
       setName(`${PLATFORM_LABEL[next]} ${Math.max(1, nextIndex)}`);
       setCustomName(false);
@@ -147,6 +153,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const finalName = name.trim() || `${PLATFORM_LABEL[platform]} ${nextIndex}`;
+    if (platform === 'custom' && !url.trim()) {
+      setFormError('自定义站点请填写访问网址');
+      return;
+    }
     const isAutoPlaceholder = /^(Muse|Hark|自定义)\s+\d+$/i.test(finalName);
     setSaving(true);
     try {
@@ -192,6 +202,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         }
       }
       onClose();
+    } catch (err) {
+      setFormError(err instanceof Error ? `保存失败：${err.message}` : '保存失败，请重试');
     } finally {
       setSaving(false);
     }
@@ -204,7 +216,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[520px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={editingAccount ? '编辑朋友' : '添加朋友'} tabIndex={-1} className="w-full max-w-[520px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
         <div className="px-7 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between">
           <div>
             <h2 className="text-[20px] text-[var(--wf-ink)]">
@@ -260,7 +272,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 );
               })}
             </div>
-            {platform === 'hark' && (
+            {PLATFORM_REGISTRY.every((d) => !d.label.toLowerCase().includes(platformQuery.toLowerCase()) && !d.id.includes(platformQuery.toLowerCase())) && (
+              <p className="text-[13px] text-[var(--wf-secondary)] py-3 text-center">没有匹配的平台，换个关键词或选「自定义站点」。</p>
+            )}
+            {platform !== 'muse' && (
               <p className="text-[12px] text-[var(--wf-secondary)] mt-2 leading-relaxed">
                 部分平台的 Google/Apple/微信扫码登录在内嵌窗口中可能被拦截，邮箱/手机号登录更可靠；也可粘贴 Cookie 登录。剧场、技能/MCP 同步仅支持 Muse，其他平台自动跳过。
               </p>
@@ -281,7 +296,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               <button
                 type="button"
                 onClick={() => avatarInputRef.current?.click()}
-                title="自定义上传 Muse 形象图片"
+                title="自定义上传形象图片" aria-label="自定义上传形象图片"
                 className="wf-press absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-xs flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]"
               >
                 <ImagePlus className="w-3 h-3" />
@@ -312,7 +327,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 )}
               </div>
               <input
-                type="text"
+                type="text" aria-label="账号名称"
                 autoFocus
                 value={name}
                 onChange={(e) => {
@@ -349,10 +364,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               </div>
             </div>
             <input
-              type="text"
+              type="text" aria-label="访问网址"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder={PLATFORM_HOME_URL[platform]}
+              placeholder={platform === 'custom' ? 'https://你的站点地址' : PLATFORM_HOME_URL[platform]}
               className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[14px] text-[var(--wf-ink)] outline-none select-text transition-colors duration-150 ease-out"
             />
           </div>
@@ -369,7 +384,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 return (
                   <button
                     key={item.key}
-                    type="button"
+                    type="button" aria-label={`底色 ${item.label}`} aria-pressed={selected}
                     title={item.label}
                     onClick={() => setColor(item.key)}
                     className={`w-7 h-7 rounded-full flex items-center justify-center transition-transform ${
@@ -390,13 +405,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
-                备注 / 邮箱（可选）
+                备注名（可选，填了就显示这个名字）
               </label>
               <input
-                type="text"
+                type="text" aria-label="备注"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="例如：个人 / 工作"
+                placeholder="例如：工作号 / 个人号"
                 className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[14px] text-[var(--wf-ink)] outline-none select-text transition-colors duration-150 ease-out"
               />
             </div>
@@ -425,7 +440,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 </button>
               </div>
               <input
-                type="text"
+                type="text" aria-label="独立代理"
                 value={proxyUrl}
                 onChange={(e) => {
                   setProxyUrl(e.target.value);
@@ -452,7 +467,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
               Cookie 登录（可选，支持请求头 / cookies.txt / JSON，绕过内嵌登录拦截）
             </label>
-            <textarea
+            <textarea aria-label="Cookie 登录"
               value={cookieHeader}
               onChange={(e) => setCookieHeader(e.target.value)}
               rows={2}
@@ -464,7 +479,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <p className="text-[11px] text-[var(--wf-flag)] mt-1">
               Cookie 等同登录凭证：只从你自己的浏览器复制，不要分享给任何人。
             </p>
-            {cookieFeedback && <p className="text-[11px] text-[var(--wf-flag)] mt-1">{cookieFeedback}</p>}
+            {cookieFeedback && <p role="status" className={`text-[11px] mt-1 ${cookieFeedback.startsWith('已导入') ? 'text-[var(--wf-secondary)]' : 'text-[var(--wf-flag)]'}`}>{cookieFeedback}</p>}
           </div>
 
           {/* Pin toggle */}
@@ -488,6 +503,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             />
           </label>
 
+          {formError && <p role="alert" className="text-[12px] text-[var(--wf-flag)]">{formError}</p>}
           <div className="pt-4 border-t border-[var(--wf-hairline)] flex items-center justify-between">
             <span className="inline-flex items-center gap-1 text-[11px] text-[var(--wf-tertiary)]">
               <ShieldCheck className="w-3.5 h-3.5 text-[var(--wf-accent)]" />

@@ -539,6 +539,13 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
 // --------------------------------------------------------------- changelog
 export const CHANGELOG_180: { version: string; items: string[] }[] = [
   {
+    version: '1.8.2',
+    items: [
+      '修复安卓 19 个图标不显示（矢量 pathData 属性写错），全量图标审计+回归检查',
+      '桌面端完整性审计：弹窗 Esc/焦点陷阱、死按钮与重复入口清理、对比度与键盘可达性修复、macOS 环境备份修复',
+    ],
+  },
+  {
     version: '1.8.1',
     items: [
       '发现页新增工具箱：提示词库/快捷短语/剪贴板历史、收藏夹、导出与分享、账号工具、效率工具、系统工具',

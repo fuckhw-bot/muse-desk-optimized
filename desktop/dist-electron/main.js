@@ -32,27 +32,27 @@ var import_electron = require("electron");
 
 // src/types.ts
 var PLATFORM_REGISTRY = [
-  { id: "muse", label: "Muse", homeUrl: "https://muse.ai", cookieDomain: ".muse.ai", museSpecificFeatures: true, region: "intl", color: "#B85A42", glyph: "M" },
-  { id: "hark", label: "Hark", homeUrl: "https://hark.com", cookieDomain: ".hark.com", museSpecificFeatures: false, region: "intl", color: "#0F766E", glyph: "H" },
-  { id: "chatgpt", label: "ChatGPT", homeUrl: "https://chatgpt.com", cookieDomain: ".chatgpt.com", museSpecificFeatures: false, region: "intl", color: "#10A37F", glyph: "G" },
-  { id: "claude", label: "Claude", homeUrl: "https://claude.ai", cookieDomain: ".claude.ai", museSpecificFeatures: false, region: "intl", color: "#D97757", glyph: "C" },
-  { id: "gemini", label: "Gemini", homeUrl: "https://gemini.google.com", cookieDomain: ".gemini.google.com", museSpecificFeatures: false, region: "intl", color: "#4285F4", glyph: "\u2726" },
-  { id: "grok", label: "Grok", homeUrl: "https://grok.com", cookieDomain: ".grok.com", museSpecificFeatures: false, region: "intl", color: "#111111", glyph: "X" },
-  { id: "perplexity", label: "Perplexity", homeUrl: "https://www.perplexity.ai", cookieDomain: ".perplexity.ai", museSpecificFeatures: false, region: "intl", color: "#20808D", glyph: "P" },
-  { id: "copilot", label: "Copilot", homeUrl: "https://copilot.microsoft.com", cookieDomain: ".copilot.microsoft.com", museSpecificFeatures: false, region: "intl", color: "#7B5EA7", glyph: "Co" },
-  { id: "poe", label: "Poe", homeUrl: "https://poe.com", cookieDomain: ".poe.com", museSpecificFeatures: false, region: "intl", color: "#5B5BD6", glyph: "Po" },
-  { id: "metaai", label: "Meta AI", homeUrl: "https://www.meta.ai", cookieDomain: ".meta.ai", museSpecificFeatures: false, region: "intl", color: "#0082FB", glyph: "\u221E" },
-  { id: "deepseek", label: "DeepSeek", homeUrl: "https://chat.deepseek.com", cookieDomain: ".chat.deepseek.com", museSpecificFeatures: false, region: "cn", color: "#4D6BFE", glyph: "D" },
-  { id: "doubao", label: "\u8C46\u5305", homeUrl: "https://www.doubao.com", cookieDomain: ".doubao.com", museSpecificFeatures: false, region: "cn", color: "#3B6FF6", glyph: "\u8C46" },
-  { id: "kimi", label: "Kimi", homeUrl: "https://kimi.moonshot.cn", cookieDomain: ".kimi.moonshot.cn", museSpecificFeatures: false, region: "cn", color: "#16161A", glyph: "K" },
-  { id: "qianwen", label: "\u901A\u4E49\u5343\u95EE", homeUrl: "https://www.qianwen.com", cookieDomain: ".qianwen.com", museSpecificFeatures: false, region: "cn", color: "#615CED", glyph: "\u5343" },
-  { id: "wenxin", label: "\u6587\u5FC3\u4E00\u8A00", homeUrl: "https://yiyan.baidu.com", cookieDomain: ".yiyan.baidu.com", museSpecificFeatures: false, region: "cn", color: "#315EFB", glyph: "\u6587" },
-  { id: "chatglm", label: "\u667A\u8C31\u6E05\u8A00", homeUrl: "https://chatglm.cn", cookieDomain: ".chatglm.cn", museSpecificFeatures: false, region: "cn", color: "#3859FF", glyph: "\u667A" },
-  { id: "yuanbao", label: "\u817E\u8BAF\u5143\u5B9D", homeUrl: "https://yuanbao.tencent.com", cookieDomain: ".yuanbao.tencent.com", museSpecificFeatures: false, region: "cn", color: "#00B578", glyph: "\u5143" },
-  { id: "xinghuo", label: "\u8BAF\u98DE\u661F\u706B", homeUrl: "https://xinghuo.xfyun.cn", cookieDomain: ".xinghuo.xfyun.cn", museSpecificFeatures: false, region: "cn", color: "#E60012", glyph: "\u661F" },
-  { id: "hailuo", label: "\u6D77\u87BA MiniMax", homeUrl: "https://hailuoai.com", cookieDomain: ".hailuoai.com", museSpecificFeatures: false, region: "cn", color: "#FF5C38", glyph: "\u6D77" },
-  { id: "stepfun", label: "\u8DC3\u95EE StepFun", homeUrl: "https://chat.stepfun.com", cookieDomain: ".chat.stepfun.com", museSpecificFeatures: false, region: "cn", color: "#6C3CE9", glyph: "\u8DC3" },
-  { id: "custom", label: "\u81EA\u5B9A\u4E49\u7AD9\u70B9", homeUrl: "https://example.com", cookieDomain: "", museSpecificFeatures: false, region: "custom", color: "#1677FF", glyph: "\u81EA" }
+  { id: "muse", label: "Muse", homeUrl: "https://muse.ai", cookieDomain: ".muse.ai", museSpecificFeatures: true, region: "intl", color: "#B85A42" },
+  { id: "hark", label: "Hark", homeUrl: "https://hark.com", cookieDomain: ".hark.com", museSpecificFeatures: false, region: "intl", color: "#0F766E" },
+  { id: "chatgpt", label: "ChatGPT", homeUrl: "https://chatgpt.com", cookieDomain: ".chatgpt.com", museSpecificFeatures: false, region: "intl", color: "#10A37F" },
+  { id: "claude", label: "Claude", homeUrl: "https://claude.ai", cookieDomain: ".claude.ai", museSpecificFeatures: false, region: "intl", color: "#D97757" },
+  { id: "gemini", label: "Gemini", homeUrl: "https://gemini.google.com", cookieDomain: ".gemini.google.com", museSpecificFeatures: false, region: "intl", color: "#4285F4" },
+  { id: "grok", label: "Grok", homeUrl: "https://grok.com", cookieDomain: ".grok.com", museSpecificFeatures: false, region: "intl", color: "#111111" },
+  { id: "perplexity", label: "Perplexity", homeUrl: "https://www.perplexity.ai", cookieDomain: ".perplexity.ai", museSpecificFeatures: false, region: "intl", color: "#20808D" },
+  { id: "copilot", label: "Copilot", homeUrl: "https://copilot.microsoft.com", cookieDomain: ".copilot.microsoft.com", museSpecificFeatures: false, region: "intl", color: "#7B5EA7" },
+  { id: "poe", label: "Poe", homeUrl: "https://poe.com", cookieDomain: ".poe.com", museSpecificFeatures: false, region: "intl", color: "#5B5BD6" },
+  { id: "metaai", label: "Meta AI", homeUrl: "https://www.meta.ai", cookieDomain: ".meta.ai", museSpecificFeatures: false, region: "intl", color: "#0082FB" },
+  { id: "deepseek", label: "DeepSeek", homeUrl: "https://chat.deepseek.com", cookieDomain: ".chat.deepseek.com", museSpecificFeatures: false, region: "cn", color: "#4D6BFE" },
+  { id: "doubao", label: "\u8C46\u5305", homeUrl: "https://www.doubao.com", cookieDomain: ".doubao.com", museSpecificFeatures: false, region: "cn", color: "#3B6FF6" },
+  { id: "kimi", label: "Kimi", homeUrl: "https://kimi.moonshot.cn", cookieDomain: ".kimi.moonshot.cn", museSpecificFeatures: false, region: "cn", color: "#16161A" },
+  { id: "qianwen", label: "\u901A\u4E49\u5343\u95EE", homeUrl: "https://www.qianwen.com", cookieDomain: ".qianwen.com", museSpecificFeatures: false, region: "cn", color: "#615CED" },
+  { id: "wenxin", label: "\u6587\u5FC3\u4E00\u8A00", homeUrl: "https://yiyan.baidu.com", cookieDomain: ".yiyan.baidu.com", museSpecificFeatures: false, region: "cn", color: "#315EFB" },
+  { id: "chatglm", label: "\u667A\u8C31\u6E05\u8A00", homeUrl: "https://chatglm.cn", cookieDomain: ".chatglm.cn", museSpecificFeatures: false, region: "cn", color: "#3859FF" },
+  { id: "yuanbao", label: "\u817E\u8BAF\u5143\u5B9D", homeUrl: "https://yuanbao.tencent.com", cookieDomain: ".yuanbao.tencent.com", museSpecificFeatures: false, region: "cn", color: "#00B578" },
+  { id: "xinghuo", label: "\u8BAF\u98DE\u661F\u706B", homeUrl: "https://xinghuo.xfyun.cn", cookieDomain: ".xinghuo.xfyun.cn", museSpecificFeatures: false, region: "cn", color: "#E60012" },
+  { id: "hailuo", label: "\u6D77\u87BA MiniMax", homeUrl: "https://hailuoai.com", cookieDomain: ".hailuoai.com", museSpecificFeatures: false, region: "cn", color: "#FF5C38" },
+  { id: "stepfun", label: "\u8DC3\u95EE StepFun", homeUrl: "https://chat.stepfun.com", cookieDomain: ".chat.stepfun.com", museSpecificFeatures: false, region: "cn", color: "#6C3CE9" },
+  { id: "custom", label: "\u81EA\u5B9A\u4E49\u7AD9\u70B9", homeUrl: "https://example.com", cookieDomain: "", museSpecificFeatures: false, region: "custom", color: "#1677FF" }
 ];
 function accountPlatform(account) {
   if (account.platform && PLATFORM_REGISTRY.some((d) => d.id === account.platform)) {
@@ -145,7 +145,7 @@ function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
     },
     { type: "separator" },
     {
-      label: accountPlatform(account) === "custom" ? "\u81EA\u5B9A\u4E49\u7AD9\u70B9\u4E0D\u652F\u6301\u5F62\u8C61\u540C\u6B65" : "\u540C\u6B65\u5F62\u8C61\uFF08\u767B\u5F55\u540E\u81EA\u52A8\u83B7\u53D6\u5934\u50CF\u4E0E\u540D\u79F0\uFF09",
+      label: accountPlatform(account) === "custom" ? "\u81EA\u5B9A\u4E49\u7AD9\u70B9\u4E0D\u652F\u6301\u5F62\u8C61\u540C\u6B65" : isSleeping ? "\u540C\u6B65\u5F62\u8C61\uFF08\u5148\u5524\u9192\u8D26\u53F7\uFF09" : "\u540C\u6B65\u5F62\u8C61\uFF08\u767B\u5F55\u540E\u81EA\u52A8\u83B7\u53D6\u5934\u50CF\u4E0E\u540D\u79F0\uFF09",
       enabled: !isSleeping && accountPlatform(account) !== "custom",
       click: () => void viewManager2.syncAccountProfile(accountId, true)
     },
@@ -159,10 +159,11 @@ function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
       }
     },
     {
-      label: "\u590D\u5236\u5907\u6CE8 / \u8D26\u53F7\u4FE1\u606F",
-      enabled: Boolean(account.note),
+      label: account.note ? "\u590D\u5236\u5907\u6CE8" : "\u590D\u5236\u8D26\u53F7\u540D\u79F0\u4E0E\u7F51\u5740",
       click: () => {
-        if (account.note) import_electron.clipboard.writeText(account.note);
+        import_electron.clipboard.writeText(
+          account.note ? account.note : `${account.name} \xB7 ${account.url}`
+        );
       }
     },
     {
@@ -180,7 +181,7 @@ function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
           defaultId: 0,
           cancelId: 0,
           title: "\u6E05\u9664\u767B\u5F55\u7F13\u5B58",
-          message: `\u786E\u5B9A\u8981\u6E05\u9664\u300C${account.name}\u300D\u7684 Cookie \u4E0E\u672C\u5730\u7F13\u5B58\u5417\uFF1F`,
+          message: `\u786E\u5B9A\u8981\u6E05\u9664\u300C${account.note?.trim() || account.name}\u300D\u7684 Cookie \u4E0E\u672C\u5730\u7F13\u5B58\u5417\uFF1F`,
           detail: "\u6E05\u9664\u540E\u9700\u8981\u91CD\u65B0\u767B\u5F55\u8BE5\u8D26\u53F7\uFF0C\u4E0D\u5F71\u54CD\u5176\u4ED6\u8D26\u53F7\u3002"
         });
         if (res.response === 1) {
@@ -197,8 +198,8 @@ function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
           defaultId: 0,
           cancelId: 0,
           title: "\u5220\u9664\u8D26\u53F7",
-          message: `\u786E\u5B9A\u8981\u5220\u9664\u300C${account.name}\u300D\u5417\uFF1F`,
-          detail: "\u6B64\u64CD\u4F5C\u5C06\u4ECE\u5217\u8868\u79FB\u9664\u8BE5\u8D26\u53F7\u5E76\u5173\u95ED\u5176\u9875\u9762\u5B9E\u4F8B\u3002"
+          message: `\u786E\u5B9A\u8981\u5220\u9664\u300C${account.note?.trim() || account.name}\u300D\u5417\uFF1F`,
+          detail: "\u6B64\u64CD\u4F5C\u5C06\u4ECE\u5217\u8868\u79FB\u9664\u8BE5\u8D26\u53F7\u3001\u5173\u95ED\u5176\u9875\u9762\u5B9E\u4F8B\uFF0C\u5E76\u6E05\u9664\u8BE5\u8D26\u53F7\u7684\u767B\u5F55\u72B6\u6001\u3002"
         });
         if (res.response === 1) {
           viewManager2.deleteAccount(accountId);
@@ -224,6 +225,12 @@ function showWebContextMenu(ownerWindow, viewManager2, accountId, wc, params, al
   } else if (params.selectionText) {
     items.push(
       { label: "\u590D\u5236\u9009\u4E2D\u6587\u672C", role: "copy" },
+      {
+        label: "\u7FFB\u8BD1\u9009\u4E2D\u6587\u672C\uFF08\u7CFB\u7EDF\u6D4F\u89C8\u5668\uFF09",
+        click: () => void import_electron.shell.openExternal(
+          `https://translate.google.com/?sl=auto&tl=zh-CN&text=${encodeURIComponent(params.selectionText.slice(0, 1800))}&op=translate`
+        )
+      },
       { type: "separator" }
     );
   }
@@ -292,7 +299,7 @@ function buildTrayMenu(mainWindow2, store2, viewManager2, onLockApp, onQuit) {
   const activeId = store2.getAll().activeAccountId;
   const hasPin = Boolean(store2.getSettings().pinHash);
   const accountItems = accounts.map((acct) => ({
-    label: acct.name,
+    label: acct.note?.trim() || acct.name,
     type: "radio",
     checked: acct.id === activeId,
     click: () => {
@@ -304,7 +311,7 @@ function buildTrayMenu(mainWindow2, store2, viewManager2, onLockApp, onQuit) {
   }));
   return import_electron.Menu.buildFromTemplate([
     {
-      label: "\u663E\u793A MuseDesk \u4E3B\u7A97\u53E3",
+      label: "\u663E\u793A AI Pro \u4E3B\u7A97\u53E3",
       click: () => {
         if (mainWindow2.isMinimized()) mainWindow2.restore();
         mainWindow2.show();
@@ -315,7 +322,17 @@ function buildTrayMenu(mainWindow2, store2, viewManager2, onLockApp, onQuit) {
     ...accountItems.length > 0 ? accountItems : [{ label: "\u6682\u65E0\u8D26\u53F7", enabled: false }],
     { type: "separator" },
     {
+      label: "\u6DFB\u52A0\u670B\u53CB\u2026",
+      click: () => {
+        if (mainWindow2.isMinimized()) mainWindow2.restore();
+        mainWindow2.show();
+        mainWindow2.focus();
+        mainWindow2.webContents.send("context:action", { action: "new-account" });
+      }
+    },
+    {
       label: "\u4F11\u7720\u6240\u6709\u540E\u53F0\u8D26\u53F7",
+      enabled: accounts.length > 1,
       click: () => viewManager2.hibernateInactive()
     },
     ...hasPin ? [
@@ -324,6 +341,15 @@ function buildTrayMenu(mainWindow2, store2, viewManager2, onLockApp, onQuit) {
         click: onLockApp
       }
     ] : [],
+    {
+      label: "\u8BBE\u7F6E\u2026",
+      click: () => {
+        if (mainWindow2.isMinimized()) mainWindow2.restore();
+        mainWindow2.show();
+        mainWindow2.focus();
+        mainWindow2.webContents.send("context:action", { action: "open-settings" });
+      }
+    },
     {
       label: "\u68C0\u67E5\u66F4\u65B0\u2026",
       click: () => {
@@ -334,7 +360,7 @@ function buildTrayMenu(mainWindow2, store2, viewManager2, onLockApp, onQuit) {
       }
     },
     {
-      label: "\u9000\u51FA MuseDesk",
+      label: "\u9000\u51FA AI Pro",
       click: onQuit
     }
   ]);
@@ -434,6 +460,26 @@ function copyFilteredDir(src, dest) {
 function escapePsLiteral(val) {
   return val.replace(/'/g, "''");
 }
+async function zipDirectoryContents(srcDir, zipPath) {
+  if (process.platform === "win32") {
+    const psCmd = `Compress-Archive -Path '${escapePsLiteral(srcDir)}\\*' -DestinationPath '${escapePsLiteral(zipPath)}' -Force`;
+    await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psCmd], { windowsHide: true });
+  } else if (process.platform === "darwin") {
+    await execFileAsync("ditto", ["-c", "-k", "--sequesterRsrc", srcDir, zipPath]);
+  } else {
+    await execFileAsync("zip", ["-r", "-q", zipPath, "."], { cwd: srcDir });
+  }
+}
+async function unzipToDirectory(zipPath, destDir) {
+  if (process.platform === "win32") {
+    const psCmd = `Expand-Archive -Path '${escapePsLiteral(zipPath)}' -DestinationPath '${escapePsLiteral(destDir)}' -Force`;
+    await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psCmd], { windowsHide: true });
+  } else if (process.platform === "darwin") {
+    await execFileAsync("ditto", ["-x", "-k", zipPath, destDir]);
+  } else {
+    await execFileAsync("unzip", ["-o", "-q", zipPath, "-d", destDir]);
+  }
+}
 async function backupEnvironment(mainWindow2) {
   const defaultName = `AI-Pro-Env-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.zip`;
   const saveRes = await import_electron2.dialog.showSaveDialog(mainWindow2, {
@@ -458,10 +504,7 @@ async function backupEnvironment(mainWindow2) {
     if (import_node_fs.default.existsSync(saveRes.filePath)) {
       import_node_fs.default.unlinkSync(saveRes.filePath);
     }
-    const psCmd = `Compress-Archive -Path '${escapePsLiteral(tempRoot)}\\*' -DestinationPath '${escapePsLiteral(saveRes.filePath)}' -Force`;
-    await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psCmd], {
-      windowsHide: true
-    });
+    await zipDirectoryContents(tempRoot, saveRes.filePath);
     return { ok: true, path: saveRes.filePath };
   } catch (err) {
     return {
@@ -474,7 +517,7 @@ async function backupEnvironment(mainWindow2) {
 }
 async function restoreEnvironment(mainWindow2) {
   const openRes = await import_electron2.dialog.showOpenDialog(mainWindow2, {
-    title: "\u9009\u62E9 MuseDesk \u5B8C\u6574\u73AF\u5883\u5907\u4EFD (.zip)",
+    title: "\u9009\u62E9 AI Pro \u5B8C\u6574\u73AF\u5883\u5907\u4EFD (.zip)",
     filters: [{ name: "ZIP \u538B\u7F29\u5305", extensions: ["zip"] }],
     properties: ["openFile"]
   });
@@ -484,10 +527,7 @@ async function restoreEnvironment(mainWindow2) {
   const zipPath = openRes.filePaths[0];
   const tempRoot = import_node_fs.default.mkdtempSync(import_node_path.default.join(import_node_os.default.tmpdir(), "musedesk-restore-"));
   try {
-    const psCmd = `Expand-Archive -Path '${escapePsLiteral(zipPath)}' -DestinationPath '${escapePsLiteral(tempRoot)}' -Force`;
-    await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psCmd], {
-      windowsHide: true
-    });
+    await unzipToDirectory(zipPath, tempRoot);
     const cfgExtracted = import_node_path.default.join(tempRoot, "musedesk-config.json");
     if (!import_node_fs.default.existsSync(cfgExtracted)) {
       return { ok: false, error: "\u65E0\u6548\u7684\u5907\u4EFD\u5305\uFF1A\u7F3A\u5C11 musedesk-config.json" };
@@ -505,7 +545,7 @@ async function restoreEnvironment(mainWindow2) {
       cancelId: 0,
       title: "\u6062\u590D\u5B8C\u6574\u73AF\u5883",
       message: "\u786E\u8BA4\u7528\u8BE5\u5907\u4EFD\u8986\u76D6\u5F53\u524D\u7684\u8D26\u53F7\u914D\u7F6E\u4E0E\u767B\u5F55\u72B6\u6001\u5417\uFF1F",
-      detail: "\u6062\u590D\u5B8C\u6210\u540E MuseDesk \u5C06\u81EA\u52A8\u91CD\u542F\u4EE5\u52A0\u8F7D\u65B0\u7684\u4F1A\u8BDD\u5206\u533A\u3002"
+      detail: "\u6062\u590D\u5B8C\u6210\u540E AI Pro \u5C06\u81EA\u52A8\u91CD\u542F\u4EE5\u52A0\u8F7D\u65B0\u7684\u4F1A\u8BDD\u5206\u533A\u3002"
     });
     if (confirm.response !== 1) {
       return { ok: false };
@@ -553,7 +593,7 @@ async function testProxy(proxyUrl) {
     try {
       const res = await ses.fetch("https://ipwho.is/", {
         signal: controller.signal,
-        headers: { "User-Agent": "MuseDesk-ProxyCheck/1.1" }
+        headers: { "User-Agent": "AIPro-ProxyCheck/1.1" }
       });
       const latencyMs = Date.now() - start;
       if (!res.ok) {
@@ -1359,7 +1399,7 @@ var UpdateService = class {
       const res = await import_electron5.net.fetch(RELEASES_API, {
         headers: {
           Accept: "application/vnd.github+json",
-          "User-Agent": "MuseDesk-Updater"
+          "User-Agent": "AIPro-Updater"
         }
       });
       if (!res.ok) {
@@ -3960,7 +4000,7 @@ var ViewManager = class {
     const win = new import_electron8.BrowserWindow({
       width: 1160,
       height: 780,
-      title: `MuseDesk \xB7 ${account.name}`,
+      title: `AI Pro \xB7 ${account.note?.trim() || account.name}`,
       autoHideMenuBar: true,
       webPreferences: {
         partition,
@@ -4751,7 +4791,7 @@ function applyMicaToWindow(win, enable) {
     win.setBackgroundMaterial("none");
     const settings = store.getSettings();
     const isDark = settings.theme === "dark" || settings.theme === "system" && import_electron9.nativeTheme.shouldUseDarkColors;
-    win.setBackgroundColor(isDark ? "#150E07" : "#F5EFE1");
+    win.setBackgroundColor(isDark ? "#111111" : "#EDEDED");
     return false;
   } catch {
     return false;
@@ -4898,18 +4938,45 @@ function createWindow() {
   });
   updateTray();
   if (process.platform === "darwin") {
+    const sendContext = (action) => () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+      mainWindow.webContents.send("context:action", { action });
+    };
     import_electron9.Menu.setApplicationMenu(import_electron9.Menu.buildFromTemplate([
-      { label: "AI Pro", submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "quit" }] },
-      { label: "\u7F16\u8F91", submenu: [
-        { role: "undo" },
-        { role: "redo" },
+      { label: "AI Pro", submenu: [
+        { role: "about", label: "\u5173\u4E8E AI Pro" },
+        { label: "\u68C0\u67E5\u66F4\u65B0\u2026", click: sendContext("check-updates") },
         { type: "separator" },
-        { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
-        { role: "selectAll" }
+        { label: "\u8BBE\u7F6E\u2026", accelerator: "Cmd+,", click: sendContext("open-settings") },
+        { type: "separator" },
+        { role: "hide", label: "\u9690\u85CF AI Pro" },
+        { role: "hideOthers", label: "\u9690\u85CF\u5176\u4ED6" },
+        { role: "unhide", label: "\u5168\u90E8\u663E\u793A" },
+        { type: "separator" },
+        { role: "quit", label: "\u9000\u51FA AI Pro" }
       ] },
-      { label: "\u7A97\u53E3", submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }] }
+      { label: "\u6587\u4EF6", submenu: [
+        { label: "\u6DFB\u52A0\u670B\u53CB\u2026", accelerator: "Cmd+N", click: sendContext("new-account") }
+      ] },
+      { label: "\u7F16\u8F91", submenu: [
+        { role: "undo", label: "\u64A4\u9500" },
+        { role: "redo", label: "\u91CD\u505A" },
+        { type: "separator" },
+        { role: "cut", label: "\u526A\u5207" },
+        { role: "copy", label: "\u590D\u5236" },
+        { role: "paste", label: "\u7C98\u8D34" },
+        { role: "selectAll", label: "\u5168\u9009" }
+      ] },
+      { label: "\u7A97\u53E3", submenu: [
+        { role: "minimize", label: "\u6700\u5C0F\u5316" },
+        { role: "zoom", label: "\u7F29\u653E" },
+        { type: "separator" },
+        { role: "front", label: "\u524D\u7F6E\u5168\u90E8\u7A97\u53E3" },
+        { role: "close", label: "\u5173\u95ED\u7A97\u53E3" }
+      ] }
     ]));
   }
   registerGlobalToggleShortcut(settings.globalShortcut);

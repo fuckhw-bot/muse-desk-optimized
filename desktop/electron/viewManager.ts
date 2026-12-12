@@ -1335,7 +1335,7 @@ export class ViewManager {
     const win = new BrowserWindow({
       width: 1160,
       height: 780,
-      title: `MuseDesk · ${account.name}`,
+      title: `AI Pro · ${account.note?.trim() || account.name}`,
       autoHideMenuBar: true,
       webPreferences: {
         partition,

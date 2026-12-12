@@ -135,7 +135,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   };
 
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
-  const modKey = isMac ? '⌘' : 'Ctrl ';
+  const modKey = isMac ? '⌘' : 'Ctrl+';
   const iconBtn =
     'wf-press h-8 w-8 shrink-0 rounded-[8px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] disabled:opacity-30 disabled:pointer-events-none';
   const iconBtnActive =
@@ -147,6 +147,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     return (
       <header className={`app-drag h-12 shrink-0 pr-3 ${isMac ? 'pl-[76px]' : 'pl-3'} flex items-center justify-between gap-3`}>
         <div className="app-no-drag flex items-center gap-2 overflow-x-auto">
+          {accounts.length === 0 && (
+            <span className="text-[13px] text-[var(--wf-secondary)]">AI Pro · 还没有账号</span>
+          )}
           {accounts.map((acct) => {
             const active = acct.id === focusedAccount?.id;
             return (
@@ -155,6 +158,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 type="button"
                 onClick={() => onSelectAccount(acct.id)}
                 title={acct.note?.trim() || acct.name}
+                aria-current={active || undefined}
                 className={`wf-press h-8 pl-1.5 pr-3 rounded-full flex items-center gap-2 text-[13px] shrink-0 transition-colors ${
                   active
                     ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-medium shadow-2xs border border-[var(--wf-accent)]'
@@ -175,7 +179,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             onClick={onToggleMiniMode}
-            title="还原主窗口 (Ctrl+M)"
+            title={`还原主窗口 (${modKey}M)`} aria-label="还原主窗口"
             className="wf-press h-8 px-3 rounded-full bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5 text-[12px] font-medium"
           >
             <Maximize2 className="w-3.5 h-3.5" />
@@ -208,7 +212,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <button
           type="button"
           onClick={onToggleSidebar}
-          title={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
+          title={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} aria-expanded={!sidebarCollapsed}
           className={iconBtn}
         >
           <PanelLeft className="w-4 h-4" />
@@ -217,7 +221,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           disabled={!focusedRuntime?.canGoBack}
           onClick={() => window.museDesk.goBack(focusedAccount?.id)}
-          title="后退"
+          title="后退" aria-label="后退"
           className={iconBtn}
         >
           <ArrowLeft className="w-4 h-4" />
@@ -226,7 +230,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           disabled={!focusedRuntime?.canGoForward}
           onClick={() => window.museDesk.goForward(focusedAccount?.id)}
-          title="前进"
+          title="前进" aria-label="前进"
           className={iconBtn}
         >
           <ArrowRight className="w-4 h-4" />
@@ -235,7 +239,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           disabled={!focusedAccount}
           onClick={() => window.museDesk.reload(focusedAccount?.id, false)}
-          title="刷新当前账号 (Ctrl+R)"
+          title={`刷新当前账号 (${modKey}R)`} aria-label="刷新当前账号"
           className={iconBtn}
         >
           <RotateCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
@@ -257,17 +261,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               onBlur={() => setIsEditingUrl(false)}
               onKeyDown={(e) => { if (e.key === 'Escape') setIsEditingUrl(false); }}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="输入网址或搜索…"
+              placeholder="输入网址或搜索…" aria-label="输入网址或搜索"
               className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
             />
             <span className="text-[11px] text-[var(--wf-tertiary)] shrink-0">Enter</span>
           </form>
         ) : (
           <div
-            onClick={startEditingUrl}
-            title="当前账号 · 点击输入或修改网址"
-            className="app-no-drag relative h-9 max-w-full rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:border-[var(--wf-border-strong)] flex items-center gap-2 pl-1.5 pr-2 cursor-text overflow-hidden transition-colors"
+            className="app-no-drag relative h-9 max-w-full rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:border-[var(--wf-border-strong)] flex items-center gap-2 pl-1.5 pr-2 overflow-hidden transition-colors"
           >
+            <button
+              type="button"
+              onClick={startEditingUrl}
+              disabled={!focusedAccount}
+              title="当前账号 · 点击输入或修改网址"
+              aria-label={focusedAccount ? `当前账号 ${focusedAccount.note?.trim() || focusedAccount.name}，点击输入或修改网址` : '暂无当前账号'}
+              className="flex items-center gap-2 min-w-0 cursor-text disabled:cursor-default rounded-full"
+            >
             {focusedAccount ? (
               <>
                 {focusedAccount.avatarUrl ? (
@@ -290,10 +300,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             ) : (
               <span className="text-[13px] text-[var(--wf-tertiary)] px-2">AI Pro</span>
             )}
+            </button>
             <button
               type="button"
-              onClick={(e) => { e.stopPropagation(); onOpenCommandPalette(); }}
-              title={`快速命令面板 (${modKey}K)`}
+              onClick={onOpenCommandPalette}
+              title={`快速命令面板 (${modKey}K)`} aria-label="打开快速命令面板"
               className="shrink-0 inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium text-[var(--wf-secondary)] bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] transition-colors"
             >
               {modKey}K
@@ -314,7 +325,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             onClick={() => window.museDesk.setZoom('reset', focusedAccount.id)}
-            title="点击重置缩放 (Ctrl+0)"
+            title={`点击重置缩放 (${modKey}0)`} aria-label={`当前缩放 ${zoomPct}%，点击重置`}
             className="wf-press h-8 px-3 rounded-full text-[12px] font-medium tabular-nums text-[var(--wf-secondary)] bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)]"
           >
             {zoomPct}%
@@ -324,7 +335,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             onClick={onInstallUpdate}
-            title={`v${updateDownloadedVersion} 已就绪，点击立即重启安装`}
+            title={`v${updateDownloadedVersion} 已就绪，点击立即重启安装`} aria-label={`重启安装 v${updateDownloadedVersion}`}
             className="wf-press h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)]"
           >
             <ArrowUpCircle className="w-4 h-4" />
@@ -333,21 +344,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
 
         <button type="button" disabled={!focusedAccount} onClick={onCreateTab}
-          title="当前账号新建子标签页 (Ctrl+T)" className={iconBtn}>
+          title={`当前账号新建子标签页 (${modKey}T)`} aria-label="新建子标签页" className={iconBtn}>
           <Plus className="w-4 h-4" />
         </button>
         <button type="button" disabled={!focusedAccount} onClick={onToggleFind}
-          title="页内查找 (Ctrl+F)" className={findOpen ? iconBtnActive : iconBtn}>
+          title={`页内查找 (${modKey}F)`} aria-label="页内查找" aria-pressed={findOpen} className={findOpen ? iconBtnActive : iconBtn}>
           <Search className="w-4 h-4" />
         </button>
         <button type="button" disabled={accounts.length < 2} onClick={handleSplitClick}
-          title={split.enabled ? '关闭分屏 (Ctrl+\\)' : '双账号并排分屏 (Ctrl+\\)'}
+          title={split.enabled ? `关闭分屏 (${modKey}\\)` : `双账号并排分屏 (${modKey}\\)`}
+          aria-label={split.enabled ? '关闭分屏' : '双账号并排分屏'} aria-pressed={split.enabled}
           className={split.enabled ? iconBtnActive : iconBtn}>
           <Columns2 className="w-4 h-4" />
         </button>
 
         <div className="relative">
-          <button type="button" onClick={() => setOverflowOpen((v) => !v)} title="更多"
+          <button type="button" onClick={() => setOverflowOpen((v) => !v)} title="更多" aria-label="更多操作"
+            onKeyDown={(e) => { if (e.key === 'Escape') setOverflowOpen(false); }}
             aria-haspopup="menu" aria-expanded={overflowOpen}
             className={overflowOpen ? iconBtnActive : iconBtn}>
             <MoreHorizontal className="w-4 h-4" />
@@ -373,20 +386,20 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                   onClick={() => { setOverflowOpen(false); onToggleMiniMode(); }}>
                   <Minimize2 className="w-4 h-4" />
                   迷你小窗
-                  <span className="ml-auto text-[11px] text-[var(--wf-tertiary)]">Ctrl+M</span>
+                  <span className="ml-auto text-[11px] text-[var(--wf-tertiary)]">{modKey}M</span>
                 </button>
                 {hasPin && (
                   <button type="button" role="menuitem" className={menuItem}
                     onClick={() => { setOverflowOpen(false); onLockApp(); }}>
                     <Lock className="w-4 h-4" />
                     立即锁定
-                    <span className="ml-auto text-[11px] text-[var(--wf-tertiary)]">Ctrl+L</span>
+                    <span className="ml-auto text-[11px] text-[var(--wf-tertiary)]">{modKey}L</span>
                   </button>
                 )}
                 <button type="button" role="menuitem" className={menuItem} disabled={!hasDownloads}
                   onClick={() => { setOverflowOpen(false); onToggleDownloads(); }}>
                   <Download className={`w-4 h-4 ${downloadsOpen ? 'text-[var(--wf-accent)]' : ''}`} />
-                  下载列表
+                  {hasDownloads ? '下载列表' : '下载列表（暂无下载）'}
                 </button>
               </div>
             </>

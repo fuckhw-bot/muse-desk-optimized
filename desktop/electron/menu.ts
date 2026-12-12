@@ -92,7 +92,9 @@ export function showAccountContextMenu(
     {
       label: accountPlatform(account) === 'custom'
         ? '自定义站点不支持形象同步'
-        : '同步形象（登录后自动获取头像与名称）',
+        : isSleeping
+          ? '同步形象（先唤醒账号）'
+          : '同步形象（登录后自动获取头像与名称）',
       enabled: !isSleeping && accountPlatform(account) !== 'custom',
       click: () => void viewManager.syncAccountProfile(accountId, true),
     },
@@ -106,10 +108,13 @@ export function showAccountContextMenu(
       },
     },
     {
-      label: '复制备注 / 账号信息',
-      enabled: Boolean(account.note),
+      label: account.note ? '复制备注' : '复制账号名称与网址',
       click: () => {
-        if (account.note) clipboard.writeText(account.note);
+        clipboard.writeText(
+          account.note
+            ? account.note
+            : `${account.name} · ${account.url}`
+        );
       },
     },
     {
@@ -127,7 +132,7 @@ export function showAccountContextMenu(
           defaultId: 0,
           cancelId: 0,
           title: '清除登录缓存',
-          message: `确定要清除「${account.name}」的 Cookie 与本地缓存吗？`,
+          message: `确定要清除「${account.note?.trim() || account.name}」的 Cookie 与本地缓存吗？`,
           detail: '清除后需要重新登录该账号，不影响其他账号。',
         });
         if (res.response === 1) {
@@ -144,8 +149,8 @@ export function showAccountContextMenu(
           defaultId: 0,
           cancelId: 0,
           title: '删除账号',
-          message: `确定要删除「${account.name}」吗？`,
-          detail: '此操作将从列表移除该账号并关闭其页面实例。',
+          message: `确定要删除「${account.note?.trim() || account.name}」吗？`,
+          detail: '此操作将从列表移除该账号、关闭其页面实例，并清除该账号的登录状态。',
         });
         if (res.response === 1) {
           viewManager.deleteAccount(accountId);
@@ -181,6 +186,13 @@ export function showWebContextMenu(
   } else if (params.selectionText) {
     items.push(
       { label: '复制选中文本', role: 'copy' },
+      {
+        label: '翻译选中文本（系统浏览器）',
+        click: () =>
+          void shell.openExternal(
+            `https://translate.google.com/?sl=auto&tl=zh-CN&text=${encodeURIComponent(params.selectionText.slice(0, 1800))}&op=translate`
+          ),
+      },
       { type: 'separator' }
     );
   }
@@ -261,7 +273,7 @@ export function buildTrayMenu(
   const hasPin = Boolean(store.getSettings().pinHash);
 
   const accountItems: Electron.MenuItemConstructorOptions[] = accounts.map((acct) => ({
-    label: acct.name,
+    label: acct.note?.trim() || acct.name,
     type: 'radio',
     checked: acct.id === activeId,
     click: () => {
@@ -274,7 +286,7 @@ export function buildTrayMenu(
 
   return Menu.buildFromTemplate([
     {
-      label: '显示 MuseDesk 主窗口',
+      label: '显示 AI Pro 主窗口',
       click: () => {
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
@@ -287,7 +299,17 @@ export function buildTrayMenu(
       : [{ label: '暂无账号', enabled: false }]),
     { type: 'separator' },
     {
+      label: '添加朋友…',
+      click: () => {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send('context:action', { action: 'new-account' });
+      },
+    },
+    {
       label: '休眠所有后台账号',
+      enabled: accounts.length > 1,
       click: () => viewManager.hibernateInactive(),
     },
     ...(hasPin
@@ -299,6 +321,15 @@ export function buildTrayMenu(
         ]
       : []),
     {
+      label: '设置…',
+      click: () => {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send('context:action', { action: 'open-settings' });
+      },
+    },
+    {
       label: '检查更新…',
       click: () => {
         if (mainWindow.isMinimized()) mainWindow.restore();
@@ -308,7 +339,7 @@ export function buildTrayMenu(
       },
     },
     {
-      label: '退出 MuseDesk',
+      label: '退出 AI Pro',
       click: onQuit,
     },
   ]);

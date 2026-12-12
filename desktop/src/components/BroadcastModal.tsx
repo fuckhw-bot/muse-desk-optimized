@@ -1,19 +1,20 @@
-import React, { useRef, useState} from 'react';
-import { NotebookPen, Play, Square, X} from 'lucide-react';
-import { accountPlatform, PLATFORM_LABEL} from '../types';
-import type { Account} from '../types';
+import React, { useRef, useState } from 'react';
+import { NotebookPen, Play, Square, X } from 'lucide-react';
+import { accountPlatform, PLATFORM_LABEL } from '../types';
+import type { Account } from '../types';
+import { useModalA11y } from '../lib/useModalA11y';
 
 interface Props {
-open: boolean;
-accounts: Account[];
-onClose: () => void;
+  open: boolean;
+  accounts: Account[];
+  onClose: () => void;
 }
 
 interface ResultRow {
-accountId: string;
-name: string;
-status: 'waiting' | 'sending' | 'polling' | 'done' | 'timeout' | 'failed';
-reply: string;
+  accountId: string;
+  name: string;
+  status: 'waiting' | 'sending' | 'polling' | 'done' | 'timeout' | 'failed';
+  reply: string;
 }
 
 const POLL_INTERVAL_MS = 3000;
@@ -21,219 +22,351 @@ const POLL_TIMEOUT_MS = 90_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
-* Group broadcast via web automation: inject the prompt into each
-* account's real web composer and poll the page for the last reply.
-* Muse selectors are exact; other platforms are best-effort heuristics.
-*/
-export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose}) => {
-const [selected, setSelected] = useState<Record<string, boolean>>({});
-const [prompt, setPrompt] = useState('');
-const [mode, setMode] = useState<'parallel' | 'relay'>('parallel');
-const [running, setRunning] = useState(false);
-const [results, setResults] = useState<ResultRow[]>([]);
-const [feedback, setFeedback] = useState('');
-const cancelRef = useRef(false);
+ * Group broadcast via web automation: inject the prompt into each
+ * account's real web composer and poll the page for the last reply.
+ * Muse selectors are exact; other platforms are best-effort heuristics.
+ */
+export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => {
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [prompt, setPrompt] = useState('');
+  const [mode, setMode] = useState<'parallel' | 'relay'>('parallel');
+  const [running, setRunning] = useState(false);
+  const [results, setResults] = useState<ResultRow[]>([]);
+  const [feedback, setFeedback] = useState('');
+  const cancelRef = useRef(false);
+  const dialogRef = useModalA11y<HTMLDivElement>(open, () => {
+    if (!running) onClose();
+  });
 
-if (!open) return null;
+  if (!open) return null;
 
-const chosen = accounts.filter((a) => selected[a.id]);
+  const chosen = accounts.filter((a) => selected[a.id]);
 
-const updateRow = (accountId: string, patch: Partial<ResultRow>) =>
-setResults((prev) => prev.map((r) => (r.accountId === accountId? {...r,...patch}: r)));
+  const updateRow = (accountId: string, patch: Partial<ResultRow>) =>
+    setResults((prev) =>
+      prev.map((r) => (r.accountId === accountId ? { ...r, ...patch } : r)),
+    );
 
-const pollReply = async (accountId: string, baseline: string | null): Promise<string | null> => {
-const deadline = Date.now() + POLL_TIMEOUT_MS;
-let last: string | null = null;
-let stableCount = 0;
-while (Date.now() < deadline &&!cancelRef.current) {
-await sleep(POLL_INTERVAL_MS);
-const text = await window.museDesk.theaterExtractLastReply(accountId).catch(() => null);
-if (text && text!== baseline) {
-if (text === last) {
-stableCount += 1;
-if (stableCount >= 1) return text;
-} else {
-stableCount = 0;
-last = text;
-}
-}
-}
-return last;
-};
+  const pollReply = async (
+    accountId: string,
+    baseline: string | null,
+  ): Promise<string | null> => {
+    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    let last: string | null = null;
+    let stableCount = 0;
+    while (Date.now() < deadline && !cancelRef.current) {
+      await sleep(POLL_INTERVAL_MS);
+      const text = await window.museDesk
+        .theaterExtractLastReply(accountId)
+        .catch(() => null);
+      if (text && text !== baseline) {
+        if (text === last) {
+          stableCount += 1;
+          if (stableCount >= 1) return text;
+        } else {
+          stableCount = 0;
+          last = text;
+        }
+      }
+    }
+    return last;
+  };
 
-const runOne = async (acct: Account, text: string): Promise<string | null> => {
-updateRow(acct.id, { status: 'sending'});
-const baseline = await window.museDesk.theaterExtractLastReply(acct.id).catch(() => null);
-const sent = await window.museDesk.theaterSendText(acct.id, text, true).catch(() => false);
-if (!sent) {
-updateRow(acct.id, { status: 'failed', reply: '发送失败：未找到输入框或页面未就绪'});
-return null;
-}
-updateRow(acct.id, { status: 'polling'});
-const reply = await pollReply(acct.id, baseline);
-if (reply) {
-updateRow(acct.id, { status: 'done', reply});
-return reply;
-}
-updateRow(acct.id, {
-status: cancelRef.current? 'failed': 'timeout',
-reply: cancelRef.current? '已取消': '等待回复超时（90 秒），可到该账号页面查看',
-});
-return null;
-};
+  const runOne = async (acct: Account, text: string): Promise<string | null> => {
+    updateRow(acct.id, { status: 'sending' });
+    const baseline = await window.museDesk
+      .theaterExtractLastReply(acct.id)
+      .catch(() => null);
+    const sent = await window.museDesk
+      .theaterSendText(acct.id, text, true)
+      .catch(() => false);
+    if (!sent) {
+      updateRow(acct.id, {
+        status: 'failed',
+        reply: '发送失败：未找到输入框或页面未就绪',
+      });
+      return null;
+    }
+    updateRow(acct.id, { status: 'polling' });
+    const reply = await pollReply(acct.id, baseline);
+    if (reply) {
+      updateRow(acct.id, { status: 'done', reply });
+      return reply;
+    }
+    updateRow(acct.id, {
+      status: cancelRef.current ? 'failed' : 'timeout',
+      reply: cancelRef.current
+        ? '已取消'
+        : '等待回复超时（90 秒），可到该账号页面查看',
+    });
+    return null;
+  };
 
-const run = async () => {
-if (chosen.length === 0 ||!prompt.trim() || running) return;
-cancelRef.current = false;
-setRunning(true);
-setFeedback('');
-setResults(chosen.map((a) => ({
-accountId: a.id,
-name: a.note?.trim() || a.name,
-status: 'waiting',
-reply: '',
-})));
-try {
-if (mode === 'parallel') {
-await Promise.all(chosen.map((acct) => runOne(acct, prompt.trim())));
-} else {
-let previous: string | null = null;
-let previousName = '';
-for (const acct of chosen) {
-if (cancelRef.current) break;
-const text = previous
-? `${prompt.trim()}\n\n上一位「${previousName}」的回复：\n${previous}\n\n请在此基础上继续。`
-: prompt.trim();
-previous = await runOne(acct, text);
-previousName = acct.note?.trim() || acct.name;
-}
-}
-} finally {
-setRunning(false);
-}
-};
+  const run = async () => {
+    if (chosen.length === 0 || !prompt.trim() || running) return;
+    cancelRef.current = false;
+    setRunning(true);
+    setFeedback('');
+    setResults(
+      chosen.map((a) => ({
+        accountId: a.id,
+        name: a.note?.trim() || a.name,
+        status: 'waiting',
+        reply: '',
+      })),
+    );
+    try {
+      if (mode === 'parallel') {
+        await Promise.all(chosen.map((acct) => runOne(acct, prompt.trim())));
+      } else {
+        let previous: string | null = null;
+        let previousName = '';
+        for (const acct of chosen) {
+          if (cancelRef.current) break;
+          const text = previous
+            ? `${prompt.trim()}\n\n上一位「${previousName}」的回复：\n${previous}\n\n请在此基础上继续。`
+            : prompt.trim();
+          previous = await runOne(acct, text);
+          previousName = acct.note?.trim() || acct.name;
+        }
+      }
+    } finally {
+      setRunning(false);
+    }
+  };
 
-const saveToNotes = async () => {
-const done = results.filter((r) => r.reply);
-if (done.length === 0) return;
-await window.museDesk.addNote({
-title: `群聊编排：${prompt.trim().slice(0, 40)}`,
-body: done.map((r) => `## ${r.name}\n\n${r.reply}`).join('\n\n'),
-tags: ['群聊编排'],
-pinned: false,
-});
-setFeedback('已保存到笔记本');
-};
+  const saveToNotes = async () => {
+    // Only real replies — failure/timeout placeholder text is not a conclusion.
+    const done = results.filter((r) => r.status === 'done' && r.reply);
+    if (done.length === 0) {
+      setFeedback('还没有成功回收的回复可保存');
+      return;
+    }
+    await window.museDesk.addNote({
+      title: `群聊编排：${prompt.trim().slice(0, 40)}`,
+      body: done.map((r) => `## ${r.name}\n\n${r.reply}`).join('\n\n'),
+      tags: ['群聊编排'],
+      pinned: false,
+    });
+    setFeedback(`已把 ${done.length} 条回复保存到笔记本`);
+  };
 
-const statusLabel: Record<ResultRow['status'], string> = {
-waiting: '等待', sending: '发送中…', polling: '等待回复…',
-done: '完成', timeout: '超时', failed: '失败',
-};
+  const statusLabel: Record<ResultRow['status'], string> = {
+    waiting: '等待',
+    sending: '发送中…',
+    polling: '等待回复…',
+    done: '完成',
+    timeout: '超时',
+    failed: '失败',
+  };
+  const statusClass = (s: ResultRow['status']) =>
+    s === 'done'
+      ? 'text-[var(--wf-accent)] font-medium'
+      : s === 'failed' || s === 'timeout'
+        ? 'text-[var(--wf-flag)] font-medium'
+        : 'text-[var(--wf-tertiary)]';
 
-return (
-<div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
-onMouseDown={(e) => { if (e.target === e.currentTarget &&!running) onClose();}}>
-<div className="w-full max-w-[720px] max-h-[88vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
-<div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
-<div>
-<h2 className="text-[17px] font-medium text-[var(--wf-ink)]">群聊编排</h2>
-<p className="text-[12px] text-[var(--wf-secondary)] mt-0.5">
-网页自动化版：把同一问题发给多个账号并回收回复。Muse 选择器精确，其他平台为尽力而为的启发式抓取，可能失败或超时。
-</p>
-</div>
-<button type="button" onClick={onClose} disabled={running} aria-label="关闭"
-className="wf-press w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)] disabled:opacity-40">
-<X className="w-4 h-4" />
-</button>
-</div>
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !running) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="群聊编排"
+        tabIndex={-1}
+        className="w-full max-w-[720px] max-h-[88vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop"
+      >
+        <div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
+          <div>
+            <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">群聊编排</h2>
+            <p className="text-[12px] text-[var(--wf-secondary)] mt-0.5">
+              网页自动化版：把同一问题发给多个账号并回收回复。Muse
+              选择器精确，其他平台为尽力而为的启发式抓取，可能失败或超时。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={running}
+            aria-label="关闭"
+            className="wf-press w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)] disabled:opacity-40"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
-<div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-4">
-<div>
-<p className="text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
-选择账号（已选 {chosen.length}）
-</p>
-<div className="flex flex-wrap gap-1.5">
-{accounts.map((acct) => (
-<button key={acct.id} type="button" disabled={running}
-onClick={() => setSelected((s) => ({...s, [acct.id]:!s[acct.id]}))}
-aria-pressed={Boolean(selected[acct.id])}
-className={`h-8 px-3 rounded-md text-[13px] border transition-colors disabled:opacity-50 ${
-selected[acct.id]
-? 'border-[var(--wf-primary)] bg-[var(--wf-accent-soft)] text-[var(--wf-ink)] font-medium'
-: 'border-[var(--wf-hairline)] bg-[var(--wf-list)] text-[var(--wf-secondary)]'
-}`}>
-{acct.note?.trim() || acct.name} · {PLATFORM_LABEL[accountPlatform(acct)]}
-</button>
-))}
-{accounts.length === 0 && (
-<p className="text-[13px] text-[var(--wf-secondary)]">还没有账号</p>
-)}
-</div>
-</div>
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-4">
+          <div>
+            <div className="flex items-center gap-2 mb-2">
+              <p className="text-[13px] font-medium text-[var(--wf-secondary)]">
+                选择账号（已选 {chosen.length}）
+              </p>
+              {accounts.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() =>
+                      setSelected(Object.fromEntries(accounts.map((a) => [a.id, true])))
+                    }
+                    className="text-[12px] text-[var(--wf-accent)] hover:underline disabled:opacity-50"
+                  >
+                    全选
+                  </button>
+                  <button
+                    type="button"
+                    disabled={running || chosen.length === 0}
+                    onClick={() => setSelected({})}
+                    className="text-[12px] text-[var(--wf-accent)] hover:underline disabled:opacity-50"
+                  >
+                    清空
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {accounts.map((acct) => (
+                <button
+                  key={acct.id}
+                  type="button"
+                  disabled={running}
+                  onClick={() =>
+                    setSelected((s) => ({ ...s, [acct.id]: !s[acct.id] }))
+                  }
+                  aria-pressed={Boolean(selected[acct.id])}
+                  className={`h-8 px-3 rounded-md text-[13px] border transition-colors disabled:opacity-50 ${
+                    selected[acct.id]
+                      ? 'border-[var(--wf-primary)] bg-[var(--wf-accent-soft)] text-[var(--wf-ink)] font-medium'
+                      : 'border-[var(--wf-hairline)] bg-[var(--wf-list)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
+                  }`}
+                >
+                  {acct.note?.trim() || acct.name} ·{' '}
+                  {PLATFORM_LABEL[accountPlatform(acct)]}
+                </button>
+              ))}
+              {accounts.length === 0 && (
+                <p className="text-[13px] text-[var(--wf-secondary)]">
+                  还没有账号，先在左侧添加朋友。
+                </p>
+              )}
+            </div>
+          </div>
 
-<div>
-<label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">问题 / 指令</label>
-<textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3}
-disabled={running} placeholder="例如：用一句话总结你对这个方案的看法…"
-className="w-full px-3 py-2.5 rounded-md bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] outline-none select-text resize-y disabled:opacity-60" />
-</div>
+          <div>
+            <label
+              htmlFor="broadcast-prompt"
+              className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2"
+            >
+              问题 / 指令
+            </label>
+            <textarea
+              id="broadcast-prompt"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              rows={3}
+              disabled={running}
+              placeholder="例如：用一句话总结你对这个方案的看法…"
+              className="w-full px-3 py-2.5 rounded-md bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] outline-none select-text resize-y disabled:opacity-60"
+            />
+          </div>
 
-<div className="flex items-center gap-2">
-{([
-{ id: 'parallel', label: '并行发送'},
-{ id: 'relay', label: '接力（带上一位回复）'},
-] as const).map((item) => (
-<button key={item.id} type="button" disabled={running} onClick={() => setMode(item.id)}
-aria-pressed={mode === item.id}
-className={`h-9 px-3.5 rounded-md text-[13px] transition-colors disabled:opacity-50 ${
-mode === item.id
-? 'bg-[var(--wf-primary)] text-white font-medium'
-: 'bg-[var(--wf-well)] text-[var(--wf-secondary)]'
-}`}>
-{item.label}
-</button>
-))}
-<span className="flex-1" />
-{running? (
-<button type="button" onClick={() => { cancelRef.current = true;}}
-className="wf-press h-9 px-4 rounded-md bg-[var(--wf-danger-solid)] text-white text-[13px] font-medium inline-flex items-center gap-1.5">
-<Square className="w-3.5 h-3.5" /> 停止
-</button>
-): (
-<button type="button" onClick={() => void run()}
-disabled={chosen.length === 0 ||!prompt.trim()}
-className="wf-press h-9 px-4 rounded-md bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50">
-<Play className="w-3.5 h-3.5" /> 开始
-</button>
-)}
-</div>
+          <div className="flex items-center gap-2">
+            {(
+              [
+                { id: 'parallel', label: '并行发送' },
+                { id: 'relay', label: '接力（带上一位回复）' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                disabled={running}
+                onClick={() => setMode(item.id)}
+                aria-pressed={mode === item.id}
+                className={`h-9 px-3.5 rounded-md text-[13px] transition-colors disabled:opacity-50 ${
+                  mode === item.id
+                    ? 'bg-[var(--wf-primary)] text-white font-medium'
+                    : 'bg-[var(--wf-well)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+            <span className="flex-1" />
+            {running ? (
+              <button
+                type="button"
+                onClick={() => {
+                  cancelRef.current = true;
+                  setFeedback('正在停止…');
+                }}
+                className="wf-press h-9 px-4 rounded-md bg-[var(--wf-danger-solid)] text-white text-[13px] font-medium inline-flex items-center gap-1.5"
+              >
+                <Square className="w-3.5 h-3.5" /> 停止
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void run()}
+                disabled={chosen.length === 0 || !prompt.trim()}
+                title={
+                  chosen.length === 0
+                    ? '先选择至少一个账号'
+                    : !prompt.trim()
+                      ? '先输入问题'
+                      : undefined
+                }
+                className="wf-press h-9 px-4 rounded-md bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Play className="w-3.5 h-3.5" /> 开始
+              </button>
+            )}
+          </div>
 
-{results.length > 0 && (
-<div className="space-y-2">
-{results.map((row) => (
-<div key={row.accountId} className="rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-4 py-3">
-<div className="flex items-center justify-between">
-<span className="text-[14px] font-medium text-[var(--wf-ink)]">{row.name}</span>
-<span className={`text-[12px] ${row.status === 'done'? 'text-[var(--wf-accent)]': 'text-[var(--wf-tertiary)]'}`}>
-{statusLabel[row.status]}
-</span>
-</div>
-{row.reply && (
-<p className="mt-1.5 text-[13px] leading-relaxed text-[var(--wf-secondary)] whitespace-pre-wrap select-text">
-{row.reply}
-</p>
-)}
-</div>
-))}
-<button type="button" onClick={() => void saveToNotes()} disabled={running}
-className="wf-press h-9 px-3.5 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5 disabled:opacity-50">
-<NotebookPen className="w-3.5 h-3.5" /> 保存结论到笔记本
-</button>
-{feedback && <span className="ml-2 text-[12px] text-[var(--wf-secondary)]">{feedback}</span>}
-</div>
-)}
-</div>
-</div>
-</div>
-);
+          {results.length > 0 && (
+            <div className="space-y-2">
+              {results.map((row) => (
+                <div
+                  key={row.accountId}
+                  className="rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-4 py-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[14px] font-medium text-[var(--wf-ink)]">
+                      {row.name}
+                    </span>
+                    <span className={`text-[12px] ${statusClass(row.status)}`}>
+                      {statusLabel[row.status]}
+                    </span>
+                  </div>
+                  {row.reply && (
+                    <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--wf-secondary)] whitespace-pre-wrap select-text">
+                      {row.reply}
+                    </p>
+                  )}
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={() => void saveToNotes()}
+                disabled={running || !results.some((r) => r.status === 'done')}
+                className="wf-press h-9 px-3.5 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <NotebookPen className="w-3.5 h-3.5" /> 保存结论到笔记本
+              </button>
+              {feedback && (
+                <span role="status" className="ml-2 text-[12px] text-[var(--wf-secondary)]">
+                  {feedback}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 };

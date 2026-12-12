@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Download, Pin, Plus, SendHorizonal, Trash2, X } from 'lucide-react';
 import { notesToMarkdown } from '../lib/parsers';
 import type { NoteItem } from '../types';
+import { useModalA11y } from '../lib/useModalA11y';
 
 interface Props {
   open: boolean;
@@ -15,6 +16,7 @@ export const NotesModal: React.FC<Props> = ({
   open, notes, activeAccountId, activeAccountName, onClose,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [tagsDraft, setTagsDraft] = useState<string | null>(null);
   const [feedback, setFeedback] = useState('');
   const sorted = useMemo(
     () => [...(notes ?? [])].sort(
@@ -23,6 +25,7 @@ export const NotesModal: React.FC<Props> = ({
     [notes]
   );
   const selected = sorted.find((n) => n.id === selectedId) ?? sorted[0] ?? null;
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
 
   if (!open) return null;
 
@@ -62,7 +65,7 @@ export const NotesModal: React.FC<Props> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="w-full max-w-[820px] h-[80vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="笔记本" tabIndex={-1} className="w-full max-w-[820px] h-[80vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
         <div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">笔记本</h2>
@@ -88,7 +91,7 @@ export const NotesModal: React.FC<Props> = ({
             </button>
             <div className="flex-1 min-h-0 overflow-y-auto">
               {sorted.map((note) => (
-                <button key={note.id} type="button" onClick={() => setSelectedId(note.id)}
+                <button key={note.id} type="button" aria-current={selected?.id === note.id || undefined} onClick={() => { setSelectedId(note.id); setTagsDraft(null); setFeedback(''); }}
                   className={`w-full text-left px-4 py-3 border-b border-[var(--wf-hairline)]/60 ${
                     selected?.id === note.id ? 'bg-[var(--wf-list-selected)]' : 'hover:bg-[var(--wf-list-hover)]'
                   }`}>
@@ -118,10 +121,12 @@ export const NotesModal: React.FC<Props> = ({
                 <input value={selected.title} onChange={(e) => patch({ title: e.target.value })}
                   placeholder="标题" aria-label="笔记标题"
                   className="h-10 px-3 rounded-md bg-[var(--wf-well)] text-[15px] font-medium text-[var(--wf-ink)] outline-none select-text" />
-                <input value={selected.tags.join(', ')}
-                  onChange={(e) => patch({
-                    tags: e.target.value.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
-                  })}
+                <input value={tagsDraft ?? selected.tags.join(', ')}
+                  onChange={(e) => setTagsDraft(e.target.value)}
+                  onBlur={(e) => {
+                    patch({ tags: e.target.value.split(/[,，]/).map((t) => t.trim()).filter(Boolean) });
+                    setTagsDraft(null);
+                  }}
                   placeholder="标签，逗号分隔" aria-label="笔记标签"
                   className="mt-2 h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
                 <textarea value={selected.body} onChange={(e) => patch({ body: e.target.value })}
@@ -137,12 +142,17 @@ export const NotesModal: React.FC<Props> = ({
                     <SendHorizonal className="w-3.5 h-3.5" /> 填入当前账号输入框
                   </button>
                   <button type="button"
-                    onClick={() => { void window.museDesk.deleteNote(selected.id); setSelectedId(null); }}
+                    onClick={() => {
+                      if (!window.confirm(`删除笔记「${selected.title.trim() || '未命名笔记'}」？`)) return;
+                      void window.museDesk.deleteNote(selected.id);
+                      setSelectedId(null);
+                    }}
                     className="wf-press h-9 px-3 rounded-md bg-[var(--wf-well)] hover:text-[var(--wf-flag)] text-[13px] font-medium text-[var(--wf-secondary)] inline-flex items-center gap-1.5 ml-auto">
                     <Trash2 className="w-3.5 h-3.5" /> 删除
                   </button>
                 </div>
-                {feedback && <p className="mt-2 text-[12px] text-[var(--wf-secondary)]">{feedback}</p>}
+                {feedback && <p role="status" className="mt-2 text-[12px] text-[var(--wf-secondary)]">{feedback}</p>}
+                <p className="mt-1 text-[11px] text-[var(--wf-tertiary)]">标题与正文自动保存到本机</p>
               </>
             ) : (
               <p className="flex-1 flex items-center justify-center text-[13px] text-[var(--wf-secondary)]">

@@ -36,6 +36,8 @@ export const SplitBar: React.FC<SplitBarProps> = ({
       <button
         type="button"
         onClick={() => onFocusPane(pane)}
+        aria-pressed={focused}
+        aria-label={`${label} ${acct.note?.trim() || acct.name}${focused ? '（当前焦点）' : ''}`}
         className={`flex-1 h-8 px-2.5 rounded-full flex items-center gap-2 transition-colors duration-150 ease-out min-w-0 ${
           focused
             ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] shadow-2xs border border-[var(--wf-hairline)]'
@@ -43,7 +45,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
         }`}
       >
         <span
-          className={`text-[11px] font-medium px-1.5 py-0.2 rounded-full shrink-0 ${
+          className={`text-[11px] font-medium px-1.5 py-px rounded-full shrink-0 ${
             pane === 'primary'
               ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]'
               : 'bg-[#C8641E]/15 text-[#C8641E]'
@@ -55,13 +57,13 @@ export const SplitBar: React.FC<SplitBarProps> = ({
           <img
             src={acct.avatarUrl}
             alt={acct.name}
-            className="w-4 h-4 rounded-full object-cover shrink-0"
+            className="w-4 h-4 rounded-[4px] object-cover shrink-0"
           />
         ) : (
-          <DefaultMuseAvatar color={acct.color} size={16} className="rounded-full" />
+          <DefaultMuseAvatar color={acct.color} size={16} className="rounded-[4px]" />
         )}
-        <span className="text-[13px] truncate">{acct.name}</span>
-        <span className="text-[11px] font-medium px-1.5 py-0.2 rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">
+        <span className="text-[13px] truncate">{acct.note?.trim() || acct.name}</span>
+        <span className="text-[11px] font-medium px-1.5 py-px rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">
           {PLATFORM_LABEL[accountPlatform(acct)]}
         </span>
       </button>
@@ -89,7 +91,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
       <button
         type="button"
         onClick={onCloseSplit}
-        title="退出分屏 (Ctrl+\)"
+        title="退出分屏" aria-label="退出分屏"
         className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-flag)] hover:bg-[var(--wf-page)] shrink-0 transition-colors"
       >
         <X className="w-3.5 h-3.5" />

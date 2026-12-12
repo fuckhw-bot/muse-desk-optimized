@@ -2,6 +2,7 @@ import React from 'react';
 import { CalendarClock, ChevronRight, X } from 'lucide-react';
 import type { Account } from '../types';
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
+import { useModalA11y } from '../lib/useModalA11y';
 
 interface TasksModalProps {
   open: boolean;
@@ -16,6 +17,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
   onClose,
   onSelectAccount,
 }) => {
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
   if (!open) return null;
 
   const accountsWithTasks = accounts.filter(
@@ -33,7 +35,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[520px] max-h-[82vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] wf-modal-pop overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="预定任务日程看板" tabIndex={-1} className="w-full max-w-[520px] max-h-[82vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] wf-modal-pop overflow-hidden">
         <div className="px-5 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-full bg-[var(--wf-accent-soft)] flex items-center justify-center">
@@ -41,7 +43,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
             </div>
             <div>
               <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">
-                预定任务<em className="italic text-[var(--wf-accent)]">日程看板</em>
+                预定任务日程看板
               </h2>
               <p className="text-[12px] text-[var(--wf-secondary)]">
                 汇总所有 Muse 账号的预定任务（共 {totalCount} 项），点击直达对应账号
@@ -86,7 +88,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
                       <DefaultMuseAvatar color={acct.color} size={24} className="rounded-lg" />
                     )}
                     <span className="text-[15px] text-[var(--wf-ink)]">
-                      {acct.name}
+                      {acct.note?.trim() || acct.name}
                     </span>
                   </div>
                   <span className="text-[11px] tabular-nums text-[var(--wf-tertiary)]">
@@ -113,7 +115,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
                           <div className="flex items-center gap-1.5 text-[11px] text-[var(--wf-secondary)] mt-0.5">
                             {task.timeText && <span>{task.timeText}</span>}
                             {task.frequency && (
-                              <span className="px-1.5 py-0.2 rounded-full text-[11px] bg-[var(--wf-chip)]">
+                              <span className="px-1.5 py-px rounded-full text-[11px] bg-[var(--wf-chip)]">
                                 {task.frequency}
                               </span>
                             )}

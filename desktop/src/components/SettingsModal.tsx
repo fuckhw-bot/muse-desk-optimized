@@ -15,10 +15,14 @@ import {
   Palette,
   RefreshCw,
   SlidersHorizontal,
+  Sun,
+  Moon,
+  SunMoon,
   Upload,
   X,
 } from 'lucide-react';
 import { assignProxiesRoundRobin, parseProxyList } from '../lib/parsers';
+import { useModalA11y } from '../lib/useModalA11y';
 import type { Account, AppSettings, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
 
 interface SettingsModalProps {
@@ -79,6 +83,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [section, setSection] = useState(initialSection);
   const [storage, setStorage] = useState<StorageUsage | null>(null);
+  const [storageFailed, setStorageFailed] = useState(false);
+  const [hibernating, setHibernating] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
   const [webdavDraft, setWebdavDraft] = useState({
     url: settings.webdavUrl ?? '',
@@ -94,6 +100,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [onlyEmptyProxy, setOnlyEmptyProxy] = useState(true);
   useEffect(() => {
     if (open) {
+      setShortcutDraft(settings.globalShortcut);
+      setProxyDraft(settings.globalProxyUrl);
+      setDefaultUrlDraft(settings.defaultUrl);
+      setPinDraft('');
+      setFeedback(null);
       setWebdavDraft({
         url: settings.webdavUrl ?? '',
         user: settings.webdavUser ?? '',
@@ -104,16 +115,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [open]);
   useEffect(() => {
     if (open && section === 'performance') {
-      void window.museDesk.getStorageUsage().then(setStorage).catch(() => setStorage(null));
+      setStorageFailed(false);
+      void window.museDesk.getStorageUsage().then(setStorage).catch(() => { setStorage(null); setStorageFailed(true); });
     }
   }, [open, section]);
   useEffect(() => { if (open) setSection(initialSection); }, [open, initialSection]);
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
   const categories = [
     { id: 'security', label: '账号与安全', Icon: Lock },
     { id: 'general', label: '通用', Icon: SlidersHorizontal },
-    { id: 'proxy', label: '代理池', Icon: Network },
     { id: 'appearance', label: '外观', Icon: Palette },
     { id: 'performance', label: '性能与存储', Icon: Gauge },
+    { id: 'proxy', label: '代理池', Icon: Network },
     { id: 'update', label: '更新', Icon: RefreshCw },
     { id: 'backup', label: '备份与迁移', Icon: Archive },
     { id: 'about', label: '关于', Icon: Info },
@@ -170,6 +183,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!window.confirm('导入将覆盖当前账号配置（登录态不受影响），继续吗？')) {
+      e.target.value = '';
+      return;
+    }
     const text = await file.text();
     const isEncrypted = text.includes('musedesk-encrypted-config');
     const res = isEncrypted
@@ -188,7 +205,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[860px] h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-canvas)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="AI Pro 设置中心" tabIndex={-1} className="w-full max-w-[860px] h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-canvas)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
         <div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">
@@ -207,6 +224,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
+        {feedback && (
+          <div role="status" className="px-6 py-2 shrink-0 bg-[var(--wf-accent-soft)] text-[13px] text-[var(--wf-ink)] border-b border-[var(--wf-hairline)]">
+            {feedback}
+          </div>
+        )}
         <div className="flex min-h-0 flex-1">
           <nav className="w-[184px] shrink-0 border-r border-[var(--wf-hairline)] px-2 py-4 space-y-0.5" aria-label="设置分类">
             {categories.map((c) => (
@@ -226,7 +248,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Software Updates */}
           <section data-section="update" className={`${section === 'update' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
             <div className="flex items-center justify-between">
-              <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
+              <h3 className="text-[15px] font-medium text-[var(--wf-ink)] pb-1">
                 软件更新
               </h3>
               <span className="text-[11px] tabular-nums text-[var(--wf-tertiary)]">
@@ -274,7 +296,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void onDownloadUpdate()}
-                    className="wf-press h-9 px-4 rounded-full text-[13px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5"
+                    className="wf-press h-9 px-4 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5"
                   >
                     {updateState.canAutoInstall ? (
                       <>
@@ -294,7 +316,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={onInstallUpdate}
-                    className="wf-press h-9 px-4 rounded-full text-[13px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5"
+                    className="wf-press h-9 px-4 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5"
                   >
                     <ArrowUpCircle className="w-3.5 h-3.5" />
                     立即重启并安装
@@ -390,7 +412,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Appearance */}
           <section data-section="appearance" className={`${section === 'appearance' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
-            <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
+            <h3 className="text-[15px] font-medium text-[var(--wf-ink)] pb-1">
               外观与材质
             </h3>
 
@@ -398,21 +420,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="p-1 rounded-full bg-[var(--wf-well)] grid grid-cols-3 gap-1">
               {(
                 [
-                  { id: 'light', label: '浅色纸感' },
-                  { id: 'dark', label: '深色浓缩' },
-                  { id: 'system', label: '跟随系统' },
-                ] as { id: ThemeMode; label: string }[]
+                  { id: 'light', label: '浅色纸感', Icon: Sun },
+                  { id: 'dark', label: '深色浓缩', Icon: Moon },
+                  { id: 'system', label: '跟随系统', Icon: SunMoon },
+                ] as { id: ThemeMode; label: string; Icon: typeof Sun }[]
               ).map((item) => (
                 <button
                   key={item.id}
-                  type="button"
+                  type="button" aria-pressed={settings.theme === item.id}
                   onClick={() => void onUpdateSettings({ theme: item.id })}
-                  className={`h-9 rounded-full text-[13px] transition-colors duration-150 ease-out ${
+                  className={`h-9 rounded-full text-[13px] inline-flex items-center justify-center gap-1.5 transition-colors duration-150 ease-out ${
                     settings.theme === item.id
                       ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-semibold shadow-xs'
                       : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
                   }`}
                 >
+                  <item.Icon className="w-4 h-4" aria-hidden="true" />
                   {item.label}
                 </button>
               ))}
@@ -422,12 +445,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <label className="block text-[13px] text-[var(--wf-secondary)] mb-2">
                 新建账号默认网址
               </label>
-              <input
-                type="text"
-                value={defaultUrlDraft}
-                onChange={(e) => setDefaultUrlDraft(e.target.value)}
-                className="w-full h-9 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] outline-none select-text"
-              />
+              <div className="flex gap-2">
+                <input
+                  type="text" aria-label="新建账号默认网址"
+                  value={defaultUrlDraft}
+                  onChange={(e) => setDefaultUrlDraft(e.target.value)}
+                  className="flex-1 min-w-0 h-9 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] outline-none select-text"
+                />
+                <button type="button"
+                  disabled={defaultUrlDraft.trim() === settings.defaultUrl}
+                  onClick={async () => {
+                    const res = await onUpdateSettings({ defaultUrl: defaultUrlDraft.trim() || 'https://muse.ai' });
+                    setFeedback(res.ok ? '默认网址已保存' : res.error || '保存失败');
+                  }}
+                  className="wf-press h-9 px-4 shrink-0 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] disabled:opacity-40">
+                  保存
+                </button>
+              </div>
             </div>
 
             <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
@@ -447,17 +481,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </label>
 
-            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+            <label className={`flex items-center justify-between gap-4 py-2.5 ${/Win/.test(navigator.platform) ? 'cursor-pointer' : 'opacity-50'}`}>
               <div>
                 <div className="text-[14px] text-[var(--wf-ink)]">
                   Windows 11 云母半透明材质 (Mica)
                 </div>
                 <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">
-                  让暖纸侧边栏与标题栏柔和透出桌面壁纸色调
+                  {/Win/.test(navigator.platform)
+                    ? '让侧边栏与标题栏柔和透出桌面壁纸色调'
+                    : '仅 Windows 11 可用，当前系统不生效'}
                 </div>
               </div>
               <input
-                type="checkbox"
+                type="checkbox" disabled={!/Win/.test(navigator.platform)}
                 checked={settings.enableMica}
                 onChange={(e) => void onUpdateSettings({ enableMica: e.target.checked })}
                 className="w-4 h-4 accent-[var(--wf-accent)]"
@@ -510,7 +546,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <section data-section="performance" className={`${section === 'performance' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
+                <h3 className="text-[15px] font-medium text-[var(--wf-ink)] pb-1">
                   加载速度与内存休眠
                 </h3>
                 {totalMemoryMB > 0 && (
@@ -520,12 +556,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </div>
               <button
-                type="button"
-                onClick={() => void onHibernateInactive()}
-                className="wf-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)]"
+                type="button" disabled={hibernating}
+                onClick={async () => {
+                  setHibernating(true);
+                  try { await onHibernateInactive(); setFeedback('后台账号已休眠'); }
+                  finally { setHibernating(false); }
+                }}
+                className="wf-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)] disabled:opacity-50"
               >
                 <MoonStar className="w-3.5 h-3.5 text-[var(--wf-accent)]" />
-                立即休眠后台账号
+                {hibernating ? '休眠中…' : '立即休眠后台账号'}
               </button>
             </div>
 
@@ -553,6 +593,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 自动休眠闲置账号（已置顶账号除外）
               </span>
               <select
+                aria-label="自动休眠闲置账号"
                 value={settings.autoHibernateMinutes}
                 onChange={(e) =>
                   void onUpdateSettings({ autoHibernateMinutes: Number(e.target.value) })
@@ -571,6 +612,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">超过上限按最近使用顺序休眠（可见/置顶账号除外）</div>
             </div>
             <select
+              aria-label="后台保活账号上限"
               value={settings.maxActiveAccounts ?? 6}
               disabled={Boolean(settings.onlyKeepCurrentAlive)}
               onChange={(e) => void onUpdateSettings({ maxActiveAccounts: Number(e.target.value) })}
@@ -595,7 +637,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5 tabular-nums">
                 {storage
                   ? `数据目录 ${formatBytes(storage.totalBytes)} · 其中网页缓存 ${formatBytes(storage.cacheBytes)}`
-                  : '正在统计…'}
+                  : storageFailed ? '统计失败，重新打开本页重试' : '正在统计…'}
               </div>
             </div>
             <button type="button" disabled={clearingCache}
@@ -620,7 +662,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Desktop & Proxy */}
           <section data-section="general" className={`${section === 'general' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
-            <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
+            <h3 className="text-[15px] font-medium text-[var(--wf-ink)] pb-1">
               桌面行为与全局代理
             </h3>
 
@@ -667,7 +709,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   全局唤出快捷键
                 </label>
                 <input
-                  type="text"
+                  type="text" aria-label="全局唤出快捷键"
                   value={shortcutDraft}
                   onChange={(e) => setShortcutDraft(e.target.value)}
                   placeholder="Alt+Shift+M"
@@ -698,7 +740,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
                 <input
-                  type="text"
+                  type="text" aria-label="全局默认代理"
                   value={proxyDraft}
                   onChange={(e) => {
                     setProxyDraft(e.target.value);
@@ -721,8 +763,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-1">
-              <span className="text-[12px] text-[var(--wf-accent)]">{feedback ?? ''}</span>
+            <div className="flex items-center justify-end pt-1">
               <button
                 type="button"
                 onClick={() => void handleSaveNetworkAndShortcut()}
@@ -736,7 +777,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Privacy Lock */}
           <section data-section="security" className={`${section === 'security' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
             <div className="flex items-center justify-between">
-              <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
+              <h3 className="text-[15px] font-medium text-[var(--wf-ink)] pb-1">
                 隐私锁保护 (PIN)
               </h3>
               {settings.pinHash && (
@@ -749,21 +790,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div className="flex items-center gap-2">
               <input
-                type="password"
+                type="password" aria-label="隐私锁 PIN" autoComplete="new-password"
                 value={pinDraft}
                 onChange={(e) => setPinDraft(e.target.value)}
-                placeholder={settings.pinHash ? '输入新 PIN 密码以修改…' : '设置锁屏 PIN 密码…'}
+                placeholder={settings.pinHash ? '输入新 PIN（至少 4 位）以修改…' : '设置锁屏 PIN（至少 4 位）…'}
                 className="flex-1 h-9 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] outline-none select-text"
               />
               <button
                 type="button"
-                disabled={!pinDraft.trim()}
+                disabled={pinDraft.trim().length < 4}
+                title={pinDraft.trim().length < 4 ? 'PIN 至少 4 位' : undefined}
                 onClick={async () => {
                   await window.museDesk.setPin(pinDraft);
                   setPinDraft('');
                   setFeedback('隐私锁 PIN 已保存');
                 }}
-                className="wf-press h-10 px-5 rounded-full text-[13px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-primary-hover)] disabled:opacity-40"
+                className="wf-press h-10 px-5 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] disabled:opacity-40"
               >
                 {settings.pinHash ? '更新 PIN' : '启用锁屏'}
               </button>
@@ -771,6 +813,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={async () => {
+                    if (!window.confirm('关闭隐私锁？之后打开应用不再需要 PIN。')) return;
                     await window.museDesk.clearPin();
                     setFeedback('隐私锁已关闭');
                   }}
@@ -787,6 +830,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   电脑空闲自动锁定
                 </span>
                 <select
+                  aria-label="电脑空闲自动锁定"
                   value={settings.autoLockMinutes}
                   onChange={(e) =>
                     void onUpdateSettings({ autoLockMinutes: Number(e.target.value) })
@@ -804,11 +848,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Backup */}
           <section data-section="backup" className={`${section === 'backup' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
-            <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
+            <h3 className="text-[15px] font-medium text-[var(--wf-ink)] pb-1">
               配置备份与整机迁移
             </h3>
             <input
-              type="password"
+              type="password" aria-label="加密备份密码" autoComplete="off"
               value={backupPassword}
               onChange={(e) => setBackupPassword(e.target.value)}
               placeholder="加密备份密码（至少 8 位，导入加密文件时也填这里）"
@@ -864,7 +908,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="button"
                 onClick={async () => {
                   const res = await window.museDesk.restoreEnvironment();
-                  if (res.error) setFeedback(res.error);
+                  if (res.ok) setFeedback('环境已恢复，应用即将重启');
+                  else if (res.error) setFeedback(res.error);
                 }}
                 className="wf-press flex-1 h-10 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[12px] font-medium text-[var(--wf-ink)] flex items-center justify-center gap-1.5"
               >
@@ -972,7 +1017,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Proxy pool */}
           <section data-section="proxy" className={`${section === 'proxy' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
-            <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">代理池</h3>
+            <h3 className="text-[15px] font-medium text-[var(--wf-ink)] pb-1">代理池</h3>
             <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
               粘贴多行代理（http/https/socks5，支持 host:port、user:pass@host:port、host:port:user:pass），
               或拉取 Clash 订阅。vmess/vless/ss/trojan 等协议桌面端无客户端，会被计为不支持并跳过——
@@ -1081,7 +1126,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             })()}
           </section>
           <section data-section="about" className={`${section === 'about' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
-            <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">关于 AI Pro</h3>
+            <h3 className="text-[15px] font-medium text-[var(--wf-ink)] pb-1">关于 AI Pro</h3>
             <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)]">
               当前版本 v{appVersion}。20+ AI 平台多账号工作台，每位账号像好友一样独立隔离。
             </p>
@@ -1091,7 +1136,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               不含其商标与素材。
             </p>
             <button type="button"
-              onClick={() => window.open('https://github.com/fuckhw-bot/muse-desk-optimized/issues', '_blank')}
+              onClick={() => window.museDesk.openExternal('https://github.com/fuckhw-bot/muse-desk-optimized/issues')}
               className="wf-press h-10 px-4 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5">
               <ExternalLink className="w-3.5 h-3.5" /> 意见反馈
             </button>

@@ -1,40 +1,56 @@
 import React from 'react';
 import {
+  Bean,
+  BookOpen,
   Bot,
   Brain,
+  Cloud,
   Compass,
+  Feather,
+  Fish,
+  Flame,
+  Footprints,
+  Gem,
   Globe,
+  Infinity as InfinityIcon,
   MessageSquare,
+  MessagesSquare,
   MoonStar,
   Search,
+  Shell,
   Sparkles,
+  Star,
   Waves,
   Zap,
 } from 'lucide-react';
 import type { AccountPlatform } from '../types';
 
-/** Lucide icon per platform (replaces single-character glyph badges). */
+/**
+ * One distinct Lucide icon per platform. Previously Sparkles/Brain/
+ * MessageSquare were each reused for 3 platforms, so the contacts
+ * index rail and the add-account grid were indistinguishable.
+ */
 const PLATFORM_ICONS: Record<AccountPlatform, typeof Bot> = {
   muse: Sparkles,
   hark: Waves,
   chatgpt: MessageSquare,
-  claude: Brain,
-  gemini: Sparkles,
+  claude: Feather,
+  gemini: Star,
   grok: Zap,
   perplexity: Search,
   copilot: Compass,
-  poe: Bot,
-  metaai: Globe,
-  deepseek: Brain,
-  doubao: MessageSquare,
+  poe: MessagesSquare,
+  metaai: InfinityIcon,
+  deepseek: Fish,
+  doubao: Bean,
   kimi: MoonStar,
-  qianwen: Sparkles,
-  wenxin: Bot,
+  qianwen: Cloud,
+  wenxin: BookOpen,
   chatglm: Brain,
-  yuanbao: MessageSquare,
-  xinghuo: Zap,
-  hailuo: Waves,
-  stepfun: Compass,
+  yuanbao: Gem,
+  xinghuo: Flame,
+  hailuo: Shell,
+  stepfun: Footprints,
   custom: Globe,
 };
 

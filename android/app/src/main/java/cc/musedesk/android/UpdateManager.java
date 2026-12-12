@@ -289,7 +289,7 @@ final class UpdateManager {
                     .getPackageInfo(activity.getPackageName(), 0);
             if (info.versionName != null) return normalizeVersion(info.versionName);
         } catch (Exception ignored) { }
-        return "1.8.1";
+        return "1.8.2";
     }
 
     private void openPage(String url) {

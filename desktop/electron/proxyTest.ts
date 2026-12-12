@@ -20,7 +20,7 @@ export async function testProxy(proxyUrl: string): Promise<ProxyTestResult> {
     try {
       const res = await ses.fetch('https://ipwho.is/', {
         signal: controller.signal,
-        headers: { 'User-Agent': 'MuseDesk-ProxyCheck/1.1' },
+        headers: { 'User-Agent': 'AIPro-ProxyCheck/1.1' },
       });
       const latencyMs = Date.now() - start;
       if (!res.ok) {

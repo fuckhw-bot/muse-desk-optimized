@@ -5,6 +5,7 @@ import type { Account, AccountRuntimeState } from '../types';
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
 import { PlatformIcon } from './PlatformIcon';
 import { wechatTimeLabel } from './Sidebar';
+import { useModalA11y } from '../lib/useModalA11y';
 
 interface Props {
   open: boolean;
@@ -18,11 +19,12 @@ interface Props {
 export const OverviewModal: React.FC<Props> = ({
   open, accounts, runtime, activeAccountId, onClose, onSelectAccount,
 }) => {
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="w-full max-w-[760px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="账号总览" tabIndex={-1} className="w-full max-w-[760px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
         <div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">账号总览</h2>
@@ -35,14 +37,16 @@ export const OverviewModal: React.FC<Props> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-3 gap-3 content-start">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-2 sm:grid-cols-3 gap-3 content-start">
           {accounts.map((acct) => {
             const rt = runtime[acct.id];
             const platform = accountPlatform(acct);
-            const status = rt?.needsLogin
-              ? '待登录'
-              : rt?.authExpired
-                ? '登录已过期'
+            const status = rt?.profileSyncState === 'not_logged_in'
+              ? '未登录'
+              : rt?.needsLogin
+                ? '待登录'
+                : rt?.authExpired
+                  ? '登录已过期'
                 : rt?.status === 'active'
                   ? '在线'
                   : rt?.status === 'loading'
@@ -52,6 +56,8 @@ export const OverviewModal: React.FC<Props> = ({
                       : '待机';
             return (
               <button key={acct.id} type="button"
+                aria-current={acct.id === activeAccountId || undefined}
+                aria-label={`${acct.note?.trim() || acct.name} · ${PLATFORM_LABEL[platform]} · ${status}`}
                 onClick={() => { onSelectAccount(acct.id); onClose(); }}
                 className={`text-left p-3 rounded-lg border transition-colors hover:bg-[var(--wf-list-hover)] ${
                   acct.id === activeAccountId
@@ -73,19 +79,19 @@ export const OverviewModal: React.FC<Props> = ({
                   </div>
                 </div>
                 <div className="mt-2.5 flex items-center justify-between text-[12px]">
-                  <span className={status === '待登录' || status === '登录已过期' || status === '异常'
-                    ? 'text-[#B96A1B] font-medium' : 'text-[var(--wf-secondary)]'}>
+                  <span className={['未登录', '待登录', '登录已过期', '异常'].includes(status)
+                    ? 'text-[var(--wf-warning)] font-medium' : 'text-[var(--wf-secondary)]'}>
                     {status}
                   </span>
                   <span className="text-[var(--wf-tertiary)] tabular-nums">
-                    {rt?.lastActiveAt ? `最近 ${wechatTimeLabel(rt.lastActiveAt)}` : ''}
+                    {rt?.hasUnread ? '有新消息 · ' : ''}{rt?.lastActiveAt ? `最近 ${wechatTimeLabel(rt.lastActiveAt)}` : ''}
                   </span>
                 </div>
               </button>
             );
           })}
           {accounts.length === 0 && (
-            <p className="col-span-3 py-10 text-center text-[13px] text-[var(--wf-secondary)]">
+            <p className="col-span-2 sm:col-span-3 py-10 text-center text-[13px] text-[var(--wf-secondary)]">
               还没有账号，先添加朋友吧。
             </p>
           )}
