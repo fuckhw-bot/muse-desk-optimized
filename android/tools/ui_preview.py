@@ -150,24 +150,15 @@ def discover(dr, x, w):
     y = group(dr, x, y, w, [
         ("ic_template", th["accent"], "Prompt 模板库", "4"),
         ("ic_smile", th["teal"], "快捷短语", "6"),
-        ("ic_star", th["amber"], "收藏夹", "3"),
         ("ic_note", th["coral"], "全局笔记本", None)], th)
     y = group(dr, x, y, w, [
         ("ic_broadcast", th["accent"], "群发提问", None),
-        ("ic_switch", th["teal"], "智能切号", None),
-        ("ic_overview", th["coral"], "账号总览", "5"),
-        ("ic_health", th["accent"], "账号健康中心", None)], th)
+        ("ic_theater", th["teal"], "双账号剧场", "0 个已打开"),
+        ("ic_health", th["coral"], "账号健康中心", "5")], th)
     y = group(dr, x, y, w, [
         ("ic_search", th["teal"], "全局搜索", None),
-        ("ic_clipboard", th["coral"], "剪贴板历史", "12"),
-        ("ic_bell", th["accent"], "通知中心", "!2"),
-        ("ic_history", th["teal"], "最近文件", "4")], th)
-    y = group(dr, x, y, w, [
-        ("ic_chart", th["coral"], "使用统计", None),
-        ("ic_wifi", th["teal"], "网络诊断", None),
-        ("ic_theater", th["accent"], "双账号剧场", None),
-        ("ic_puzzle", th["coral"], "技能 · MCP 共享中心", None)], th)
-    tabbar(dr, x, w, 2, th, dot=True)
+        ("ic_wifi", th["accent"], "网络诊断", None)], th)
+    tabbar(dr, x, w, 2, th)
 
 def me(dr, x, w):
     th = LIGHT
@@ -182,18 +173,20 @@ def me(dr, x, w):
     draw_icon(dr, "ic_chevron_right", x+w-36*S, 62*S, 20, th["tert"])
     y = 128*S
     y = group(dr, x, y, w, [
-        ("ic_person", th["accent"], "账号管理", None),
-        ("ic_shield", th["teal"], "账号隔离状态", None),
-        ("ic_folder", th["coral"], "加密备份与恢复", None)], th)
+        ("ic_lock", th["coral"], "加密备份与恢复", None),
+        ("ic_refresh", th["accent"], "后台保活上限", "2 个")], th)
     y = group(dr, x, y, w, [
         ("ic_moon", th["accent"], "深色模式", "跟随系统"),
         ("ic_text_size", th["teal"], "字体大小", "标准"),
-        ("ic_bell", th["coral"], "同步完成提醒", None)], th)
+        ("ic_bell", th["coral"], "同步完成提醒", "开"),
+        ("ic_list", th["accent"], "账号排序", "最近使用")], th)
     y = group(dr, x, y, w, [
         ("ic_storage", th["accent"], "缓存与数据占用", "128 MB"),
         ("ic_share", th["accent"], "配置导出 / 导入", None),
-        ("ic_history", th["coral"], "备份提醒", "2 天前"),
         ("ic_health", th["teal"], "诊断信息", None)], th)
+    y = group(dr, x, y, w, [
+        ("ic_update", th["coral"], "检查更新", "当前 1.8.5"),
+        ("ic_history", th["teal"], "更新日志", None)], th)
     tabbar(dr, x, w, 3, th)
 
 def chat_panel(dr, x, w):
@@ -208,7 +201,7 @@ def chat_panel(dr, x, w):
     dr.rectangle([x, 56*S, x+w, 58*S], fill=th["accent"])  # loading bar
     dr.text((x+w/2, 300*S), "（网页对话区）", font=font(14), fill=th["tert"], anchor="mm")
     # bottom hint bar
-    by = 800*S - 64*S - 392*S
+    by = 800*S - 64*S - 300*S
     dr.rectangle([x, by, x+w, by+64*S], fill=th["tab"])
     rr(dr, [x+18*S, by+12*S, x+w-66*S, by+52*S], 6, fill=C("#2C2C2C"))
     dr.text((x+30*S, by+32*S), "在上方页面输入框中发消息，＋ 可上传…",
@@ -219,9 +212,8 @@ def chat_panel(dr, x, w):
     dr.rectangle([x, py, x+w, 800*S], fill=th["tab"])
     rr(dr, [x+w/2-18*S, py+8*S, x+w/2+18*S, py+12*S], 2, fill=th["tert"])
     items = [("ic_image","相册"),("ic_camera","拍摄"),("ic_folder","文件"),("ic_refresh","刷新"),
-             ("ic_template","模板"),("ic_smile","短语"),("ic_search","页内查找"),("ic_book","阅读模式"),
-             ("ic_screenshot","截图"),("ic_share","导出对话"),("ic_summary","总结本页"),("ic_translate","翻译选中"),
-             ("ic_minus_circle","缩小"),("ic_plus_circle","放大"),("ic_star","收藏本页"),("ic_list","返回列表")]
+             ("ic_template","模板"),("ic_smile","短语"),("ic_search","页内查找"),("ic_screenshot","截图"),
+             ("ic_share","导出对话"),("ic_minus_circle","缩小 100%"),("ic_plus_circle","放大"),("ic_list","返回列表")]
     cw = (w - 32*S) / 4
     for i, (icon, label) in enumerate(items):
         cx = x + 16*S + cw*(i % 4) + cw/2
@@ -252,7 +244,7 @@ def main():
     discover(dr, 0, W)
     me(dr, W + 8*S, W)
     chat_panel(dr, 2*W + 16*S, W)
-    out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/ui-preview-android-1.8.1.png"
+    out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/ui-preview-android.png"
     img.save(out)
     print(out)
 

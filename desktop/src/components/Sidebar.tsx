@@ -9,7 +9,6 @@ import {
   Columns2,
   Compass,
   Gauge,
-  Heart,
   MessageCircle,
   MessageSquareQuote,
   MessagesSquare,
@@ -573,7 +572,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <>
                   <div className="h-2 bg-[var(--wf-canvas)]" aria-hidden="true" />
                   {cellRow('提示词库', MessageSquareQuote, '#1677FF', () => onOpenToolbox('prompts'))}
-                  {cellRow('收藏夹', Heart, '#E07856', () => onOpenToolbox('favorites'))}
                   {cellRow('对话导出', Share2, '#2AB7A9', () => onOpenToolbox('export'))}
                   {cellRow('账号工具', Users, '#4C8DFF', () => onOpenToolbox('accounts'))}
                   {cellRow('系统工具', Wrench, '#8E7CC3', () => onOpenToolbox('system'))}

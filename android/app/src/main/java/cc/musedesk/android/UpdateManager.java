@@ -288,7 +288,7 @@ final class UpdateManager {
                     .getPackageInfo(activity.getPackageName(), 0);
             if (info.versionName != null) return normalizeVersion(info.versionName);
         } catch (Exception ignored) { }
-        return "1.8.4";
+        return "1.8.5";
     }
 
     private void openPage(String url) {

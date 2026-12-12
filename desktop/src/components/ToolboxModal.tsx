@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  BookOpen, Camera, Check, Copy, Download, FileText, HardDrive, Heart,
+  BookOpen, Camera, Check, Copy, Download, FileText, HardDrive,
   Keyboard, MessageSquareQuote, Network, Pin, Plus, Search, Share2,
   Sparkles, Trash2, Users, Wrench, X,
 } from 'lucide-react';
@@ -8,18 +8,18 @@ import {
   collectTags, conversationToMarkdown, conversationToText, diagnosticsText,
   explainPrompt, extractVariables, feedbackIssueUrl, fillTemplate,
   formatBytes, markdownToHtml, parseTags, rankBySearch, safeFileName,
-  sortFavorites, summarizePrompt, toggleSelection, wordCount, SHORTCUTS,
-  type FavoriteItem, type PageExtract, type PromptTemplate,
+  summarizePrompt, toggleSelection, wordCount, SHORTCUTS,
+  type PageExtract, type PromptTemplate,
 } from '../lib/features';
 import {
-  loadFavorites, loadPhrases, loadPrompts, loadShellPrefs, newPromptId,
-  saveFavorites, savePhrases, savePrompts, saveShellPrefs,
+  loadPhrases, loadPrompts, loadShellPrefs, newPromptId,
+  savePhrases, savePrompts, saveShellPrefs,
 } from '../lib/prefs';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
 import { useModalA11y } from '../lib/useModalA11y';
 import type { Account, AppSettings } from '../types';
 
-export type ToolboxTab = 'prompts' | 'favorites' | 'export' | 'accounts' | 'system';
+export type ToolboxTab = 'prompts' | 'export' | 'accounts' | 'system';
 
 interface Props {
   open: boolean;
@@ -74,7 +74,6 @@ export const ToolboxModal: React.FC<Props> = ({
 
   const tabs: { id: ToolboxTab; label: string; Icon: typeof Wrench }[] = [
     { id: 'prompts', label: '提示词库', Icon: MessageSquareQuote },
-    { id: 'favorites', label: '收藏夹', Icon: Heart },
     { id: 'export', label: '对话导出', Icon: Share2 },
     { id: 'accounts', label: '账号工具', Icon: Users },
     { id: 'system', label: '系统工具', Icon: Wrench },
@@ -117,10 +116,6 @@ export const ToolboxModal: React.FC<Props> = ({
           <div className="wf-scroll flex-1 min-h-0 overflow-y-auto px-6 py-5">
             {tab === 'prompts' && (
               <PromptsTab say={say} copyText={copyText} insertText={insertText} />
-            )}
-            {tab === 'favorites' && (
-              <FavoritesTab accounts={accounts} focused={focused} say={say} copyText={copyText}
-                onSelectAccount={onSelectAccount} />
             )}
             {tab === 'export' && (
               <ExportTab focused={focused} say={say} copyText={copyText} insertText={insertText}
@@ -320,125 +315,6 @@ const PromptsTab: React.FC<{
         </div>
       </section>
 
-    </div>
-  );
-};
-
-// ============================================================ 收藏夹页签
-const FavoritesTab: React.FC<{
-  accounts: Account[];
-  focused: Account | null;
-  say: (m: string) => void;
-  copyText: (t: string, l?: string) => void;
-  onSelectAccount: (id: string) => void;
-}> = ({ accounts, focused, say, copyText, onSelectAccount }) => {
-  const [favorites, setFavorites] = useState<FavoriteItem[]>(() => sortFavorites(loadFavorites()));
-  const [query, setQuery] = useState('');
-  const [tagFilter, setTagFilter] = useState('');
-  const [onlyPinned, setOnlyPinned] = useState(false);
-  const [manualTitle, setManualTitle] = useState('');
-  const [manualUrl, setManualUrl] = useState('');
-
-  const persist = (list: FavoriteItem[]) => { const sorted = sortFavorites(list); setFavorites(sorted); saveFavorites(sorted); };
-  const tags = useMemo(() => collectTags(favorites), [favorites]);
-  const visible = useMemo(() => {
-    let list = favorites;
-    if (onlyPinned) list = list.filter((f) => f.pinned);
-    if (tagFilter) list = list.filter((f) => f.tags.includes(tagFilter));
-    return rankBySearch(list, query, (f) => [f.title, f.url, f.excerpt, f.accountName, ...(f.tags ?? [])]);
-  }, [favorites, query, tagFilter, onlyPinned]);
-
-  const addCurrentPage = async () => {
-    if (!focused) { say('没有当前账号'); return; }
-    const page = await window.museDesk.extractPage(focused.id);
-    if (!page) { say('收藏失败：页面未就绪'); return; }
-    persist([{
-      id: newPromptId(), title: page.title || page.url, url: page.url,
-      excerpt: (page.selection || page.text).trim().slice(0, 300),
-      accountId: focused.id, accountName: focused.note?.trim() || focused.name,
-      tags: [], pinned: false, createdAt: Date.now(),
-    }, ...favorites]);
-    say('已收藏当前页面');
-  };
-
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-2 flex-wrap">
-        <h3 className={sectionTitle}>已收藏</h3>
-        <span className={hintCls}>收藏对话页面，置顶的收藏排在最前</span>
-        <span className="flex-1" />
-        <button type="button" className={btnCls} onClick={async () => {
-          const md = ['# AI Pro 收藏夹', '', ...favorites.map((f) =>
-            `- [${f.title}](${f.url})${f.pinned ? '（置顶）' : ''}${f.tags.length ? ` (${f.tags.map((t) => `#${t}`).join(' ')})` : ''}`)].join('\n');
-          const res = await window.museDesk.saveTextFile('ai-pro-favorites.md', md);
-          if (res.ok) say('收藏夹已导出');
-        }}><Download className="w-3.5 h-3.5" />导出</button>
-        <button type="button" className={primaryCls} onClick={() => void addCurrentPage()}>
-          <Heart className="w-3.5 h-3.5" />收藏当前页面
-        </button>
-      </div>
-      <div className="flex gap-2">
-        <input value={manualTitle} onChange={(e) => setManualTitle(e.target.value)} placeholder="手动收藏：标题" className={inputCls} aria-label="收藏标题" />
-        <input value={manualUrl} onChange={(e) => setManualUrl(e.target.value)} placeholder="https://…" className={inputCls} aria-label="收藏链接" />
-        <button type="button" className={btnCls} disabled={!/^https?:\/\//i.test(manualUrl.trim())} onClick={() => {
-          persist([{
-            id: newPromptId(), title: manualTitle.trim() || manualUrl.trim(), url: manualUrl.trim(),
-            excerpt: '', accountId: focused?.id ?? '', accountName: focused?.name ?? '',
-            tags: [], pinned: false, createdAt: Date.now(),
-          }, ...favorites]);
-          setManualTitle(''); setManualUrl(''); say('已添加收藏');
-        }}><Plus className="w-3.5 h-3.5" />添加</button>
-      </div>
-      <div className="flex gap-2 flex-wrap items-center">
-        <label className="flex-1 min-w-[200px] flex items-center gap-2 h-9 px-3 rounded-md bg-[var(--wf-well)]/70">
-          <Search className="w-4 h-4 text-[var(--wf-tertiary)]" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索收藏"
-            className="flex-1 bg-transparent text-[13px] outline-none select-text" aria-label="搜索收藏" />
-        </label>
-        <button type="button" aria-pressed={onlyPinned} className={onlyPinned ? primaryCls : btnCls} onClick={() => setOnlyPinned((v) => !v)}>
-          <Pin className="w-3.5 h-3.5" />只看置顶
-        </button>
-        {tags.map((t) => (
-          <button key={t} type="button" aria-pressed={tagFilter === t} className={tagFilter === t ? primaryCls : btnCls}
-            onClick={() => setTagFilter(tagFilter === t ? '' : t)}>#{t}</button>
-        ))}
-      </div>
-      <div className="space-y-2">
-        {visible.length === 0 && <p className={hintCls}>暂无收藏。打开任意对话页，点「收藏当前页面」。</p>}
-        {visible.map((f) => (
-          <div key={f.id} className="rounded-xl border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-3.5 py-3">
-            <div className="flex items-center gap-2">
-              {f.pinned && <Pin className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--wf-accent)' }} />}
-              <span className="flex-1 min-w-0 text-[14px] font-medium text-[var(--wf-ink)] truncate">{f.title}</span>
-              <span className="text-[11px] text-[var(--wf-tertiary)]">{f.accountName}</span>
-            </div>
-            <p className="mt-1 text-[12px] text-[var(--wf-tertiary)] truncate">{f.url}</p>
-            {f.excerpt && <p className="mt-1 text-[12px] leading-relaxed text-[var(--wf-secondary)] line-clamp-2">{f.excerpt}</p>}
-            <div className="mt-2 flex gap-2 flex-wrap items-center">
-              <button type="button" className={primaryCls} onClick={async () => {
-                const target = accounts.find((a) => a.id === f.accountId) ?? focused;
-                if (target) { onSelectAccount(target.id); await window.museDesk.createTab(target.id, f.url); say('已在新标签页打开'); }
-                else window.museDesk.openExternal(f.url);
-              }}>打开</button>
-              <button type="button" className={btnCls} onClick={() => window.museDesk.openExternal(f.url)}>系统浏览器</button>
-              <button type="button" className={btnCls} onClick={() => copyText(f.url, '链接已复制')}>
-                <Copy className="w-3.5 h-3.5" />复制链接
-              </button>
-              <button type="button" className={btnCls}
-                onClick={() => persist(favorites.map((x) => x.id === f.id ? { ...x, pinned: !x.pinned } : x))}>
-                {f.pinned ? '取消置顶' : '置顶'}
-              </button>
-              <input defaultValue={f.tags.join(' ')} placeholder="标签（空格分隔）" aria-label="收藏标签"
-                className={`${inputCls} !w-[150px] !h-8`}
-                onBlur={(e) => persist(favorites.map((x) => x.id === f.id ? { ...x, tags: parseTags(e.target.value) } : x))} />
-              <button type="button" className={btnCls} aria-label="删除收藏"
-                onClick={() => { if (window.confirm(`删除收藏「${f.title}」？`)) persist(favorites.filter((x) => x.id !== f.id)); }}>
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
     </div>
   );
 };
@@ -885,9 +761,9 @@ export const OnboardingModal: React.FC<{ open: boolean; onClose: () => void }> =
   if (!open) return null;
   const steps = [
     { title: '账号就是好友', body: '左侧「消息」是账号列表，「通讯录」按平台分组。点「添加朋友」可加入 Muse、Hark、ChatGPT、DeepSeek 等 20+ 平台账号，每个账号登录态完全隔离。' },
-    { title: '发现页工具箱', body: '「发现」里有提示词库、收藏夹、对话导出、账号标签/批量操作、网络诊断等工具；群聊编排可让多个账号并行或接力回答同一问题。' },
+    { title: '发现页工具箱', body: '「发现」里有提示词库、对话导出、账号标签/批量操作、网络诊断等工具；群聊编排可让多个账号并行或接力回答同一问题。' },
     { title: '快捷键提速', body: 'Ctrl/Cmd+K 打开命令面板搜一切，Ctrl+1…9 切账号，Ctrl+\\ 双账号分屏，Alt+Shift+M 全局显示/隐藏窗口。' },
-    { title: '数据都在本机', body: '账号、笔记与收藏只存本机；可在设置里加密导出配置，或开启系统工具里的自动备份。祝使用愉快！' },
+    { title: '数据都在本机', body: '账号与笔记只存本机；可在设置里加密导出配置，或开启系统工具里的自动备份。祝使用愉快！' },
   ];
   const current = steps[step];
   const finish = () => { saveShellPrefs({ onboarded: true }); onClose(); };

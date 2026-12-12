@@ -16,7 +16,6 @@ import {
   rankBySearch,
   safeFileName,
   searchScore,
-  sortFavorites,
   summarizePrompt,
   toggleSelection,
   wordCount,
@@ -59,14 +58,6 @@ test('conversation export formats carry title, account, url, body', () => {
   assert.equal(safeFileName('///'), 'ai-pro-export');
 });
 
-test('favorites sort pinned first then newest', () => {
-  const sorted = sortFavorites([
-    { id: 'a', pinned: false, createdAt: 30 },
-    { id: 'b', pinned: true, createdAt: 10 },
-    { id: 'c', pinned: false, createdAt: 20 },
-  ]);
-  assert.deepEqual(sorted.map((f) => f.id), ['b', 'a', 'c']);
-});
 
 test('formatBytes', () => {
   assert.equal(formatBytes(1536), '1.5 KB');

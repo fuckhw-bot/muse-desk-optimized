@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Blocks, CalendarClock, Camera, Columns2, Download,
-  ExternalLink, Heart, Lock, MessageSquareQuote, Minimize2,
+  ExternalLink, Lock, MessageSquareQuote, Minimize2,
   MoonStar, NotebookPen, Pin, Plus, RefreshCw, Search, Settings,
   Share2, Sparkles, SunMoon, Users, Wrench,
 } from 'lucide-react';
@@ -206,7 +206,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ...(onOpenToolbox
         ? [
             { id: 'tb-prompts', label: '提示词库 / 快捷短语', sublabel: '工具箱', icon: <MessageSquareQuote className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('prompts') },
-            { id: 'tb-favorites', label: '收藏夹 / 置顶收藏', sublabel: '工具箱', icon: <Heart className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('favorites') },
             { id: 'tb-export', label: '导出对话 / 截图 / 总结页面', sublabel: '工具箱', icon: <Share2 className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('export') },
             { id: 'tb-accounts', label: '账号标签分组 / 备忘录 / 批量操作 / 登录检查', sublabel: '工具箱', icon: <Users className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('accounts') },
             { id: 'tb-system', label: '网络诊断 / 存储分析 / 自动备份', sublabel: '工具箱', icon: <Wrench className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('system') },

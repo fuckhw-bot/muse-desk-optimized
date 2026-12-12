@@ -1,5 +1,5 @@
 /**
- * Pure logic for the desktop toolbox (prompts / favorites / export /
+ * Pure logic for the desktop toolbox (prompts / export /
  * account tools / system tools). Pruned: gimmick, duplicate and
  * half-baked features were removed rather than kept as dead entries.
  * No Electron / DOM imports so unit tests can load it directly with
@@ -20,17 +20,6 @@ export interface QuickPhrase {
   id: string;
   text: string;
   useCount: number;
-}
-export interface FavoriteItem {
-  id: string;
-  title: string;
-  url: string;
-  excerpt: string;
-  accountId: string;
-  accountName: string;
-  tags: string[];
-  pinned: boolean;
-  createdAt: number;
 }
 
 // ------------------------------------------------------- prompt templates
@@ -155,11 +144,6 @@ export function conversationToText(page: PageExtract, accountName: string, at = 
 export function safeFileName(name: string, fallback = 'ai-pro-export'): string {
   const clean = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
   return clean || fallback;
-}
-
-// -------------------------------------------------------------- favorites
-export function sortFavorites(list: FavoriteItem[]): FavoriteItem[] {
-  return [...list].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt - a.createdAt);
 }
 
 // ------------------------------------------------------------------ bytes

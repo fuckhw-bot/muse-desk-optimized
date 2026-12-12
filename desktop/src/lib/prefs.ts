@@ -4,15 +4,14 @@
  * in the main-process store instead; everything here is shell-local.
  *
  * Pruned features (clipboard history, reminders, usage stats, recent
- * files, sound themes, avatar frames, reading mode, shell language,
- * theme-by-time) left keys behind in older installs: they are deleted
+ * files, favorites, sound themes, avatar frames, reading mode, shell
+ * language, theme-by-time) left keys behind in older installs: they are deleted
  * once on load — clipboard history in particular must not linger as
  * plaintext — and unknown keys in the shell record are ignored.
  */
 import {
   BUILTIN_PHRASES,
   BUILTIN_PROMPTS,
-  type FavoriteItem,
   type PromptTemplate,
   type QuickPhrase,
 } from './features';
@@ -20,7 +19,7 @@ import {
 const PREFIX = 'aipro18:';
 export const PREFS_EVENT = 'aipro-prefs-changed';
 
-const LEGACY_KEYS = ['clipboard', 'reminders', 'usage', 'recentFiles'];
+const LEGACY_KEYS = ['clipboard', 'reminders', 'usage', 'recentFiles', 'favorites'];
 try {
   for (const key of LEGACY_KEYS) localStorage.removeItem(PREFIX + key);
 } catch { /* storage unavailable */ }
@@ -69,10 +68,6 @@ export function loadPhrases(): QuickPhrase[] {
   return seeded;
 }
 export const savePhrases = (list: QuickPhrase[]) => write('phrases', list);
-
-// ----------------------------------------------------------- favorites
-export const loadFavorites = () => read<FavoriteItem[]>('favorites', []);
-export const saveFavorites = (list: FavoriteItem[]) => write('favorites', list);
 
 // ------------------------------------------------------------ find history
 export const loadFindHistory = () => read<string[]>('findHistory', []);
