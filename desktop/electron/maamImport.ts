@@ -96,27 +96,251 @@ function asNum(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
 }
 
+// ------------------------------------------------- tolerant unwrapping
+//
+// Real-world files do not always arrive in the canonical shape: users
+// pick the .maam file in the generic "导入配置 JSON" picker, some
+// exports wrap the payload ({data|payload|bundle|content|result|value:
+// {...}}), stringify nested JSON, use snake_case keys, store accounts
+// as an object map, or export a bare accounts array. All of those must
+// import instead of failing with "缺少 accounts 数组". Unwrapping is
+// structural only — mapping/validation below stays strict (domain
+// filtering, no API keys, caps).
+
+const WRAPPER_KEYS = ['data', 'payload', 'bundle', 'content', 'result', 'value'];
+const STRUCTURAL_KEYS = new Set([
+  'accounts', 'accountCookies', 'account_cookies', 'groupChats',
+  'group_chats', 'proxyPools', 'proxy_pools', 'customProviders',
+  'custom_providers', 'promptTemplates', 'prompt_templates', 'notes',
+  ...WRAPPER_KEYS,
+]);
+const MAX_UNWRAP_DEPTH = 6;
+
+function tryParseJson(text: string): unknown {
+  const t = text.trim();
+  if (!t.startsWith('{') && !t.startsWith('[')) return undefined;
+  try {
+    return JSON.parse(t);
+  } catch {
+    return undefined;
+  }
+}
+
+function snakeToCamel(key: string): string {
+  if (!/^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(key)) return key;
+  return key.replace(/_([a-z0-9])/g, (_m, c: string) => c.toUpperCase());
+}
+
+function firstString(obj: Obj, keys: string[]): string {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'string' && v.trim()) return v;
+  }
+  return '';
+}
+
+/**
+ * True for a `.maam` envelope object, including alternate field names
+ * ({salt, iv, data}). AI Pro's own encrypted backups also use
+ * {salt, iv, data} but carry a `format` marker — never claim those.
+ */
+export function isMaamEnvelopeObj(obj: Obj): boolean {
+  if (obj.magic === MAAM_MAGIC) return true;
+  const format = asStr(obj.format);
+  if (format && format !== MAAM_MAGIC) return false;
+  const salt = firstString(obj, ['saltB64', 'salt_b64', 'salt']);
+  const nonce = firstString(obj, ['nonceB64', 'nonce_b64', 'nonce', 'ivB64', 'iv']);
+  const cipher = firstString(obj, [
+    'ciphertextB64', 'ciphertext_b64', 'ciphertext', 'encryptedData',
+    'encrypted', 'data',
+  ]);
+  if (!salt || !nonce || !cipher) return false;
+  // Require an explicit maam-ish signal beyond bare salt/iv/data so a
+  // random encrypted blob is not misrouted: kdf/cipher naming, the
+  // canonical *B64 field names, or an accountCount hint.
+  return 'saltB64' in obj || 'ciphertextB64' in obj
+    || 'accountCount' in obj || 'account_count' in obj
+    || /pbkdf2/i.test(asStr(obj.kdf))
+    || /aes-?256-?gcm/i.test(asStr(obj.cipher));
+}
+
+function looksLikePayload(obj: Obj): boolean {
+  return 'accounts' in obj || 'accountCookies' in obj
+    || 'account_cookies' in obj || 'groupChats' in obj
+    || 'group_chats' in obj || 'schemaVersion' in obj
+    || 'schema_version' in obj;
+}
+
+/**
+ * Peel wrappers / stringified JSON / bare accounts arrays down to the
+ * envelope or payload object. Returns null when nothing maam-shaped
+ * is inside.
+ */
+export function unwrapMaamValue(value: unknown, depth = 0): Obj | null {
+  if (depth > MAX_UNWRAP_DEPTH) return null;
+  if (typeof value === 'string') {
+    const parsed = tryParseJson(value);
+    return parsed === undefined ? null : unwrapMaamValue(parsed, depth + 1);
+  }
+  if (Array.isArray(value)) {
+    // Bare accounts array export.
+    return value.length && value.every((a) => a && typeof a === 'object')
+      ? { accounts: value }
+      : null;
+  }
+  const obj = asObj(value);
+  if (!Object.keys(obj).length) return null;
+  if (isMaamEnvelopeObj(obj) || looksLikePayload(obj)) return obj;
+  for (const key of WRAPPER_KEYS) {
+    if (key in obj) {
+      const inner = unwrapMaamValue(obj[key], depth + 1);
+      if (inner) return inner;
+    }
+  }
+  return null;
+}
+
+function parseTextToValue(text: string): unknown {
+  const trimmed = (text ?? '').trim();
+  if (!trimmed) return undefined;
+  const parsed = tryParseJson(trimmed);
+  return parsed === undefined ? undefined : parsed;
+}
+
+/** Envelope object inside the text (possibly nested), or null. */
+export function findMaamEnvelope(text: string): Obj | null {
+  const unwrapped = unwrapMaamValue(parseTextToValue(text));
+  return unwrapped && isMaamEnvelopeObj(unwrapped) ? unwrapped : null;
+}
+
 /** True when the text looks like a `.maam` encrypted envelope. */
 export function isMaamEnvelope(text: string): boolean {
-  try {
-    const parsed = asObj(JSON.parse(text.trim()));
-    return parsed.magic === MAAM_MAGIC;
-  } catch {
-    return false;
+  return findMaamEnvelope(text) !== null;
+}
+
+/**
+ * Normalize a payload to canonical camelCase: snake_case keys become
+ * camelCase (recursively, except map keys like "<provider>:<uuid>"),
+ * stringified structural values are parsed, accounts object-maps
+ * become arrays (key supplies uuid/provider when missing).
+ */
+export function normalizeMaamPayload(raw: Obj): Obj {
+  const out: Obj = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const canon = snakeToCamel(key);
+    if (canon === 'accountCookies') {
+      out[canon] = normalizeCookieMap(value);
+    } else if (canon === 'accounts') {
+      out[canon] = normalizeAccounts(value);
+    } else {
+      out[canon] = normalizeValue(value, STRUCTURAL_KEYS.has(key)
+        || STRUCTURAL_KEYS.has(canon));
+    }
   }
+  return out;
+}
+
+function normalizeValue(value: unknown, structural: boolean): unknown {
+  if (typeof value === 'string' && structural) {
+    const parsed = tryParseJson(value);
+    if (parsed !== undefined) return normalizeValue(parsed, true);
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((v) => normalizeValue(v, false));
+  }
+  if (value && typeof value === 'object') {
+    const out: Obj = {};
+    for (const [k, v] of Object.entries(value as Obj)) {
+      const canon = snakeToCamel(k);
+      out[canon] = normalizeValue(v, STRUCTURAL_KEYS.has(k)
+        || STRUCTURAL_KEYS.has(canon));
+    }
+    return out;
+  }
+  return value;
+}
+
+function normalizeCookieMap(value: unknown): Obj {
+  let map = value;
+  if (typeof map === 'string') map = tryParseJson(map);
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(asObj(map))) {
+    // Keys are "<providerId>:<uuid>" — preserve verbatim.
+    let list = v;
+    if (typeof list === 'string') list = tryParseJson(list);
+    out[k] = Array.isArray(list)
+      ? list.map((c) => normalizeValue(c, false))
+      : list;
+  }
+  return out;
+}
+
+function normalizeAccounts(value: unknown): unknown[] {
+  let v = value;
+  if (typeof v === 'string') v = tryParseJson(v);
+  if (Array.isArray(v)) {
+    return v.map((a) => normalizeAccount(a, ''));
+  }
+  if (v && typeof v === 'object') {
+    // Object map: {"<uuid>": {...}} or {"<provider>:<uuid>": {...}}.
+    return Object.entries(v as Obj).map(([key, a]) =>
+      normalizeAccount(a, key));
+  }
+  return [];
+}
+
+function normalizeAccount(raw: unknown, mapKey: string): unknown {
+  let a = raw;
+  if (typeof a === 'string') a = tryParseJson(a);
+  const obj = asObj(normalizeValue(a, false));
+  if (!Object.keys(obj).length) return raw;
+  if (!asStr(obj.uuid) && asStr(obj.id)) obj.uuid = obj.id;
+  if (!asStr(obj.alias) && asStr(obj.name)) obj.alias = obj.name;
+  if (!asStr(obj.providerId) && asStr(obj.provider)) {
+    obj.providerId = obj.provider;
+  }
+  if (mapKey) {
+    const sep = mapKey.indexOf(':');
+    if (sep > 0) {
+      if (!asStr(obj.providerId)) obj.providerId = mapKey.slice(0, sep);
+      if (!asStr(obj.uuid)) obj.uuid = mapKey.slice(sep + 1);
+    } else if (!asStr(obj.uuid)) {
+      obj.uuid = mapKey;
+    }
+  }
+  return obj;
+}
+
+/** Unwrapped + normalized plain payload, or null if not maam-shaped. */
+export function unwrapMaamPlain(text: string): Obj | null {
+  const unwrapped = unwrapMaamValue(parseTextToValue(text));
+  if (!unwrapped || isMaamEnvelopeObj(unwrapped)) return null;
+  return normalizeMaamPayload(unwrapped);
 }
 
 /** True when plain JSON is a 叠号 payload / accounts.json store shape. */
 export function isMaamPlainPayload(text: string): boolean {
-  try {
-    const parsed = asObj(JSON.parse(text.trim()));
-    const accounts = asArr(parsed.accounts);
-    return accounts.some((a) => typeof asObj(a).providerId === 'string')
-      || (Array.isArray(parsed.groupChats) && accounts.length === 0
-        && 'schemaVersion' in parsed);
-  } catch {
-    return false;
-  }
+  const payload = unwrapMaamPlain(text);
+  if (!payload) return false;
+  const accounts = asArr(payload.accounts);
+  return accounts.some((a) => typeof asObj(a).providerId === 'string'
+      && asStr(asObj(a).providerId).trim() !== '')
+    || (Array.isArray(payload.groupChats) && accounts.length === 0
+      && 'schemaVersion' in payload)
+    || (Object.keys(asObj(payload.accountCookies)).length > 0
+      && accounts.length > 0);
+}
+
+/**
+ * Classify import text for routing: 'envelope' (.maam encrypted),
+ * 'plain' (叠号明文）, or null (not 叠号 — e.g. AI Pro config, whose
+ * accounts carry platform/id instead of providerId).
+ */
+export function classifyMaamInput(text: string): 'envelope' | 'plain' | null {
+  if (isMaamEnvelope(text)) return 'envelope';
+  if (isMaamPlainPayload(text)) return 'plain';
+  return null;
 }
 
 function validatePassphrase(raw: string): string {
@@ -138,35 +362,57 @@ function pbkdf2Async(
   });
 }
 
-/** Decrypt a `.maam` envelope to its payload object. */
+/** Base64 or base64url (padding optional) to Buffer; empty on junk. */
+function decodeBase64Loose(raw: string): Buffer {
+  const clean = raw.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!clean || !/^[A-Za-z0-9+/]+={0,2}$/.test(clean)) return Buffer.alloc(0);
+  const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+  return Buffer.from(padded, 'base64');
+}
+
+function algoName(v: unknown): string {
+  return asStr(v).toLowerCase().replace(/[-_\s]/g, '');
+}
+
+/** Decrypt a `.maam` envelope to its normalized payload object. */
 export async function decryptMaamBundle(
   text: string, passphrase: string
 ): Promise<Obj> {
-  const pass = validatePassphrase(passphrase);
   const trimmed = (text ?? '').trim();
   if (!trimmed) throw new Error('叠号备份内容不能为空');
   if (Buffer.byteLength(trimmed, 'utf-8') > MAX_TEXT_BYTES) {
     throw new Error('叠号备份文件过大（超过 16MB）');
   }
-  let env: Obj;
-  try {
-    env = asObj(JSON.parse(trimmed));
-  } catch {
-    throw new Error('叠号备份格式无效，请确认使用 .maam 加密文件');
+  const env = findMaamEnvelope(trimmed);
+  if (!env) {
+    throw new Error(
+      '未识别为叠号 .maam 加密备份：请确认选择的是叠号导出的 .maam 文件，'
+      + '并在上方填入叠号的同步口令后用「从叠号导入」'
+    );
   }
-  if (env.magic !== MAAM_MAGIC || env.version !== 1) {
+  const pass = validatePassphrase(passphrase);
+  const version = env.version;
+  if (version !== undefined && version !== 1 && version !== '1') {
     throw new Error('不支持的叠号备份版本');
   }
-  if (env.cipher !== 'aes-256-gcm' || env.kdf !== 'pbkdf2-sha256') {
+  if ((env.cipher !== undefined && algoName(env.cipher) !== 'aes256gcm')
+    || (env.kdf !== undefined && !algoName(env.kdf).startsWith('pbkdf2sha256'))) {
     throw new Error('不支持的叠号加密算法');
   }
-  const iterations = asNum(env.iterations);
+  const iterations = asNum(env.iterations)
+    || asNum(env.iterationCount) || asNum(env.kdfIterations)
+    || asNum(env.rounds) || 120_000;
   if (iterations < 10_000 || iterations > 1_000_000) {
     throw new Error('叠号备份加密参数无效');
   }
-  const salt = Buffer.from(asStr(env.saltB64).trim(), 'base64');
-  const nonce = Buffer.from(asStr(env.nonceB64).trim(), 'base64');
-  const raw = Buffer.from(asStr(env.ciphertextB64).trim(), 'base64');
+  const salt = decodeBase64Loose(
+    firstString(env, ['saltB64', 'salt_b64', 'salt']));
+  const nonce = decodeBase64Loose(
+    firstString(env, ['nonceB64', 'nonce_b64', 'nonce', 'ivB64', 'iv']));
+  const raw = decodeBase64Loose(firstString(env, [
+    'ciphertextB64', 'ciphertext_b64', 'ciphertext', 'encryptedData',
+    'encrypted', 'data',
+  ]));
   if (salt.length < 8 || nonce.length !== 12 || raw.length <= 16) {
     throw new Error('叠号备份数据损坏');
   }
@@ -182,11 +428,11 @@ export async function decryptMaamBundle(
   } catch {
     throw new Error('叠号同步口令错误或备份文件已损坏');
   }
-  try {
-    return asObj(JSON.parse(plain));
-  } catch {
+  const payload = unwrapMaamValue(parseTextToValue(plain));
+  if (!payload || isMaamEnvelopeObj(payload)) {
     throw new Error('叠号备份内容解析失败');
   }
+  return normalizeMaamPayload(payload);
 }
 
 /**
@@ -229,16 +475,21 @@ export function parseMaamPlain(text: string): Obj {
   if (Buffer.byteLength(trimmed, 'utf-8') > MAX_TEXT_BYTES) {
     throw new Error('叠号导出文件过大（超过 16MB）');
   }
-  let parsed: Obj;
-  try {
-    parsed = asObj(JSON.parse(trimmed));
-  } catch {
-    throw new Error('不是有效的叠号明文导出 JSON');
+  if (isMaamEnvelope(trimmed)) {
+    throw new Error(
+      '这是叠号加密备份（.maam）：请先在上方填入叠号的同步口令，'
+      + '再用「从叠号导入」选择该文件'
+    );
   }
-  if (!Array.isArray(parsed.accounts)) {
-    throw new Error('叠号导出中缺少 accounts 数组');
+  const payload = unwrapMaamPlain(trimmed);
+  if (!payload || !Array.isArray(payload.accounts)) {
+    throw new Error(
+      '未识别为叠号导出（缺少 accounts 账号列表）：请确认文件是叠号导出的 '
+      + '.maam 加密备份（需填同步口令）或明文 JSON，并用「从叠号导入」；'
+      + '若是 AI Pro 配置文件，请用「导入配置 JSON」'
+    );
   }
-  return parsed;
+  return payload;
 }
 
 // ------------------------------------------------------------ mapping
@@ -303,7 +554,8 @@ function poolProxy(pool: Obj): { url: string; unsupported: number } {
     const protocol = asStr(node.protocol).toLowerCase();
     const outbound = asObj(node.outbound);
     const server = asStr(node.server) || asStr(outbound.server);
-    const port = asNum(node.port) || asNum(outbound.server_port);
+    const port = asNum(node.port) || asNum(outbound.serverPort)
+      || asNum(outbound.server_port);
     if (!['http', 'https', 'socks5', 'socks', 'socks4'].includes(protocol)
       || !server || !port) {
       unsupported += 1;
@@ -429,8 +681,12 @@ function groupToNote(
 
 /** Map a decrypted/plain 叠号 payload into AI Pro import data. Pure. */
 export function mapMaamPayload(
-  payload: Obj, now = Date.now()
+  rawPayload: Obj, now = Date.now()
 ): MaamMappedImport {
+  // Tolerate direct callers handing snake_case / wrapped shapes.
+  const unwrapped = unwrapMaamValue(rawPayload);
+  const payload = normalizeMaamPayload(
+    unwrapped && !isMaamEnvelopeObj(unwrapped) ? unwrapped : rawPayload);
   const warnings: string[] = [];
   const accounts: Account[] = [];
   const cookiesByAccountId: Record<string, ParsedCookie[]> = {};
@@ -519,7 +775,10 @@ export function mapMaamPayload(
     };
     accounts.push(account);
 
-    const rawCookies = asArr(accountCookies[`${providerId}:${uuid}`]);
+    const rawCookies = asArr(
+      accountCookies[`${providerId}:${uuid}`]
+      ?? accountCookies[`${providerId}_${uuid}`]
+      ?? accountCookies[uuid]);
     if (rawCookies.length) {
       const mappedCookies = mapCookies(rawCookies, platform, url, nowSec);
       skippedCookies += mappedCookies.skipped;

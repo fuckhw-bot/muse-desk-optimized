@@ -25,10 +25,15 @@ public class BootReceiver extends BroadcastReceiver {
                 && !"android.intent.action.QUICKBOOT_POWERON".equals(action)) {
             return;
         }
-        if (KeepAliveService.level(context) == KeepAliveService.LEVEL_OFF) {
-            return;
+        try {
+            if (KeepAliveService.level(context)
+                    == KeepAliveService.LEVEL_OFF) {
+                return;
+            }
+            if (!KeepAliveService.bootEnabled(context)) return;
+            KeepAliveService.apply(context, 0);
+        } catch (Throwable t) {
+            CrashGuard.record(context, "boot-receiver", t);
         }
-        if (!KeepAliveService.bootEnabled(context)) return;
-        KeepAliveService.apply(context, 0);
     }
 }

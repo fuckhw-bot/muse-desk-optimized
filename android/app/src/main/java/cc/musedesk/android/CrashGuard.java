@@ -1,0 +1,197 @@
+package cc.musedesk.android;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
+/**
+ * Crash guard + safe-mode fallback (1.9.2, after 1.9.1 "crash on
+ * open" reports with no logcat available):
+ *
+ *  - An uncaught-exception handler writes the stack trace to
+ *    files/crash.log (capped) and flags the crash before delegating
+ *    to the system handler, so the next launch knows.
+ *  - Startup sets a "startup incomplete" marker (committed
+ *    synchronously) that is only cleared a few seconds after the UI
+ *    is up. If the process dies in that window — crash in restore /
+ *    keepalive / WebView creation / auto-sync — the next launch
+ *    enters safe mode: message list only, skipping session restore,
+ *    keepalive FGS, auto-sync, deep link and onboarding, with the
+ *    crash log shown for copying. That breaks crash-on-open loops
+ *    instead of bricking the app until data is cleared.
+ *  - Non-essential startup steps are individually guarded by the
+ *    caller via record() so one bad step cannot take down onCreate.
+ */
+final class CrashGuard {
+    private CrashGuard() { }
+
+    private static final String PREFS = "mh_settings";
+    private static final String KEY_STARTUP_INCOMPLETE =
+            "crashGuardStartupIncomplete";
+    private static final String KEY_CRASHED = "crashGuardCrashed";
+    private static final int MAX_LOG_BYTES = 64 * 1024;
+    private static boolean handlerInstalled;
+    /** Once startup completed in this process, recreate() (theme/font)
+     *  must not be mistaken for a crashed previous launch. */
+    private static volatile boolean completedInProcess;
+
+    /** Pure decision, unit-tested: safe mode after a crashed or
+     *  never-completed previous startup. */
+    static boolean shouldEnterSafeMode(boolean startupIncomplete,
+                                       boolean crashedLastRun) {
+        return startupIncomplete || crashedLastRun;
+    }
+
+    /** Pure formatting, unit-tested: header + capped stack trace. */
+    static String formatCrash(String where, String threadName,
+                              Throwable t, String version, int sdk,
+                              long timeMs) {
+        StringWriter sw = new StringWriter();
+        if (t != null) t.printStackTrace(new PrintWriter(sw));
+        String trace = sw.toString();
+        if (trace.length() > 16_000) {
+            trace = trace.substring(0, 16_000) + "\n...(truncated)";
+        }
+        String when = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                Locale.ROOT).format(new Date(timeMs));
+        return "==== AI Pro " + version + " crash " + when
+                + " sdk=" + sdk + " where=" + where
+                + " thread=" + threadName + " ====\n" + trace + "\n";
+    }
+
+    static synchronized void install(Context ctx, String version) {
+        if (handlerInstalled) return;
+        handlerInstalled = true;
+        final Context app = ctx.getApplicationContext();
+        final Thread.UncaughtExceptionHandler previous =
+                Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, t) -> {
+            try {
+                record(app, "uncaught", t, version);
+                prefs(app).edit().putBoolean(KEY_CRASHED, true).commit();
+            } catch (Throwable ignored) { }
+            if (previous != null) {
+                previous.uncaughtException(thread, t);
+            } else {
+                android.os.Process.killProcess(android.os.Process.myPid());
+                System.exit(10);
+            }
+        });
+    }
+
+    /**
+     * Call first in onCreate. Returns true when this launch should
+     * run in safe mode. Marks startup incomplete until
+     * markStartupComplete() (call delayed, after restore window).
+     */
+    static boolean beginStartup(Context ctx) {
+        if (completedInProcess) return false;
+        SharedPreferences p = prefs(ctx);
+        boolean safe = shouldEnterSafeMode(
+                boolPref(p, KEY_STARTUP_INCOMPLETE),
+                boolPref(p, KEY_CRASHED));
+        // commit(), not apply(): the marker must survive a crash
+        // milliseconds later.
+        p.edit().putBoolean(KEY_STARTUP_INCOMPLETE, true).commit();
+        return safe;
+    }
+
+    static void markStartupComplete(Context ctx) {
+        completedInProcess = true;
+        try {
+            prefs(ctx).edit()
+                    .putBoolean(KEY_STARTUP_INCOMPLETE, false)
+                    .putBoolean(KEY_CRASHED, false)
+                    .apply();
+        } catch (Throwable ignored) { }
+    }
+
+    /** User chose retry from the safe-mode screen. */
+    static void clearFlags(Context ctx) {
+        completedInProcess = false;
+        try {
+            prefs(ctx).edit()
+                    .putBoolean(KEY_STARTUP_INCOMPLETE, false)
+                    .putBoolean(KEY_CRASHED, false)
+                    .commit();
+        } catch (Throwable ignored) { }
+    }
+
+    static void record(Context ctx, String where, Throwable t) {
+        record(ctx, where, t, "");
+    }
+
+    static synchronized void record(Context ctx, String where,
+                                    Throwable t, String version) {
+        try {
+            File f = new File(ctx.getFilesDir(), "crash.log");
+            String entry = formatCrash(where,
+                    Thread.currentThread().getName(), t, version,
+                    Build.VERSION.SDK_INT, System.currentTimeMillis());
+            String existing = "";
+            if (f.exists() && f.length() < MAX_LOG_BYTES) {
+                try (FileInputStream in = new FileInputStream(f)) {
+                    byte[] buf = new byte[(int) f.length()];
+                    int n = in.read(buf);
+                    if (n > 0) {
+                        existing = new String(buf, 0, n,
+                                StandardCharsets.UTF_8);
+                    }
+                }
+            }
+            String combined = existing + entry;
+            if (combined.length() > MAX_LOG_BYTES) {
+                combined = combined.substring(
+                        combined.length() - MAX_LOG_BYTES);
+            }
+            try (FileOutputStream out = new FileOutputStream(f)) {
+                out.write(combined.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** Last chunk of crash.log for display/copy, "" when none. */
+    static String readLogTail(Context ctx, int maxChars) {
+        try {
+            File f = new File(ctx.getFilesDir(), "crash.log");
+            if (!f.exists()) return "";
+            try (FileInputStream in = new FileInputStream(f)) {
+                byte[] buf = new byte[(int) Math.min(f.length(),
+                        MAX_LOG_BYTES)];
+                int n = in.read(buf);
+                if (n <= 0) return "";
+                String text = new String(buf, 0, n,
+                        StandardCharsets.UTF_8);
+                return text.length() > maxChars
+                        ? text.substring(text.length() - maxChars) : text;
+            }
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    /** Type-safe boolean read: a wrong-typed stored value (upgrade /
+     *  sync corruption) must not ClassCastException-crash startup. */
+    private static boolean boolPref(SharedPreferences p, String key) {
+        try {
+            Object v = p.getAll().get(key);
+            return v instanceof Boolean && (Boolean) v;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+}

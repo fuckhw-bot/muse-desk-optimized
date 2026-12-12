@@ -665,6 +665,117 @@ public class PureLogicTest {
         check("maam vmess proxy unusable",
                 MaamImport.isUsableProxy("vmess://node"), false);
 
+
+        // ---- 1.9.2 maam tolerant shapes ----
+        String snake = "{\"schema_version\":1,\"accounts\":["
+                + "{\"provider_id\":\"muse\",\"uuid\":\"u-9\","
+                + "\"alias\":\"A\",\"proxy_url\":\"http://127.0.0.1:8080\"}],"
+                + "\"account_cookies\":{\"muse:u-9\":[{\"name\":\"sid\","
+                + "\"value\":\"v\",\"domain\":\".muse.ai\","
+                + "\"http_only\":true,\"same_site\":\"lax\","
+                + "\"max_age_secs\":60}]},"
+                + "\"group_chats\":[{\"id\":\"g1\",\"name\":\"G\","
+                + "\"shared_context\":\"ctx\"}],"
+                + "\"prompt_templates\":[{\"id\":\"p1\",\"title\":\"T\","
+                + "\"content\":\"C\"}]}";
+        check("maam snake looksLike", MaamImport.looksLikeMaam(snake), true);
+        String snakeOut = MaamImport.resolvePayloadJson(snake, "");
+        check("maam snake providerId",
+                snakeOut.contains("\"providerId\":\"muse\""), true);
+        check("maam snake cookies camel",
+                snakeOut.contains("\"accountCookies\"")
+                        && snakeOut.contains("\"httpOnly\":true")
+                        && snakeOut.contains("\"maxAgeSecs\":60"), true);
+        check("maam snake groups/prompts camel",
+                snakeOut.contains("\"groupChats\"")
+                        && snakeOut.contains("\"promptTemplates\""), true);
+        for (String key : new String[]{"data", "payload", "bundle",
+                "content", "result", "value"}) {
+            String wrapped = "{\"" + key + "\":" + snake + "}";
+            check("maam wrapper " + key,
+                    MaamImport.resolvePayloadJson(wrapped, "")
+                            .contains("\"providerId\":\"muse\""), true);
+        }
+        String stringified = "{\"data\":\""
+                + snake.replace("\\", "\\\\").replace("\"", "\\\"")
+                + "\"}";
+        check("maam stringified payload",
+                MaamImport.resolvePayloadJson(stringified, "")
+                        .contains("\"providerId\":\"muse\""), true);
+        String rootArray = "[{\"providerId\":\"muse\",\"uuid\":\"u-1\"},"
+                + "{\"provider_id\":\"hark\",\"uuid\":\"u-2\"}]";
+        check("maam root array",
+                MaamImport.resolvePayloadJson(rootArray, "")
+                        .contains("\"providerId\":\"hark\""), true);
+        String mapShape = "{\"accounts\":{\"muse:u-1\":{\"alias\":\"A\"},"
+                + "\"u-2\":{\"providerId\":\"hark\",\"alias\":\"B\"}}}";
+        String mapOut = MaamImport.resolvePayloadJson(mapShape, "");
+        check("maam accounts map",
+                mapOut.contains("\"providerId\":\"muse\"")
+                        && mapOut.contains("\"uuid\":\"u-1\"")
+                        && mapOut.contains("\"uuid\":\"u-2\""), true);
+        // AI Pro own shapes must not be claimed as maam.
+        check("maam ai-pro config not claimed",
+                MaamImport.looksLikeMaam("{\"accounts\":[{\"id\":\"a1\","
+                        + "\"platform\":\"muse\",\"name\":\"M\"}]}"), false);
+        check("maam ai-pro encrypted backup not claimed",
+                MaamImport.looksLikeMaam("{\"format\":\"mh-encrypted-"
+                        + "backup\",\"salt\":\"AAAA\",\"iv\":\"BBBB\","
+                        + "\"data\":\"CCCC\"}"), false);
+        // Envelope variants: nested + alternate names + base64url.
+        try {
+            String[] f = MaamImport.encryptForFixture(
+                    "{\"accounts\":[{\"provider_id\":\"muse\","
+                            + "\"uuid\":\"u-7\"}]}", "pass1234");
+            String urlSalt = f[0].replace('+', '-').replace('/', '_')
+                    .replace("=", "");
+            String urlNonce = f[1].replace('+', '-').replace('/', '_')
+                    .replace("=", "");
+            String urlData = f[2].replace('+', '-').replace('/', '_')
+                    .replace("=", "");
+            String altEnv = "{\"data\":{\"salt\":\"" + urlSalt
+                    + "\",\"iv\":\"" + urlNonce + "\",\"data\":\""
+                    + urlData + "\",\"iterations\":120000,"
+                    + "\"accountCount\":1}}";
+            check("maam nested alt envelope base64url",
+                    MaamImport.resolvePayloadJson(altEnv, "pass1234")
+                            .contains("\"providerId\":\"muse\""), true);
+            String magicEnv = "{\"magic\":\"MAAM_SYNC\",\"version\":1,"
+                    + "\"kdf\":\"pbkdf2-sha256\",\"iterations\":120000,"
+                    + "\"cipher\":\"aes-256-gcm\",\"saltB64\":\"" + f[0]
+                    + "\",\"nonceB64\":\"" + f[1]
+                    + "\",\"ciphertextB64\":\"" + f[2] + "\"}";
+            check("maam canonical envelope resolve",
+                    MaamImport.resolvePayloadJson(
+                            "{\"payload\":" + magicEnv + "}", "pass1234")
+                            .contains("\"uuid\":\"u-7\""), true);
+        } catch (Exception e) {
+            check("maam envelope variants", "threw " + e, "ok");
+        }
+        boolean maamGuideThrew = false;
+        try {
+            MaamImport.resolvePayloadJson("{\"nope\":1}", "");
+        } catch (IllegalArgumentException e) {
+            maamGuideThrew = e.getMessage() != null
+                    && e.getMessage().contains("从叠号导入");
+        }
+        check("maam error guides to import entry", maamGuideThrew, true);
+
+        // ---- 1.9.2 CrashGuard pure logic ----
+        check("crash safe mode incomplete",
+                CrashGuard.shouldEnterSafeMode(true, false), true);
+        check("crash safe mode crashed",
+                CrashGuard.shouldEnterSafeMode(false, true), true);
+        check("crash safe mode clean",
+                CrashGuard.shouldEnterSafeMode(false, false), false);
+        String crashText = CrashGuard.formatCrash("onCreate", "main",
+                new IllegalStateException("boom-test"), "1.9.2", 34,
+                1700000000000L);
+        check("crash format header+trace",
+                crashText.contains("AI Pro 1.9.2")
+                        && crashText.contains("where=onCreate")
+                        && crashText.contains("boom-test"), true);
+
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }

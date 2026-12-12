@@ -148,7 +148,7 @@ function specEncrypt(payload, passphrase) {
     ciphertextB64: data.toString('base64'),
     createdAtMs: payload.exportedAtMs,
     sourcePlatform: payload.sourcePlatform,
-    accountCount: payload.accounts.length,
+    accountCount: payload.accounts?.length ?? 0,
   });
 }
 
@@ -257,4 +257,160 @@ test('maam plain export parse + mapping (accounts.json shape)', () => {
     ]
   );
   assert.throws(() => parseMaamPlain('{"nope":1}'), /accounts/);
+});
+
+// ---- 1.9.2: tolerant shapes (user picked .maam in generic import,
+// nested wrappers, snake_case, maps, stringified JSON, alt envelope)
+
+import { classifyMaamInput } from '../electron/maamImport.ts';
+
+test('maam classify: envelope/plain/ai-pro-config', () => {
+  assert.equal(classifyMaamInput(specEncrypt(fixturePayload(), 'pass1234')),
+    'envelope');
+  assert.equal(classifyMaamInput(JSON.stringify(fixturePayload())), 'plain');
+  // AI Pro own config (platform/id accounts) must NOT be claimed.
+  assert.equal(classifyMaamInput(JSON.stringify({
+    accounts: [{ id: 'a1', platform: 'muse', name: 'Muse 1' }],
+    settings: {},
+  })), null);
+  // AI Pro own encrypted backup {format,salt,iv,data} must NOT be claimed.
+  assert.equal(classifyMaamInput(JSON.stringify({
+    format: 'mh-encrypted-backup', version: 1,
+    kdf: 'pbkdf2-sha256-120k', salt: 'AAAA', iv: 'BBBB', data: 'CCCC',
+  })), null);
+  assert.equal(classifyMaamInput('not json'), null);
+});
+
+test('maam nested wrappers + stringified payload', () => {
+  const payload = fixturePayload();
+  for (const key of ['data', 'payload', 'bundle', 'content', 'result', 'value']) {
+    const text = JSON.stringify({ [key]: payload });
+    assert.equal(isMaamPlainPayload(text), true, key);
+    assert.equal(parseMaamPlain(text).accounts.length, 4, key);
+  }
+  const stringified = JSON.stringify({
+    data: JSON.stringify({ payload: JSON.stringify(payload) }),
+  });
+  assert.equal(mapMaamPayload(parseMaamPlain(stringified)).accounts.length, 3);
+  // stringified structural fields inside payload
+  const inner = {
+    accounts: JSON.stringify(payload.accounts),
+    accountCookies: JSON.stringify(payload.accountCookies),
+    groupChats: JSON.stringify(payload.groupChats),
+    customProviders: payload.customProviders,
+    proxyPools: payload.proxyPools,
+  };
+  const mapped = mapMaamPayload(parseMaamPlain(JSON.stringify(inner)));
+  assert.equal(mapped.accounts.length, 3);
+  assert.equal(mapped.groupsImported, 1);
+  assert.ok(Object.keys(mapped.cookiesByAccountId).length >= 1);
+});
+
+test('maam root array = accounts; accounts object map', () => {
+  const arr = [
+    { providerId: 'muse', uuid: 'u-1', alias: 'A' },
+    { provider_id: 'hark', uuid: 'u-2', alias: 'B' },
+  ];
+  assert.equal(isMaamPlainPayload(JSON.stringify(arr)), true);
+  assert.equal(
+    mapMaamPayload(parseMaamPlain(JSON.stringify(arr))).accounts.length, 2);
+  const mapShape = {
+    accounts: {
+      'muse:u-1': { alias: 'A' },
+      'u-2': { providerId: 'hark', alias: 'B' },
+    },
+  };
+  const mapped = mapMaamPayload(parseMaamPlain(JSON.stringify(mapShape)));
+  assert.deepEqual(mapped.accounts.map((a) => a.id),
+    ['maam-muse-u-1', 'maam-hark-u-2']);
+});
+
+test('maam snake_case payload maps fully', () => {
+  const snake = {
+    schema_version: 1,
+    accounts: [{
+      provider_id: 'muse', uuid: 'u-9', alias: '蛇形号',
+      proxy_url: 'http://127.0.0.1:8080', avatar_url: 'https://e.com/a.png',
+      quota_text: '剩余 50%', created_at_ms: 5,
+    }, {
+      provider_id: 'custom-x', uuid: 'u-10', alias: 'X',
+    }],
+    account_cookies: {
+      'muse:u-9': [{
+        name: 'sid', value: 'v', domain: '.muse.ai', path: '/',
+        secure: true, http_only: true, same_site: 'lax', max_age_secs: 60,
+      }],
+    },
+    group_chats: [{
+      id: 'g1', name: '群', shared_context: 'ctx',
+      members: [{ provider_id: 'muse', uuid: 'u-9' }],
+      messages: [{ role: 'user', sender_name: '我', content: 'hi' }],
+    }],
+    custom_providers: [{ id: 'custom-x', entry_url: 'https://x.example.com' }],
+    prompt_templates: [{ id: 'p1', title: 'T', content: 'C' }],
+    proxy_pools: [],
+    notes: [{ id: 'n1', title: 'N', content: 'body', created_at_ms: 1 }],
+  };
+  const text = JSON.stringify(snake);
+  assert.equal(classifyMaamInput(text), 'plain');
+  const mapped = mapMaamPayload(parseMaamPlain(text), 1700000100000);
+  assert.equal(mapped.accounts.length, 2);
+  assert.equal(mapped.accounts[0].proxyUrl, 'http://127.0.0.1:8080');
+  assert.equal(mapped.accounts[0].quotaLabel, '剩余 50%');
+  assert.equal(mapped.accounts[1].url, 'https://x.example.com');
+  const cookies = mapped.cookiesByAccountId['maam-muse-u-9'];
+  assert.equal(cookies.length, 1);
+  assert.equal(cookies[0].httpOnly, true);
+  assert.equal(cookies[0].sameSite, 'lax');
+  assert.equal(mapped.groupsImported, 1);
+  assert.equal(mapped.prompts.length, 1);
+});
+
+test('maam envelope variants: nested, base64url, alt field names', async () => {
+  const payload = fixturePayload();
+  const env = JSON.parse(specEncrypt(payload, 'pass1234'));
+  // nested envelope
+  const nested = JSON.stringify({ data: { bundle: env } });
+  assert.equal(isMaamEnvelope(nested), true);
+  assert.equal((await decryptMaamBundle(nested, 'pass1234')).accounts.length, 4);
+  // stringified envelope
+  const strEnv = JSON.stringify({ payload: JSON.stringify(env) });
+  assert.equal((await decryptMaamBundle(strEnv, 'pass1234')).accounts.length, 4);
+  // base64url without padding
+  const b64url = (s) => s.replace(/\+/g, '-').replace(/\//g, '_')
+    .replace(/=+$/, '');
+  const urlEnv = {
+    ...env,
+    saltB64: b64url(env.saltB64),
+    nonceB64: b64url(env.nonceB64),
+    ciphertextB64: b64url(env.ciphertextB64),
+  };
+  assert.equal(
+    (await decryptMaamBundle(JSON.stringify(urlEnv), 'pass1234'))
+      .accounts.length, 4);
+  // alternate field names {salt, iv, data}, no magic/version/cipher/kdf
+  const alt = {
+    salt: env.saltB64, iv: env.nonceB64, data: env.ciphertextB64,
+    iterations: env.iterations, accountCount: 4,
+  };
+  assert.equal(classifyMaamInput(JSON.stringify(alt)), 'envelope');
+  assert.equal(
+    (await decryptMaamBundle(JSON.stringify(alt), 'pass1234'))
+      .accounts.length, 4);
+  // decrypted plaintext itself wrapped + snake_case
+  const wrappedPlain = specEncrypt(
+    { exportedAtMs: 1, sourcePlatform: 'x',
+      data: { accounts: [{ provider_id: 'muse', uuid: 'u-1' }] } },
+    'pass1234');
+  const dec = await decryptMaamBundle(wrappedPlain, 'pass1234');
+  assert.equal(dec.accounts[0].providerId, 'muse');
+});
+
+test('maam error messages guide to 从叠号导入 / 口令', async () => {
+  assert.throws(() => parseMaamPlain('{"nope":1}'), /从叠号导入/);
+  assert.throws(() => parseMaamPlain('{"nope":1}'), /同步口令/);
+  const env = specEncrypt(fixturePayload(), 'pass1234');
+  assert.throws(() => parseMaamPlain(env), /同步口令/);
+  await assert.rejects(decryptMaamBundle('{"accounts":[]}', 'pass1234'),
+    /从叠号导入/);
 });

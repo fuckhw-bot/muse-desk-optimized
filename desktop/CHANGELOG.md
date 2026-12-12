@@ -1,5 +1,11 @@
 # MuseDesk Changelog
 
+## 1.9.2（叠号导入修复 + 安卓启动崩溃防护）
+
+- 修复叠号导入报「配置文件中缺少 accounts 数组」：根因是 .maam 文件被「导入配置 JSON」（通用覆盖导入）处理而非叠号增量合并。现在通用导入（桌面「导入配置 JSON」/加密导入、安卓「导入加密备份」）自动识别叠号 .maam 信封与明文载荷并路由到增量合并（密码框即叠号同步口令），确认文案按合并而非覆盖；选错按钮不再报错。
+- 导入形状容错（桌面+安卓一致）：嵌套包装 {data|payload|bundle|content|result|value:{...}}、字符串化 JSON、根数组=账号列表、snake_case 键（account_cookies/group_chats/proxy_pools/custom_providers/prompt_templates/provider_id 等）、accounts 对象表、嵌套信封、base64url、信封替代字段名（salt/iv/data）。AI Pro 自有配置与加密备份（format 标记）不会被误认。错误文案引导用「从叠号导入」并填同步口令。
+- 安卓启动崩溃防护：未捕获异常写入 files/crash.log；启动未完成标记（同步提交）+ 上次崩溃标记使下次启动进入安全模式（跳过会话恢复/保活/自动同步/深链/引导，展示并可复制崩溃日志），打破闪退循环；onCreate 失败有安全模式兜底界面（清除启动状态重试，不删账号数据）；非必要启动步骤逐个隔离；启动路径 prefs 类型安全读取（旧版/同步写坏类型不再 ClassCastException 闪退）；WebView 能力探测与恢复创建加防护；保活服务 onStartCommand 先无条件进入前台再处理停止/关闭，避免 ForegroundServiceDidNotStartInTimeException 强杀；BootReceiver 加防护。
+
 ## 1.9.1（额度原生直连 + Hark Cookie 导入引导）
 
 - 额度改原生协议直连优先：主进程用账号隔离分区的 Cookie 直连平台用量接口——Muse（首页取前 12 个 /_next/static/*.js、提取 fetchSubscriptionAction 的 createServerReference id、POST next-action 解析 RSC subscription.usage）、Hark（app.hark.com/api/auth/get-session + /api/billing/summary 每日/额度池）、ChatGPT（/api/auth/session + backend-api 候选）；页面探针降为兜底。诊断显示来源（原生接口/页面探针）与已试接口路径，账号未打开也可手动重新检测。安卓同理（CookieManager + HttpURLConnection，Muse/Hark）。

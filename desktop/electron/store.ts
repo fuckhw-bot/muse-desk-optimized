@@ -803,7 +803,10 @@ export class ConfigStore {
         notes?: NoteItem[];
       };
       if (!Array.isArray(parsed.accounts)) {
-        return { ok: false, error: '配置文件中缺少 accounts 数组' };
+        return { ok: false, error: '配置文件中缺少 accounts 数组：'
+          + '若这是叠号 .maam 备份，请填入叠号同步口令后用「从叠号导入」'
+          + '（或直接用「导入配置 JSON」选该文件，会自动识别）；'
+          + '若是 AI Pro 配置，请确认文件完整未损坏' };
       }
       const imported: Account[] = dedupeById(parsed.accounts.slice(0, IMPORT_CAPS.accounts).map((item, idx) => ({
         id: typeof item.id === 'string' && item.id ? item.id : crypto.randomUUID(),

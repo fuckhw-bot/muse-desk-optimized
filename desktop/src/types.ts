@@ -568,9 +568,15 @@ export interface MuseDeskAPI {
 
   updateSettings: (patch: Partial<AppSettings>) => Promise<{ ok: boolean; error?: string }>;
   exportConfig: () => Promise<string>;
-  importConfig: (jsonText: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
+  /** Generic import; auto-detects 叠号 .maam/plain files and merges
+   *  them (password = 叠号 sync passphrase), result in `maam`. */
+  importConfig: (jsonText: string, password?: string) => Promise<{
+    ok: boolean; count?: number; error?: string; maam?: MaamImportResult;
+  }>;
   exportEncryptedConfig: (password: string) => Promise<string>;
-  importEncryptedConfig: (jsonText: string, password: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
+  importEncryptedConfig: (jsonText: string, password: string) => Promise<{
+    ok: boolean; count?: number; error?: string; maam?: MaamImportResult;
+  }>;
   /** 叠号 .maam encrypted backup (password = sync passphrase) or plain
    *  JSON export; incremental merge incl. cookies/proxy/groups. */
   importMaamConfig: (fileText: string, password: string) => Promise<MaamImportResult>;

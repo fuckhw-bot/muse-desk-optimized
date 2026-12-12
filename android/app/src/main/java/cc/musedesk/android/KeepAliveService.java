@@ -83,15 +83,26 @@ public class KeepAliveService extends Service {
     };
 
     static int level(Context ctx) {
-        SharedPreferences p = ctx.getSharedPreferences(PREFS, MODE_PRIVATE);
-        int v = p.getInt(KEY_LEVEL, LEVEL_STANDARD);
+        // Type-safe: wrong-typed stored value must not crash startup.
+        Object raw = null;
+        try {
+            raw = ctx.getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getAll().get(KEY_LEVEL);
+        } catch (Throwable ignored) { }
+        int v = raw instanceof Number
+                ? ((Number) raw).intValue() : LEVEL_STANDARD;
         return v < LEVEL_OFF ? LEVEL_OFF
                 : v > LEVEL_STRONG ? LEVEL_STRONG : v;
     }
 
     static boolean bootEnabled(Context ctx) {
-        return ctx.getSharedPreferences(PREFS, MODE_PRIVATE)
-                .getBoolean(KEY_BOOT, false);
+        try {
+            Object raw = ctx.getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getAll().get(KEY_BOOT);
+            return raw instanceof Boolean && (Boolean) raw;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /**
@@ -138,7 +149,36 @@ public class KeepAliveService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         int level = level(this);
-        if (intent != null && ACTION_STOP_USER.equals(intent.getAction())) {
+        boolean stopRequested = intent != null
+                && ACTION_STOP_USER.equals(intent.getAction());
+        if (intent != null && intent.hasExtra(EXTRA_LIVE_COUNT)) {
+            liveCount = Math.max(0, intent.getIntExtra(EXTRA_LIVE_COUNT, 0));
+        }
+        // Enter foreground FIRST, unconditionally: when started via
+        // startForegroundService the system crashes the process
+        // (ForegroundServiceDidNotStartInTimeException) if
+        // startForeground is not called promptly — including on the
+        // level-off / stop paths, which previously stopSelf()'d
+        // without ever entering foreground.
+        try {
+            Notification n = buildNotification(
+                    level == LEVEL_OFF ? LEVEL_STANDARD : level);
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, n,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIFICATION_ID, n);
+            }
+            running = true;
+            lastStartError = "";
+        } catch (Throwable e) {
+            running = false;
+            lastStartError = e.getClass().getSimpleName();
+            CrashGuard.record(this, "keepalive-fgs", e);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (stopRequested) {
             // Notification "停止保活": respect it durably, not just once.
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                     .putInt(KEY_LEVEL, LEVEL_OFF).apply();
@@ -151,26 +191,8 @@ public class KeepAliveService extends Service {
             return START_NOT_STICKY;
         }
         if (level == LEVEL_OFF) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        if (intent != null && intent.hasExtra(EXTRA_LIVE_COUNT)) {
-            liveCount = Math.max(0, intent.getIntExtra(EXTRA_LIVE_COUNT, 0));
-        }
-        // Must enter foreground promptly (5s window) or the system kills us.
-        try {
-            Notification n = buildNotification(level);
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIFICATION_ID, n,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-            } else {
-                startForeground(NOTIFICATION_ID, n);
-            }
-            running = true;
-            lastStartError = "";
-        } catch (Exception e) {
             running = false;
-            lastStartError = e.getClass().getSimpleName();
+            stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }

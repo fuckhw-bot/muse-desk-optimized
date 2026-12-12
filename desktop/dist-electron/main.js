@@ -2482,7 +2482,7 @@ var ConfigStore = class {
     try {
       const parsed = JSON.parse(jsonText);
       if (!Array.isArray(parsed.accounts)) {
-        return { ok: false, error: "\u914D\u7F6E\u6587\u4EF6\u4E2D\u7F3A\u5C11 accounts \u6570\u7EC4" };
+        return { ok: false, error: "\u914D\u7F6E\u6587\u4EF6\u4E2D\u7F3A\u5C11 accounts \u6570\u7EC4\uFF1A\u82E5\u8FD9\u662F\u53E0\u53F7 .maam \u5907\u4EFD\uFF0C\u8BF7\u586B\u5165\u53E0\u53F7\u540C\u6B65\u53E3\u4EE4\u540E\u7528\u300C\u4ECE\u53E0\u53F7\u5BFC\u5165\u300D\uFF08\u6216\u76F4\u63A5\u7528\u300C\u5BFC\u5165\u914D\u7F6E JSON\u300D\u9009\u8BE5\u6587\u4EF6\uFF0C\u4F1A\u81EA\u52A8\u8BC6\u522B\uFF09\uFF1B\u82E5\u662F AI Pro \u914D\u7F6E\uFF0C\u8BF7\u786E\u8BA4\u6587\u4EF6\u5B8C\u6574\u672A\u635F\u574F" };
       }
       const imported = dedupeById(parsed.accounts.slice(0, IMPORT_CAPS.accounts).map((item, idx) => ({
         id: typeof item.id === "string" && item.id ? item.id : import_node_crypto3.default.randomUUID(),
@@ -2596,13 +2596,187 @@ function asStr(v) {
 function asNum(v) {
   return typeof v === "number" && Number.isFinite(v) ? v : 0;
 }
-function isMaamEnvelope(text) {
+var WRAPPER_KEYS = ["data", "payload", "bundle", "content", "result", "value"];
+var STRUCTURAL_KEYS = /* @__PURE__ */ new Set([
+  "accounts",
+  "accountCookies",
+  "account_cookies",
+  "groupChats",
+  "group_chats",
+  "proxyPools",
+  "proxy_pools",
+  "customProviders",
+  "custom_providers",
+  "promptTemplates",
+  "prompt_templates",
+  "notes",
+  ...WRAPPER_KEYS
+]);
+var MAX_UNWRAP_DEPTH = 6;
+function tryParseJson(text) {
+  const t = text.trim();
+  if (!t.startsWith("{") && !t.startsWith("[")) return void 0;
   try {
-    const parsed = asObj(JSON.parse(text.trim()));
-    return parsed.magic === MAAM_MAGIC;
+    return JSON.parse(t);
   } catch {
-    return false;
+    return void 0;
   }
+}
+function snakeToCamel(key) {
+  if (!/^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(key)) return key;
+  return key.replace(/_([a-z0-9])/g, (_m, c) => c.toUpperCase());
+}
+function firstString(obj, keys) {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === "string" && v.trim()) return v;
+  }
+  return "";
+}
+function isMaamEnvelopeObj(obj) {
+  if (obj.magic === MAAM_MAGIC) return true;
+  const format = asStr(obj.format);
+  if (format && format !== MAAM_MAGIC) return false;
+  const salt = firstString(obj, ["saltB64", "salt_b64", "salt"]);
+  const nonce = firstString(obj, ["nonceB64", "nonce_b64", "nonce", "ivB64", "iv"]);
+  const cipher = firstString(obj, [
+    "ciphertextB64",
+    "ciphertext_b64",
+    "ciphertext",
+    "encryptedData",
+    "encrypted",
+    "data"
+  ]);
+  if (!salt || !nonce || !cipher) return false;
+  return "saltB64" in obj || "ciphertextB64" in obj || "accountCount" in obj || "account_count" in obj || /pbkdf2/i.test(asStr(obj.kdf)) || /aes-?256-?gcm/i.test(asStr(obj.cipher));
+}
+function looksLikePayload(obj) {
+  return "accounts" in obj || "accountCookies" in obj || "account_cookies" in obj || "groupChats" in obj || "group_chats" in obj || "schemaVersion" in obj || "schema_version" in obj;
+}
+function unwrapMaamValue(value, depth = 0) {
+  if (depth > MAX_UNWRAP_DEPTH) return null;
+  if (typeof value === "string") {
+    const parsed = tryParseJson(value);
+    return parsed === void 0 ? null : unwrapMaamValue(parsed, depth + 1);
+  }
+  if (Array.isArray(value)) {
+    return value.length && value.every((a) => a && typeof a === "object") ? { accounts: value } : null;
+  }
+  const obj = asObj(value);
+  if (!Object.keys(obj).length) return null;
+  if (isMaamEnvelopeObj(obj) || looksLikePayload(obj)) return obj;
+  for (const key of WRAPPER_KEYS) {
+    if (key in obj) {
+      const inner = unwrapMaamValue(obj[key], depth + 1);
+      if (inner) return inner;
+    }
+  }
+  return null;
+}
+function parseTextToValue(text) {
+  const trimmed = (text ?? "").trim();
+  if (!trimmed) return void 0;
+  const parsed = tryParseJson(trimmed);
+  return parsed === void 0 ? void 0 : parsed;
+}
+function findMaamEnvelope(text) {
+  const unwrapped = unwrapMaamValue(parseTextToValue(text));
+  return unwrapped && isMaamEnvelopeObj(unwrapped) ? unwrapped : null;
+}
+function isMaamEnvelope(text) {
+  return findMaamEnvelope(text) !== null;
+}
+function normalizeMaamPayload(raw) {
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const canon = snakeToCamel(key);
+    if (canon === "accountCookies") {
+      out[canon] = normalizeCookieMap(value);
+    } else if (canon === "accounts") {
+      out[canon] = normalizeAccounts(value);
+    } else {
+      out[canon] = normalizeValue(value, STRUCTURAL_KEYS.has(key) || STRUCTURAL_KEYS.has(canon));
+    }
+  }
+  return out;
+}
+function normalizeValue(value, structural) {
+  if (typeof value === "string" && structural) {
+    const parsed = tryParseJson(value);
+    if (parsed !== void 0) return normalizeValue(parsed, true);
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((v) => normalizeValue(v, false));
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const canon = snakeToCamel(k);
+      out[canon] = normalizeValue(v, STRUCTURAL_KEYS.has(k) || STRUCTURAL_KEYS.has(canon));
+    }
+    return out;
+  }
+  return value;
+}
+function normalizeCookieMap(value) {
+  let map = value;
+  if (typeof map === "string") map = tryParseJson(map);
+  const out = {};
+  for (const [k, v] of Object.entries(asObj(map))) {
+    let list = v;
+    if (typeof list === "string") list = tryParseJson(list);
+    out[k] = Array.isArray(list) ? list.map((c) => normalizeValue(c, false)) : list;
+  }
+  return out;
+}
+function normalizeAccounts(value) {
+  let v = value;
+  if (typeof v === "string") v = tryParseJson(v);
+  if (Array.isArray(v)) {
+    return v.map((a) => normalizeAccount(a, ""));
+  }
+  if (v && typeof v === "object") {
+    return Object.entries(v).map(([key, a]) => normalizeAccount(a, key));
+  }
+  return [];
+}
+function normalizeAccount(raw, mapKey) {
+  let a = raw;
+  if (typeof a === "string") a = tryParseJson(a);
+  const obj = asObj(normalizeValue(a, false));
+  if (!Object.keys(obj).length) return raw;
+  if (!asStr(obj.uuid) && asStr(obj.id)) obj.uuid = obj.id;
+  if (!asStr(obj.alias) && asStr(obj.name)) obj.alias = obj.name;
+  if (!asStr(obj.providerId) && asStr(obj.provider)) {
+    obj.providerId = obj.provider;
+  }
+  if (mapKey) {
+    const sep = mapKey.indexOf(":");
+    if (sep > 0) {
+      if (!asStr(obj.providerId)) obj.providerId = mapKey.slice(0, sep);
+      if (!asStr(obj.uuid)) obj.uuid = mapKey.slice(sep + 1);
+    } else if (!asStr(obj.uuid)) {
+      obj.uuid = mapKey;
+    }
+  }
+  return obj;
+}
+function unwrapMaamPlain(text) {
+  const unwrapped = unwrapMaamValue(parseTextToValue(text));
+  if (!unwrapped || isMaamEnvelopeObj(unwrapped)) return null;
+  return normalizeMaamPayload(unwrapped);
+}
+function isMaamPlainPayload(text) {
+  const payload = unwrapMaamPlain(text);
+  if (!payload) return false;
+  const accounts = asArr(payload.accounts);
+  return accounts.some((a) => typeof asObj(a).providerId === "string" && asStr(asObj(a).providerId).trim() !== "") || Array.isArray(payload.groupChats) && accounts.length === 0 && "schemaVersion" in payload || Object.keys(asObj(payload.accountCookies)).length > 0 && accounts.length > 0;
+}
+function classifyMaamInput(text) {
+  if (isMaamEnvelope(text)) return "envelope";
+  if (isMaamPlainPayload(text)) return "plain";
+  return null;
 }
 function validatePassphrase(raw) {
   const pass = (raw ?? "").trim();
@@ -2617,32 +2791,53 @@ function pbkdf2Async2(pass, salt, iterations) {
     import_node_crypto4.default.pbkdf2(pass, salt, iterations, 32, "sha256", (err, key) => err ? reject2(err) : resolve(key));
   });
 }
+function decodeBase64Loose(raw) {
+  const clean = raw.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  if (!clean || !/^[A-Za-z0-9+/]+={0,2}$/.test(clean)) return Buffer.alloc(0);
+  const padded = clean + "=".repeat((4 - clean.length % 4) % 4);
+  return Buffer.from(padded, "base64");
+}
+function algoName(v) {
+  return asStr(v).toLowerCase().replace(/[-_\s]/g, "");
+}
 async function decryptMaamBundle(text, passphrase) {
-  const pass = validatePassphrase(passphrase);
   const trimmed = (text ?? "").trim();
   if (!trimmed) throw new Error("\u53E0\u53F7\u5907\u4EFD\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A");
   if (Buffer.byteLength(trimmed, "utf-8") > MAX_TEXT_BYTES) {
     throw new Error("\u53E0\u53F7\u5907\u4EFD\u6587\u4EF6\u8FC7\u5927\uFF08\u8D85\u8FC7 16MB\uFF09");
   }
-  let env;
-  try {
-    env = asObj(JSON.parse(trimmed));
-  } catch {
-    throw new Error("\u53E0\u53F7\u5907\u4EFD\u683C\u5F0F\u65E0\u6548\uFF0C\u8BF7\u786E\u8BA4\u4F7F\u7528 .maam \u52A0\u5BC6\u6587\u4EF6");
+  const env = findMaamEnvelope(trimmed);
+  if (!env) {
+    throw new Error(
+      "\u672A\u8BC6\u522B\u4E3A\u53E0\u53F7 .maam \u52A0\u5BC6\u5907\u4EFD\uFF1A\u8BF7\u786E\u8BA4\u9009\u62E9\u7684\u662F\u53E0\u53F7\u5BFC\u51FA\u7684 .maam \u6587\u4EF6\uFF0C\u5E76\u5728\u4E0A\u65B9\u586B\u5165\u53E0\u53F7\u7684\u540C\u6B65\u53E3\u4EE4\u540E\u7528\u300C\u4ECE\u53E0\u53F7\u5BFC\u5165\u300D"
+    );
   }
-  if (env.magic !== MAAM_MAGIC || env.version !== 1) {
+  const pass = validatePassphrase(passphrase);
+  const version = env.version;
+  if (version !== void 0 && version !== 1 && version !== "1") {
     throw new Error("\u4E0D\u652F\u6301\u7684\u53E0\u53F7\u5907\u4EFD\u7248\u672C");
   }
-  if (env.cipher !== "aes-256-gcm" || env.kdf !== "pbkdf2-sha256") {
+  if (env.cipher !== void 0 && algoName(env.cipher) !== "aes256gcm" || env.kdf !== void 0 && !algoName(env.kdf).startsWith("pbkdf2sha256")) {
     throw new Error("\u4E0D\u652F\u6301\u7684\u53E0\u53F7\u52A0\u5BC6\u7B97\u6CD5");
   }
-  const iterations = asNum(env.iterations);
+  const iterations = asNum(env.iterations) || asNum(env.iterationCount) || asNum(env.kdfIterations) || asNum(env.rounds) || 12e4;
   if (iterations < 1e4 || iterations > 1e6) {
     throw new Error("\u53E0\u53F7\u5907\u4EFD\u52A0\u5BC6\u53C2\u6570\u65E0\u6548");
   }
-  const salt = Buffer.from(asStr(env.saltB64).trim(), "base64");
-  const nonce = Buffer.from(asStr(env.nonceB64).trim(), "base64");
-  const raw = Buffer.from(asStr(env.ciphertextB64).trim(), "base64");
+  const salt = decodeBase64Loose(
+    firstString(env, ["saltB64", "salt_b64", "salt"])
+  );
+  const nonce = decodeBase64Loose(
+    firstString(env, ["nonceB64", "nonce_b64", "nonce", "ivB64", "iv"])
+  );
+  const raw = decodeBase64Loose(firstString(env, [
+    "ciphertextB64",
+    "ciphertext_b64",
+    "ciphertext",
+    "encryptedData",
+    "encrypted",
+    "data"
+  ]));
   if (salt.length < 8 || nonce.length !== 12 || raw.length <= 16) {
     throw new Error("\u53E0\u53F7\u5907\u4EFD\u6570\u636E\u635F\u574F");
   }
@@ -2658,27 +2853,29 @@ async function decryptMaamBundle(text, passphrase) {
   } catch {
     throw new Error("\u53E0\u53F7\u540C\u6B65\u53E3\u4EE4\u9519\u8BEF\u6216\u5907\u4EFD\u6587\u4EF6\u5DF2\u635F\u574F");
   }
-  try {
-    return asObj(JSON.parse(plain));
-  } catch {
+  const payload = unwrapMaamValue(parseTextToValue(plain));
+  if (!payload || isMaamEnvelopeObj(payload)) {
     throw new Error("\u53E0\u53F7\u5907\u4EFD\u5185\u5BB9\u89E3\u6790\u5931\u8D25");
   }
+  return normalizeMaamPayload(payload);
 }
 function parseMaamPlain(text) {
   const trimmed = (text ?? "").trim();
   if (Buffer.byteLength(trimmed, "utf-8") > MAX_TEXT_BYTES) {
     throw new Error("\u53E0\u53F7\u5BFC\u51FA\u6587\u4EF6\u8FC7\u5927\uFF08\u8D85\u8FC7 16MB\uFF09");
   }
-  let parsed;
-  try {
-    parsed = asObj(JSON.parse(trimmed));
-  } catch {
-    throw new Error("\u4E0D\u662F\u6709\u6548\u7684\u53E0\u53F7\u660E\u6587\u5BFC\u51FA JSON");
+  if (isMaamEnvelope(trimmed)) {
+    throw new Error(
+      "\u8FD9\u662F\u53E0\u53F7\u52A0\u5BC6\u5907\u4EFD\uFF08.maam\uFF09\uFF1A\u8BF7\u5148\u5728\u4E0A\u65B9\u586B\u5165\u53E0\u53F7\u7684\u540C\u6B65\u53E3\u4EE4\uFF0C\u518D\u7528\u300C\u4ECE\u53E0\u53F7\u5BFC\u5165\u300D\u9009\u62E9\u8BE5\u6587\u4EF6"
+    );
   }
-  if (!Array.isArray(parsed.accounts)) {
-    throw new Error("\u53E0\u53F7\u5BFC\u51FA\u4E2D\u7F3A\u5C11 accounts \u6570\u7EC4");
+  const payload = unwrapMaamPlain(trimmed);
+  if (!payload || !Array.isArray(payload.accounts)) {
+    throw new Error(
+      "\u672A\u8BC6\u522B\u4E3A\u53E0\u53F7\u5BFC\u51FA\uFF08\u7F3A\u5C11 accounts \u8D26\u53F7\u5217\u8868\uFF09\uFF1A\u8BF7\u786E\u8BA4\u6587\u4EF6\u662F\u53E0\u53F7\u5BFC\u51FA\u7684 .maam \u52A0\u5BC6\u5907\u4EFD\uFF08\u9700\u586B\u540C\u6B65\u53E3\u4EE4\uFF09\u6216\u660E\u6587 JSON\uFF0C\u5E76\u7528\u300C\u4ECE\u53E0\u53F7\u5BFC\u5165\u300D\uFF1B\u82E5\u662F AI Pro \u914D\u7F6E\u6587\u4EF6\uFF0C\u8BF7\u7528\u300C\u5BFC\u5165\u914D\u7F6E JSON\u300D"
+    );
   }
-  return parsed;
+  return payload;
 }
 var PROVIDER_MAP = {
   muse: { platform: "muse" },
@@ -2731,7 +2928,7 @@ function poolProxy(pool) {
     const protocol = asStr(node.protocol).toLowerCase();
     const outbound = asObj(node.outbound);
     const server = asStr(node.server) || asStr(outbound.server);
-    const port = asNum(node.port) || asNum(outbound.server_port);
+    const port = asNum(node.port) || asNum(outbound.serverPort) || asNum(outbound.server_port);
     if (!["http", "https", "socks5", "socks", "socks4"].includes(protocol) || !server || !port) {
       unsupported += 1;
       continue;
@@ -2837,7 +3034,11 @@ function groupToNote(group, nameBySourceKey, now) {
     updatedAt: now
   };
 }
-function mapMaamPayload(payload, now = Date.now()) {
+function mapMaamPayload(rawPayload, now = Date.now()) {
+  const unwrapped = unwrapMaamValue(rawPayload);
+  const payload = normalizeMaamPayload(
+    unwrapped && !isMaamEnvelopeObj(unwrapped) ? unwrapped : rawPayload
+  );
   const warnings = [];
   const accounts = [];
   const cookiesByAccountId = {};
@@ -2925,7 +3126,9 @@ function mapMaamPayload(payload, now = Date.now()) {
       createdAt: asNum(a.createdAtMs) || now + idx
     };
     accounts.push(account);
-    const rawCookies = asArr(accountCookies[`${providerId}:${uuid}`]);
+    const rawCookies = asArr(
+      accountCookies[`${providerId}:${uuid}`] ?? accountCookies[`${providerId}_${uuid}`] ?? accountCookies[uuid]
+    );
     if (rawCookies.length) {
       const mappedCookies = mapCookies(rawCookies, platform, url, nowSec);
       skippedCookies += mappedCookies.skipped;
@@ -10480,9 +10683,79 @@ function registerIpcHandlers() {
     "config:export-encrypted",
     (_e, password) => encryptConfigJson(store.exportConfig(), password)
   );
+  const runMaamImport = async (fileText, password) => {
+    const empty = {
+      ok: false,
+      addedAccounts: 0,
+      updatedAccounts: 0,
+      skippedAccounts: 0,
+      cookieAccounts: 0,
+      cookieCount: 0,
+      skippedCookies: 0,
+      proxiesApplied: 0,
+      unsupportedProxies: 0,
+      groupsImported: 0,
+      notesImported: 0,
+      promptsImported: 0,
+      warnings: []
+    };
+    try {
+      const payload = isMaamEnvelope(fileText) ? await decryptMaamBundle(fileText, password ?? "") : parseMaamPlain(fileText);
+      const mapped = mapMaamPayload(payload);
+      if (mapped.accounts.length === 0 && mapped.notes.length === 0 && mapped.prompts.length === 0) {
+        return {
+          ...empty,
+          skippedAccounts: mapped.skippedAccounts,
+          warnings: mapped.warnings,
+          error: "\u53E0\u53F7\u5907\u4EFD\u4E2D\u6CA1\u6709\u53EF\u5BFC\u5165\u7684\u8D26\u53F7/\u7B14\u8BB0/\u6A21\u677F"
+        };
+      }
+      const applied = store.applyMaamImport(mapped);
+      let cookieAccounts = 0;
+      let cookieCount = 0;
+      for (const [accountId, cookies] of Object.entries(mapped.cookiesByAccountId)) {
+        const count = await viewManager.applyImportedCookies(
+          accountId,
+          cookies
+        );
+        if (count > 0) cookieAccounts += 1;
+        cookieCount += count;
+      }
+      viewManager.emitSnapshot();
+      return {
+        ok: true,
+        addedAccounts: applied.addedAccounts,
+        updatedAccounts: applied.updatedAccounts,
+        skippedAccounts: mapped.skippedAccounts,
+        cookieAccounts,
+        cookieCount,
+        skippedCookies: mapped.skippedCookies,
+        proxiesApplied: mapped.proxiesApplied,
+        unsupportedProxies: mapped.unsupportedProxies,
+        groupsImported: mapped.groupsImported,
+        notesImported: applied.notesImported,
+        promptsImported: applied.promptsImported,
+        warnings: mapped.warnings
+      };
+    } catch (err) {
+      return {
+        ...empty,
+        error: err instanceof Error ? err.message : "\u53E0\u53F7\u5BFC\u5165\u5931\u8D25"
+      };
+    }
+  };
   import_electron9.ipcMain.handle(
     "config:import-encrypted",
-    (_e, jsonText, password) => {
+    async (_e, jsonText, password) => {
+      if (classifyMaamInput(jsonText ?? "")) {
+        const maam = await runMaamImport(jsonText, password ?? "");
+        return {
+          ok: maam.ok,
+          count: maam.addedAccounts + maam.updatedAccounts,
+          error: maam.error,
+          maam
+        };
+      }
       try {
         const plain = decryptConfigJson(jsonText, password);
         const res = store.importConfig(plain);
@@ -10499,80 +10772,32 @@ function registerIpcHandlers() {
   );
   import_electron9.ipcMain.handle(
     "config:import-maam",
-    async (_e, fileText, password) => {
-      const empty = {
-        ok: false,
-        addedAccounts: 0,
-        updatedAccounts: 0,
-        skippedAccounts: 0,
-        cookieAccounts: 0,
-        cookieCount: 0,
-        skippedCookies: 0,
-        proxiesApplied: 0,
-        unsupportedProxies: 0,
-        groupsImported: 0,
-        notesImported: 0,
-        promptsImported: 0,
-        warnings: []
-      };
-      try {
-        const payload = isMaamEnvelope(fileText) ? await decryptMaamBundle(fileText, password ?? "") : parseMaamPlain(fileText);
-        const mapped = mapMaamPayload(payload);
-        if (mapped.accounts.length === 0 && mapped.notes.length === 0 && mapped.prompts.length === 0) {
-          return {
-            ...empty,
-            skippedAccounts: mapped.skippedAccounts,
-            warnings: mapped.warnings,
-            error: "\u53E0\u53F7\u5907\u4EFD\u4E2D\u6CA1\u6709\u53EF\u5BFC\u5165\u7684\u8D26\u53F7/\u7B14\u8BB0/\u6A21\u677F"
-          };
-        }
-        const applied = store.applyMaamImport(mapped);
-        let cookieAccounts = 0;
-        let cookieCount = 0;
-        for (const [accountId, cookies] of Object.entries(mapped.cookiesByAccountId)) {
-          const count = await viewManager.applyImportedCookies(
-            accountId,
-            cookies
-          );
-          if (count > 0) cookieAccounts += 1;
-          cookieCount += count;
-        }
-        viewManager.emitSnapshot();
+    (_e, fileText, password) => runMaamImport(fileText, password ?? "")
+  );
+  import_electron9.ipcMain.handle(
+    "config:import",
+    async (_e, jsonText, password) => {
+      if (classifyMaamInput(jsonText ?? "")) {
+        const maam = await runMaamImport(jsonText, password ?? "");
         return {
-          ok: true,
-          addedAccounts: applied.addedAccounts,
-          updatedAccounts: applied.updatedAccounts,
-          skippedAccounts: mapped.skippedAccounts,
-          cookieAccounts,
-          cookieCount,
-          skippedCookies: mapped.skippedCookies,
-          proxiesApplied: mapped.proxiesApplied,
-          unsupportedProxies: mapped.unsupportedProxies,
-          groupsImported: mapped.groupsImported,
-          notesImported: applied.notesImported,
-          promptsImported: applied.promptsImported,
-          warnings: mapped.warnings
-        };
-      } catch (err) {
-        return {
-          ...empty,
-          error: err instanceof Error ? err.message : "\u53E0\u53F7\u5BFC\u5165\u5931\u8D25"
+          ok: maam.ok,
+          count: maam.addedAccounts + maam.updatedAccounts,
+          error: maam.error,
+          maam
         };
       }
+      const res = store.importConfig(jsonText);
+      if (res.ok) {
+        const nextActive = store.getAll().activeAccountId;
+        if (nextActive) {
+          void viewManager.activateAccount(nextActive);
+        } else {
+          viewManager.emitSnapshot();
+        }
+      }
+      return res;
     }
   );
-  import_electron9.ipcMain.handle("config:import", (_e, jsonText) => {
-    const res = store.importConfig(jsonText);
-    if (res.ok) {
-      const nextActive = store.getAll().activeAccountId;
-      if (nextActive) {
-        void viewManager.activateAccount(nextActive);
-      } else {
-        viewManager.emitSnapshot();
-      }
-    }
-    return res;
-  });
   import_electron9.ipcMain.handle("update:get-state", () => updateService.getState());
   import_electron9.ipcMain.handle("update:check", () => updateService.checkForUpdates(false));
   import_electron9.ipcMain.handle("update:download", () => updateService.downloadUpdate());

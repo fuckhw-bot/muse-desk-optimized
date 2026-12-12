@@ -65,6 +65,7 @@ import type { PromptTemplate } from '../src/lib/features';
 import { isSafeExternalUrl } from '../src/lib/googleBlock';
 import { ConfigStore } from './store';
 import {
+  classifyMaamInput,
   decryptMaamBundle,
   isMaamEnvelope,
   mapMaamPayload,
@@ -1699,29 +1700,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle('config:export-encrypted', (_e, password: string) =>
     encryptConfigJson(store.exportConfig(), password)
   );
-  ipcMain.handle(
-    'config:import-encrypted',
-    (_e, jsonText: string, password: string) => {
-      try {
-        const plain = decryptConfigJson(jsonText, password);
-        const res = store.importConfig(plain);
-        if (res.ok) {
-          const nextActive = store.getAll().activeAccountId;
-          if (nextActive) void viewManager.activateAccount(nextActive);
-          else viewManager.emitSnapshot();
-        }
-        return res;
-      } catch {
-        return { ok: false, error: '解密失败：密码错误或文件已损坏' };
-      }
-    }
-  );
   // 叠号 (.maam) import: encrypted backup (sync passphrase) or plain
   // JSON export. Incremental merge — never deletes local data; cookies
   // go only into each mapped account's isolated partition.
-  ipcMain.handle(
-    'config:import-maam',
-    async (_e, fileText: string, password: string): Promise<MaamImportSummary> => {
+  const runMaamImport = async (
+    fileText: string, password: string
+  ): Promise<MaamImportSummary> => {
       const empty: MaamImportSummary = {
         ok: false, addedAccounts: 0, updatedAccounts: 0, skippedAccounts: 0,
         cookieAccounts: 0, cookieCount: 0, skippedCookies: 0,
@@ -1774,20 +1758,68 @@ function registerIpcHandlers(): void {
           error: err instanceof Error ? err.message : '叠号导入失败',
         };
       }
-    }
-  );
-  ipcMain.handle('config:import', (_e, jsonText: string) => {
-    const res = store.importConfig(jsonText);
-    if (res.ok) {
-      const nextActive = store.getAll().activeAccountId;
-      if (nextActive) {
-        void viewManager.activateAccount(nextActive);
-      } else {
-        viewManager.emitSnapshot();
+  };
+  ipcMain.handle(
+    'config:import-encrypted',
+    async (_e, jsonText: string, password: string) => {
+      // A .maam file picked here is 叠号's, not AI Pro encrypted config:
+      // route to the maam merge (password = 叠号 sync passphrase).
+      if (classifyMaamInput(jsonText ?? '')) {
+        const maam = await runMaamImport(jsonText, password ?? '');
+        return {
+          ok: maam.ok,
+          count: maam.addedAccounts + maam.updatedAccounts,
+          error: maam.error,
+          maam,
+        };
+      }
+      try {
+        const plain = decryptConfigJson(jsonText, password);
+        const res = store.importConfig(plain);
+        if (res.ok) {
+          const nextActive = store.getAll().activeAccountId;
+          if (nextActive) void viewManager.activateAccount(nextActive);
+          else viewManager.emitSnapshot();
+        }
+        return res;
+      } catch {
+        return { ok: false, error: '解密失败：密码错误或文件已损坏' };
       }
     }
-    return res;
-  });
+  );
+  ipcMain.handle(
+    'config:import-maam',
+    (_e, fileText: string, password: string) =>
+      runMaamImport(fileText, password ?? '')
+  );
+  // Generic config import auto-detects 叠号 files (.maam envelope or
+  // plain payload, possibly nested/snake_case) and routes them to the
+  // incremental maam merge instead of failing with "缺少 accounts".
+  // The password field doubles as the 叠号 sync passphrase.
+  ipcMain.handle(
+    'config:import',
+    async (_e, jsonText: string, password?: string) => {
+      if (classifyMaamInput(jsonText ?? '')) {
+        const maam = await runMaamImport(jsonText, password ?? '');
+        return {
+          ok: maam.ok,
+          count: maam.addedAccounts + maam.updatedAccounts,
+          error: maam.error,
+          maam,
+        };
+      }
+      const res = store.importConfig(jsonText);
+      if (res.ok) {
+        const nextActive = store.getAll().activeAccountId;
+        if (nextActive) {
+          void viewManager.activateAccount(nextActive);
+        } else {
+          viewManager.emitSnapshot();
+        }
+      }
+      return res;
+    }
+  );
 
   ipcMain.handle('update:get-state', () => updateService.getState());
   ipcMain.handle('update:check', () => updateService.checkForUpdates(false));

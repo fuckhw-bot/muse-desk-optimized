@@ -287,27 +287,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const formatMaamFeedback = (res: Awaited<
+    ReturnType<typeof window.museDesk.importMaamConfig>
+  >): string => {
+    if (!res.ok) return res.error || '叠号导入失败';
+    const parts = [
+      `新增 ${res.addedAccounts} 个账号`,
+      res.updatedAccounts ? `更新 ${res.updatedAccounts} 个` : '',
+      res.cookieCount
+        ? `恢复 ${res.cookieAccounts} 个账号登录态（${res.cookieCount} 条 Cookie）` : '',
+      res.proxiesApplied ? `应用 ${res.proxiesApplied} 个代理` : '',
+      res.groupsImported ? `群聊记录 ${res.groupsImported} 个（存入笔记本）` : '',
+      res.notesImported ? `笔记 ${res.notesImported} 条` : '',
+      res.promptsImported ? `模板 ${res.promptsImported} 条` : '',
+      ...res.warnings,
+    ].filter(Boolean);
+    return `叠号导入完成：${parts.join('；')}`;
+  };
+
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (file.size > 32 * 1024 * 1024) {
-      setFeedback('导入文件过大（>32MB），已拒绝');
-      e.target.value = '';
-      return;
-    }
-    if (!window.confirm('导入将覆盖当前账号配置（登录态不受影响），继续吗？')) {
-      e.target.value = '';
+    if (file.size > 64 * 1024 * 1024) {
+      setFeedback('导入文件过大（>64MB），已拒绝');
       return;
     }
     const text = await file.text();
+    // A 叠号 file picked in the generic picker must merge incrementally
+    // (never overwrite): detect before choosing confirm wording. The
+    // main process re-detects robustly (nested/snake_case shapes), so
+    // this sniff only needs the common markers + .maam extension.
+    const looksMaam = /\.maam$/i.test(file.name)
+      || text.includes('MAAM_SYNC')
+      || /"provider_?[Ii]d"\s*:/.test(text);
+    if (looksMaam) {
+      if (!window.confirm(
+        '检测到这是叠号备份：将增量合并账号、代理、群聊记录、笔记与模板'
+        + '（不删除/不覆盖现有数据），备份中的 Cookie 登录态会写入对应账号'
+        + '的隔离空间。加密 .maam 需已在上方填入叠号的同步口令。继续吗？'
+      )) return;
+      const res = await window.museDesk.importMaamConfig(text, backupPassword);
+      setFeedback(formatMaamFeedback(res));
+      return;
+    }
+    if (!window.confirm('导入将覆盖当前账号配置（登录态不受影响），继续吗？')) {
+      return;
+    }
     const isEncrypted = text.includes('musedesk-encrypted-config');
     const res = isEncrypted
       ? await window.museDesk.importEncryptedConfig(text, backupPassword)
-      : await window.museDesk.importConfig(text);
-    setFeedback(
-      res.ok ? `已成功导入 ${res.count ?? 0} 个账号配置` : res.error || '导入失败'
-    );
-    e.target.value = '';
+      : await window.museDesk.importConfig(text, backupPassword);
+    if (res.maam) {
+      setFeedback(formatMaamFeedback(res.maam));
+    } else {
+      setFeedback(
+        res.ok ? `已成功导入 ${res.count ?? 0} 个账号配置` : res.error || '导入失败'
+      );
+    }
   };
 
   const handleImportMaamFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -324,22 +361,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     )) return;
     const text = await file.text();
     const res = await window.museDesk.importMaamConfig(text, backupPassword);
-    if (!res.ok) {
-      setFeedback(res.error || '叠号导入失败');
-      return;
-    }
-    const parts = [
-      `新增 ${res.addedAccounts} 个账号`,
-      res.updatedAccounts ? `更新 ${res.updatedAccounts} 个` : '',
-      res.cookieCount
-        ? `恢复 ${res.cookieAccounts} 个账号登录态（${res.cookieCount} 条 Cookie）` : '',
-      res.proxiesApplied ? `应用 ${res.proxiesApplied} 个代理` : '',
-      res.groupsImported ? `群聊记录 ${res.groupsImported} 个（存入笔记本）` : '',
-      res.notesImported ? `笔记 ${res.notesImported} 条` : '',
-      res.promptsImported ? `模板 ${res.promptsImported} 条` : '',
-      ...res.warnings,
-    ].filter(Boolean);
-    setFeedback(`叠号导入完成：${parts.join('；')}`);
+    setFeedback(formatMaamFeedback(res));
   };
 
   return (
@@ -1087,7 +1109,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               type="password" aria-label="加密备份密码" autoComplete="off"
               value={backupPassword}
               onChange={(e) => setBackupPassword(e.target.value)}
-              placeholder="加密备份密码（至少 8 位，导入加密文件时也填这里）"
+              placeholder="备份密码 / 叠号同步口令（导入加密文件或 .maam 时填这里）"
               className="w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] placeholder:text-[var(--wf-tertiary)] text-[var(--wf-ink)] outline-none select-text"
             />
             <button
@@ -1118,7 +1140,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="application/json,.json"
+                accept="application/json,.json,.maam,text/plain"
                 onChange={(e) => void handleImportFile(e)}
                 className="hidden"
               />
@@ -1139,7 +1161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="hidden"
             />
             <p className="text-[12px] text-[var(--wf-tertiary)] leading-relaxed">
-              叠号 .maam 需先在上方填入叠号的同步口令；导入合并账号、代理、Cookie 登录态、群聊记录、笔记与模板，不覆盖现有数据。
+              叠号 .maam 需先在上方填入叠号的同步口令；导入合并账号、代理、Cookie 登录态、群聊记录、笔记与模板，不覆盖现有数据。选错按钮也没关系：「导入配置 JSON」选到 .maam 会自动识别并增量合并。
             </p>
             <div className="flex items-center gap-2">
               <button

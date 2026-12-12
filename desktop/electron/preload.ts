@@ -136,7 +136,8 @@ const api: MuseDeskAPI = {
   updateSettings: (patch: Partial<AppSettings>) =>
     ipcRenderer.invoke('settings:update', patch),
   exportConfig: () => ipcRenderer.invoke('config:export'),
-  importConfig: (jsonText: string) => ipcRenderer.invoke('config:import', jsonText),
+  importConfig: (jsonText: string, password?: string) =>
+    ipcRenderer.invoke('config:import', jsonText, password ?? ''),
   exportEncryptedConfig: (password: string) =>
     ipcRenderer.invoke('config:export-encrypted', password),
   importEncryptedConfig: (jsonText: string, password: string) =>

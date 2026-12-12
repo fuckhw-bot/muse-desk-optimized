@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.9.1";
+    private static final String APP_VERSION = "1.9.2";
 
     static final class Account {
         String id;
@@ -313,9 +313,141 @@ public class MainActivity extends Activity {
     // on the stage so the user can actually interact with them.
     private final List<View> popupOverlays = new ArrayList<>();
 
+    private boolean safeMode;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Crash guard first: log uncaught exceptions, and if the last
+        // launch died during startup, run this one in safe mode
+        // (no session restore / keepalive / auto-sync) instead of
+        // crash-looping on open. See CrashGuard.
+        CrashGuard.install(this, APP_VERSION);
+        safeMode = CrashGuard.beginStartup(this);
+        try {
+            onCreateInternal(savedInstanceState);
+        } catch (Throwable t) {
+            CrashGuard.record(this, "onCreate", t);
+            showSafeModeUi(t);
+            return;
+        }
+        // Clear the startup marker only after the restore window
+        // (delayed WebView restore / auto-sync first tick) has passed.
+        uiHandler.postDelayed(() -> CrashGuard.markStartupComplete(this),
+                6_000);
+        if (safeMode) {
+            uiHandler.postDelayed(this::showSafeModeNotice, 800);
+        }
+    }
+
+    /** Guard one non-essential startup step: log, never crash open. */
+    private void guardStartup(String where, Runnable step) {
+        try {
+            step.run();
+        } catch (Throwable t) {
+            CrashGuard.record(this, where, t);
+        }
+    }
+
+    // Type-safe pref reads for the startup path: a wrong-typed stored
+    // value (old version / sync corruption) must not crash on open
+    // with ClassCastException.
+    private Object prefRaw(String key) {
+        try {
+            return prefs == null ? null : prefs.getAll().get(key);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private int prefInt(String key, int fallback) {
+        Object v = prefRaw(key);
+        return v instanceof Number ? ((Number) v).intValue() : fallback;
+    }
+
+    private float prefFloat(String key, float fallback) {
+        Object v = prefRaw(key);
+        return v instanceof Number ? ((Number) v).floatValue() : fallback;
+    }
+
+    private boolean prefBool(String key, boolean fallback) {
+        Object v = prefRaw(key);
+        return v instanceof Boolean ? (Boolean) v : fallback;
+    }
+
+    private String prefString(String key, String fallback) {
+        Object v = prefRaw(key);
+        return v instanceof String ? (String) v : fallback;
+    }
+
+    private long prefLong(String key, long fallback) {
+        Object v = prefRaw(key);
+        return v instanceof Number ? ((Number) v).longValue() : fallback;
+    }
+
+    /** Minimal fallback UI when onCreate itself failed. */
+    private void showSafeModeUi(Throwable t) {
+        try {
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(dp(24), dp(48), dp(24), dp(24));
+            col.setBackgroundColor(Color.WHITE);
+            TextView title = new TextView(this);
+            title.setText("AI Pro 启动遇到问题（安全模式）");
+            title.setTextSize(18);
+            title.setTextColor(Color.BLACK);
+            col.addView(title);
+            TextView body = new TextView(this);
+            body.setText("上次启动异常已记录。可先清除启动恢复状态重试，"
+                    + "账号与登录数据不会被删除。\n\n"
+                    + CrashGuard.readLogTail(this, 1500));
+            body.setTextSize(12);
+            body.setTextColor(Color.DKGRAY);
+            body.setPadding(0, dp(12), 0, dp(12));
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(body);
+            col.addView(scroll, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            Button retry = new Button(this);
+            retry.setText("清除启动状态并重试");
+            retry.setOnClickListener(v -> {
+                try {
+                    getSharedPreferences("mh_settings", MODE_PRIVATE)
+                            .edit().remove("liveSession").commit();
+                } catch (Throwable ignored) { }
+                CrashGuard.clearFlags(this);
+                recreate();
+            });
+            col.addView(retry);
+            Button copy = new Button(this);
+            copy.setText("复制崩溃日志");
+            copy.setOnClickListener(v -> copyText("crash-log",
+                    CrashGuard.readLogTail(this, 16000)));
+            col.addView(copy);
+            setContentView(col);
+        } catch (Throwable ignored) {
+            // Last resort: nothing safe left to render.
+        }
+    }
+
+    private void showSafeModeNotice() {
+        if (!activityAlive()) return;
+        String log = CrashGuard.readLogTail(this, 1200);
+        dialog()
+                .setTitle("已进入安全模式")
+                .setMessage("上次启动未完成或发生崩溃，本次已跳过账号恢复、"
+                        + "后台保活与自动同步，避免反复闪退。账号与登录"
+                        + "数据未删除；正常使用后下次启动自动恢复。"
+                        + (log.isEmpty() ? ""
+                                : "\n\n崩溃日志（节选）：\n" + log))
+                .setPositiveButton("知道了", null)
+                .setNeutralButton("复制完整日志", (d, w) ->
+                        copyText("crash-log",
+                                CrashGuard.readLogTail(this, 16000)))
+                .show();
+    }
+
+    private void onCreateInternal(Bundle savedInstanceState) {
         prefs = getSharedPreferences("mh_settings", MODE_PRIVATE);
         // Pruned features: drop their dead pref keys (incl. stored clipboard
         // history) so upgrades don't carry orphaned data. Old account JSON
@@ -326,15 +458,22 @@ public class MainActivity extends Activity {
                 .remove("favSnippets18").remove("discoverTheater")
                 .remove("discoverSkills").remove("lang").apply();
         maxLiveWebViews = Math.max(1, Math.min(3,
-                prefs.getInt("keepaliveCap", 2)));
-        fontScale = prefs.getFloat("fontScale", 1f);
+                prefInt("keepaliveCap", 2)));
+        fontScale = prefFloat("fontScale", 1f);
         if (!Float.isFinite(fontScale) || fontScale < 0.85f
                 || fontScale > 1.28f) {
             fontScale = 1f;
         }
         initColors();
         setupEdgeToEdge();
-        multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
+        try {
+            multiProfile = WebViewFeature.isFeatureSupported(
+                    WebViewFeature.MULTI_PROFILE);
+        } catch (Throwable t) {
+            // Missing/broken WebView provider must not crash on open.
+            multiProfile = false;
+            CrashGuard.record(this, "webview-feature", t);
+        }
         loadAccounts();
         if (accounts.isEmpty()) {
             accounts.add(new Account(UUID.randomUUID().toString(), "Muse 1"));
@@ -369,29 +508,33 @@ public class MainActivity extends Activity {
             }
         }
         showTab(restoredTab);
-        if (restoredInWeb && findAccount(activeId) != null) {
-            showAccount(activeId);
+        if (!safeMode && restoredInWeb && findAccount(activeId) != null) {
+            guardStartup("restore-web", () -> showAccount(activeId));
         }
-        handleDeepLink(getIntent());
+        if (!safeMode) {
+            guardStartup("deep-link", () -> handleDeepLink(getIntent()));
+        }
         // Background keepalive: heartbeat re-asserts WebView timers;
         // restore previously-open accounts (process kill / boot tap /
         // task swipe) so detection resumes without manual reopening.
         heartbeatRunnable = this::keepAliveHeartbeat;
         KeepAliveService.heartbeatCallback = heartbeatRunnable;
-        restoreLiveSession();
-        applyKeepAlive();
-        updateDynamicShortcuts();
-        maybeShowOnboarding();
-        maybeRemindBackup();
+        if (!safeMode) {
+            guardStartup("restore-session", this::restoreLiveSession);
+            guardStartup("keepalive", this::applyKeepAlive);
+            guardStartup("onboarding", this::maybeShowOnboarding);
+            guardStartup("backup-remind", this::maybeRemindBackup);
+        }
+        guardStartup("shortcuts", this::updateDynamicShortcuts);
         // NAS auto-sync (opt-in pref): first run shortly after start,
         // then every 5 min while the process lives (changes sooner).
-        uiHandler.postDelayed(autoSyncTick, 5_000);
+        if (!safeMode) uiHandler.postDelayed(autoSyncTick, 5_000);
         // Identity is fetched ONCE after first login (identityFetched);
         // no periodic profile polling. Manual refresh stays available.
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
                         != PackageManager.PERMISSION_GRANTED
-                && !prefs.getBoolean("notifPermAsked", false)) {
+                && !safeMode && !prefBool("notifPermAsked", false)) {
             prefs.edit().putBoolean("notifPermAsked", true).apply();
             requestPermissions(
                     new String[]{"android.permission.POST_NOTIFICATIONS"}, 89);
@@ -400,7 +543,7 @@ public class MainActivity extends Activity {
 
     /** WeChat-pattern surfaces, MH blue scheme; theme pref overrides system. */
     private void initColors() {
-        String theme = prefs == null ? "system" : prefs.getString("theme", "system");
+        String theme = prefs == null ? "system" : prefString("theme", "system");
         int night = getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK;
         // Legacy "timed" value falls through to system behaviour.
@@ -1288,7 +1431,7 @@ public class MainActivity extends Activity {
         List<Account> shown = new ArrayList<>();
         for (Account a : accounts) if (matchesFilter(a)) shown.add(a);
         // 置顶 first; then the user's 账号排序 mode (recent/name/platform/opens).
-        int sortMode = prefs == null ? 0 : prefs.getInt("sortMode", 0);
+        int sortMode = prefs == null ? 0 : prefInt("sortMode", 0);
         Collections.sort(shown, (x, y) -> Features18.compareAccounts(sortMode,
                 x.pinned, x.lastUsed, displayName(x), x.platformLabel(), x.openCount,
                 y.pinned, y.lastUsed, displayName(y), y.platformLabel(), y.openCount));
@@ -2133,7 +2276,7 @@ public class MainActivity extends Activity {
             "ShaderCache", "CacheStorage"};
 
     private boolean noWebCache() {
-        return prefs == null || prefs.getBoolean("noWebCache", true);
+        return prefs == null || prefBool("noWebCache", true);
     }
 
     /** LOAD_NO_CACHE + no app cache when 不保留网页缓存 is on (default).
@@ -2317,7 +2460,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         dialog()
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.9.1：额度原生直连——用账号自己的 Cookie 直连 Muse 订阅接口/Hark 账单汇总（桌面另含 ChatGPT backend-api），不再只靠页面探针，诊断显示来源与已试接口；Hark 登录推荐从真实浏览器导入 Cookie（引导入口）或邮箱密码。\n\n1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.9.2：修复叠号导入——「导入配置 JSON」选到 .maam 会自动识别并增量合并（不再报缺少 accounts 数组），嵌套包装/snake_case/账号对象表/字符串化 JSON/信封变体均可导入，安卓加密备份入口同样自动识别；修复启动崩溃——崩溃日志落盘、上次启动异常时进入安全模式（跳过恢复/保活/自动同步，不再反复闪退），保活服务先进入前台避免系统强杀。\n\n1.9.1：额度原生直连——用账号自己的 Cookie 直连 Muse 订阅接口/Hark 账单汇总（桌面另含 ChatGPT backend-api），不再只靠页面探针，诊断显示来源与已试接口；Hark 登录推荐从真实浏览器导入 Cookie（引导入口）或邮箱密码。\n\n1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -2446,7 +2589,16 @@ public class MainActivity extends Activity {
                 } else {
                     String env = readAll(
                             getContentResolver().openInputStream(uri),
-                            10 * 1024 * 1024);
+                            MaamImport.MAX_TEXT_CHARS);
+                    // A 叠号 file picked in the generic backup picker
+                    // merges as a maam import (password = 叠号 sync
+                    // passphrase) instead of failing as a bad backup.
+                    if (MaamImport.looksLikeMaam(env)) {
+                        JSONObject payload = new JSONObject(
+                                MaamImport.resolvePayloadJson(env, password));
+                        uiHandler.post(() -> applyMaamPayload(payload));
+                        return;
+                    }
                     String plain = decryptBackup(env, password);
                     JSONObject root = new JSONObject(plain);
                     JSONArray arr = root.optJSONArray("accounts");
@@ -2482,7 +2634,11 @@ public class MainActivity extends Activity {
                     });
                 }
             } catch (Exception e) {
-                uiHandler.post(() -> toast("备份操作失败：密码错误或文件损坏"));
+                uiHandler.post(() -> toast(e instanceof IllegalArgumentException
+                        && e.getMessage() != null
+                        ? e.getMessage()
+                        : "备份操作失败：密码错误或文件损坏（叠号 .maam 请用"
+                        + "「从叠号导入」并填同步口令）"));
             }
         }).start();
     }
@@ -2530,33 +2686,18 @@ public class MainActivity extends Activity {
                 String text = readAll(
                         getContentResolver().openInputStream(uri),
                         MaamImport.MAX_TEXT_CHARS);
-                JSONObject root = new JSONObject(text.trim());
-                JSONObject payload;
-                if (MaamImport.MAGIC.equals(root.optString("magic"))) {
-                    if (root.optInt("version", 0) != 1
-                            || !"aes-256-gcm".equals(root.optString("cipher"))
-                            || !"pbkdf2-sha256".equals(root.optString("kdf"))) {
-                        throw new IllegalArgumentException(
-                                "不支持的叠号备份版本或加密算法");
-                    }
-                    String plain = MaamImport.decrypt(
-                            root.optString("saltB64"), root.optString("nonceB64"),
-                            root.optString("ciphertextB64"),
-                            root.optInt("iterations", 0),
-                            password == null ? "" : password);
-                    payload = new JSONObject(plain);
-                } else {
-                    payload = root;
-                }
-                if (payload.optJSONArray("accounts") == null) {
-                    throw new IllegalArgumentException(
-                            "不是叠号备份：缺少 accounts 数组");
-                }
+                // Tolerant resolve: nested wrappers, stringified JSON,
+                // snake_case, accounts map/array, alternate envelope
+                // fields and base64url all land as canonical payload.
+                JSONObject payload = new JSONObject(
+                        MaamImport.resolvePayloadJson(text, password));
                 uiHandler.post(() -> applyMaamPayload(payload));
             } catch (IllegalArgumentException e) {
                 uiHandler.post(() -> toast(e.getMessage()));
             } catch (Exception e) {
-                uiHandler.post(() -> toast("叠号导入失败：文件损坏或格式不对"));
+                uiHandler.post(() -> toast(
+                        "叠号导入失败：文件损坏或格式不对，请确认是叠号导出的"
+                        + " .maam（填同步口令）或明文 JSON"));
             }
         }).start();
     }
@@ -9029,26 +9170,26 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------- backup reminder etc.
     private String backupAgeLabel() {
-        long last = prefs.getLong("lastBackupAt", 0);
+        long last = prefLong("lastBackupAt", 0);
         if (last <= 0) return "从未备份";
         long days = Features18.daysBetween(last, System.currentTimeMillis());
         return days == 0 ? "今天已备份" : days + " 天前备份";
     }
 
     private void maybeRemindBackup() {
-        if (!prefs.getBoolean("backupRemindEnabled", true)) return;
-        long last = prefs.getLong("lastBackupAt", 0);
+        if (!prefBool("backupRemindEnabled", true)) return;
+        long last = prefLong("lastBackupAt", 0);
         if (last <= 0) return;
         long days = Features18.daysBetween(last, System.currentTimeMillis());
         if (days < 7) return;
         String today = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
-        if (today.equals(prefs.getString("backupRemindDay", ""))) return;
+        if (today.equals(prefString("backupRemindDay", ""))) return;
         prefs.edit().putString("backupRemindDay", today).apply();
         toast("已 " + days + " 天未备份，可在「发现 → NAS 同步与备份」里备份");
     }
 
     private void maybeShowOnboarding() {
-        if (!prefs.getBoolean("onboarded18", false)) {
+        if (!prefBool("onboarded18", false)) {
             prefs.edit().putBoolean("onboarded18", true).apply();
             uiHandler.postDelayed(() -> showOnboarding(false), 600);
         }
@@ -9521,7 +9662,7 @@ public class MainActivity extends Activity {
         if (keepAliveLevel() == KeepAliveService.LEVEL_OFF) return;
         try {
             JSONArray arr = new JSONArray(
-                    prefs.getString("liveSession", "[]"));
+                    prefString("liveSession", "[]"));
             int cap = Math.max(1, maxLiveWebViews);
             int delay = 1500;
             int restored = 0;
@@ -9534,7 +9675,15 @@ public class MainActivity extends Activity {
                 restored++;
                 uiHandler.postDelayed(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    WebView w = obtainWebView(a, url);
+                    WebView w;
+                    try {
+                        w = obtainWebView(a, url);
+                    } catch (Throwable t) {
+                        // Broken WebView provider / profile store:
+                        // skip restore instead of crashing on open.
+                        CrashGuard.record(this, "restore-webview", t);
+                        return;
+                    }
                     if (stage != null && w.getParent() != stage) {
                         stage.addView(w, 0, new FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
