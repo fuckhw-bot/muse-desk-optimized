@@ -1829,6 +1829,15 @@ export class ViewManager {
     return { totalBytes, cacheBytes };
   }
 
+  /** Startup hygiene: per-account partitions duplicate each AI site's
+   * JS/HTTP cache; auto-clear HTTP caches (login kept) past 500MB. */
+  public async autoCleanCacheIfHuge(): Promise<void> {
+    try {
+      const { cacheBytes } = await this.getStorageUsage();
+      if (cacheBytes > 500 * 1024 * 1024) await this.clearAllCaches();
+    } catch { /* best effort */ }
+  }
+
   /** Clear HTTP caches only; cookies / login state are kept. */
   public async clearAllCaches(): Promise<{ ok: boolean; freedBytes?: number; error?: string }> {
     try {

@@ -147,7 +147,7 @@ public class MainActivity extends Activity {
     private static int BADGE_RED = Color.parseColor("#FA5151"); // WeChat badge red (dot, no text)
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.8.5";
+    private static final String APP_VERSION = "1.8.6";
 
     static final class Account {
         String id;
@@ -283,6 +283,7 @@ public class MainActivity extends Activity {
             activeId = accounts.get(0).id;
         }
         updateManager = new UpdateManager(this);
+        pruneCacheAsync(); // update APKs / stale camera+screenshots / oversized web cache
         buildUi();
         showTab(0);
         handleDeepLink(getIntent());
@@ -1675,21 +1676,113 @@ public class MainActivity extends Activity {
         return formatBytes(total);
     }
 
+
+    // ------------------------------------------------------ cache hygiene
+    // Why cache grew: every account has its own WebView profile, and each
+    // AI site ships MBs of JS; HTTP/code/GPU caches duplicate per profile
+    // (20+ platforms). Plus update APKs and full-res camera/screenshot
+    // files were never deleted. Login state (cookies/storage) is NOT
+    // cache and is never touched here.
+    private static final long WEB_CACHE_AUTO_CLEAN_BYTES = 300L * 1024 * 1024;
+    private static final long TEMP_CAP_BYTES = 50L * 1024 * 1024;
+    private static final String[] WEB_CACHE_DIR_NAMES = {
+            "Cache", "Code Cache", "GPUCache", "DawnCache", "GrShaderCache",
+            "ShaderCache", "CacheStorage"};
+
+    private void pruneCacheAsync() {
+        new Thread(() -> {
+            try {
+                // Installed update packages are dead weight after launch.
+                deleteChildren(new File(getCacheDir(), "updates"));
+                pruneTempDir(new File(getCacheDir(), "camera"));
+                pruneTempDir(new File(getCacheDir(), "screenshots"));
+                long webCache = webViewCacheBytes();
+                if (webCache > WEB_CACHE_AUTO_CLEAN_BYTES) {
+                    deleteWebViewCacheDirs(new File(getDataDir(), "app_webview"));
+                    uiHandler.post(() -> {
+                        for (WebView v : liveViews.values()) v.clearCache(true);
+                    });
+                }
+            } catch (Exception ignored) { }
+        }).start();
+    }
+
+    private void deleteChildren(File dir) {
+        File[] kids = dir == null ? null : dir.listFiles();
+        if (kids != null) for (File k : kids) deleteRecursive(k);
+    }
+
+    /** Temp files: drop >24h old, then oldest-first until under cap. */
+    private void pruneTempDir(File dir) {
+        File[] kids = dir == null ? null : dir.listFiles();
+        if (kids == null) return;
+        long cutoff = System.currentTimeMillis() - 24L * 3600 * 1000;
+        java.util.List<File> kept = new java.util.ArrayList<>();
+        long total = 0;
+        for (File k : kids) {
+            if (k.isFile() && k.lastModified() < cutoff) k.delete();
+            else { kept.add(k); total += dirSize(k); }
+        }
+        kept.sort((a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        for (File k : kept) {
+            if (total <= TEMP_CAP_BYTES) break;
+            long sz = dirSize(k);
+            deleteRecursive(k);
+            total -= sz;
+        }
+    }
+
+    private long webViewCacheBytes() {
+        return webCacheBytesIn(new File(getDataDir(), "app_webview"));
+    }
+
+    private long webCacheBytesIn(File f) {
+        if (f == null || !f.exists()) return 0;
+        if (f.isDirectory()) {
+            for (String name : WEB_CACHE_DIR_NAMES) {
+                if (name.equals(f.getName())) return dirSize(f);
+            }
+            long total = 0;
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) total += webCacheBytesIn(k);
+            return total;
+        }
+        return 0;
+    }
+
+    private void deleteWebViewCacheDirs(File f) {
+        if (f == null || !f.isDirectory()) return;
+        for (String name : WEB_CACHE_DIR_NAMES) {
+            if (name.equals(f.getName())) { deleteChildren(f); return; }
+        }
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteWebViewCacheDirs(k);
+    }
+
     /** 存储分析: category breakdown computed off the main thread. */
     private void storageMenu(TextView valueView) {
         toast("正在分析存储…");
         new Thread(() -> {
+            long updates = dirSize(new File(getCacheDir(), "updates"));
+            long temp = dirSize(new File(getCacheDir(), "camera"))
+                    + dirSize(new File(getCacheDir(), "screenshots"));
             long cache = dirSize(getCacheDir());
             long avatars = dirSize(new File(getFilesDir(), "avatars"));
             long files = dirSize(getFilesDir());
             long webview = dirSize(new File(getDataDir(), "app_webview"));
+            long webCache = webViewCacheBytes();
             long total = cache + files + webview;
             StringBuilder sb = new StringBuilder();
             sb.append("总占用：").append(formatBytes(total)).append("\n\n");
-            sb.append("网页数据（登录态/站点存储）：").append(formatBytes(webview))
-              .append("（").append(Features18.percentOf(webview, total)).append("%）\n");
-            sb.append("缓存：").append(formatBytes(cache))
-              .append("（").append(Features18.percentOf(cache, total)).append("%）\n");
+            sb.append("网页缓存（每账号独立配置叠加，可清）：").append(formatBytes(webCache))
+              .append("（").append(Features18.percentOf(webCache, total)).append("%）\n");
+            sb.append("网页数据（登录态/站点存储，勿清）：")
+              .append(formatBytes(Math.max(0, webview - webCache))).append("\n");
+            sb.append("应用缓存：").append(formatBytes(cache)).append("\n");
+            sb.append("· 更新包：").append(formatBytes(updates)).append("\n");
+            sb.append("· 拍摄/截图临时：").append(formatBytes(temp)).append("\n");
+            sb.append("· 其它缓存：")
+              .append(formatBytes(Math.max(0, cache - updates - temp))).append("\n");
             sb.append("头像缓存：").append(formatBytes(avatars)).append("\n");
             sb.append("账号/笔记数据：").append(formatBytes(Math.max(0, files - avatars)))
               .append("\n\n各账号头像：\n");
@@ -1707,7 +1800,9 @@ public class MainActivity extends Activity {
                     .setPositiveButton("清除缓存", (d, w) -> {
                         for (WebView view : liveViews.values()) view.clearCache(true);
                         new Thread(() -> {
-                            deleteRecursive(getCacheDir());
+                            deleteChildren(getCacheDir());
+                            deleteWebViewCacheDirs(
+                                    new File(getDataDir(), "app_webview"));
                             String v = storageSummary();
                             uiHandler.post(() -> {
                                 valueView.setText(v);
@@ -1739,7 +1834,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         dialog()
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -2403,6 +2498,14 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
         }
         cb.onReceiveValue(uris.isEmpty() ? null : uris.toArray(new Uri[0]));
+        // Full-res capture is temp: delete after the page has had time
+        // to read/upload it (startup prune is the backstop).
+        final File camFile = pendingCameraFile;
+        if (camFile != null) {
+            uiHandler.postDelayed(() -> {
+                try { camFile.delete(); } catch (Exception ignored) { }
+            }, 10 * 60 * 1000L);
+        }
         pendingCameraUri = null;
         pendingCameraFile = null;
     }

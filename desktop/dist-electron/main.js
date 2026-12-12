@@ -4869,6 +4869,15 @@ var ViewManager = class {
     }
     return { totalBytes, cacheBytes };
   }
+  /** Startup hygiene: per-account partitions duplicate each AI site's
+   * JS/HTTP cache; auto-clear HTTP caches (login kept) past 500MB. */
+  async autoCleanCacheIfHuge() {
+    try {
+      const { cacheBytes } = await this.getStorageUsage();
+      if (cacheBytes > 500 * 1024 * 1024) await this.clearAllCaches();
+    } catch {
+    }
+  }
   /** Clear HTTP caches only; cookies / login state are kept. */
   async clearAllCaches() {
     try {
@@ -5334,6 +5343,7 @@ function createWindow() {
     }),
     () => updateTray()
   );
+  void viewManager.autoCleanCacheIfHuge();
   if (isLocked) {
     viewManager.setOverlayVisible(true);
   }

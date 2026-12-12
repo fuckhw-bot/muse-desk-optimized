@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Icon regression check (vector pathData)
-        run: sh android/check-icons.sh
+        run: sh check-icons.sh  # working-directory is already android/
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -85,6 +85,11 @@ jobs:
             echo "cert sha256: $FP"
             [ "$FP" = "54c6a5e3e5e92b8a2cf260abc6af289af72f61995fd1f284d6c5905d8d3a5319" ] || { echo "::error::Signing certificate fingerprint mismatch - wrong keystore secret"; exit 1; }
           fi
+      - name: Verify APK asset exists
+        run: |
+          test -s AI-Pro-Android.apk || { echo "::error::AI-Pro-Android.apk missing or empty"; ls -la; exit 1; }
+          test -s AI-Pro-Android.apk.sha256 || { echo "::error::checksum missing"; exit 1; }
+          ls -lh AI-Pro-Android.apk*
       - uses: actions/upload-artifact@v4
         with:
           name: AI-Pro-Android

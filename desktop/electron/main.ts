@@ -213,6 +213,7 @@ function createWindow(): void {
     }),
     () => updateTray()
   );
+  void viewManager.autoCleanCacheIfHuge();
   if (isLocked) {
     viewManager.setOverlayVisible(true);
   }
