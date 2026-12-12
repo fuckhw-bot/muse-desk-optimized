@@ -52,7 +52,8 @@ export function platformCookieDomains(
   return [...domains];
 }
 
-function domainAllowed(cookieDomain: string, allowed: string[]): boolean {
+/** True when cookieDomain is an allowed platform domain or subdomain. */
+export function cookieDomainAllowed(cookieDomain: string, allowed: string[]): boolean {
   if (allowed.length === 0) return true;
   const host = cookieDomain.trim().toLowerCase().replace(/^\./, '');
   if (!host) return true;
@@ -106,7 +107,7 @@ export function parseCookies(text: string, allowedDomains: string[]): CookiePars
     let skipped = 0;
     for (const c of list) {
       if (!c) continue;
-      if (!domainAllowed(c.domain, allowedDomains)) {
+      if (!cookieDomainAllowed(c.domain, allowedDomains)) {
         skipped += 1;
         continue;
       }
@@ -386,44 +387,6 @@ export function assignProxiesRoundRobin(
     out[id] = proxyUrls[i % proxyUrls.length];
   });
   return out;
-}
-
-// ------------------------------------------------------------ smart switch
-
-export interface SmartSwitchAccount {
-  id: string;
-  platform: string;
-  createdAt: number;
-  cooldownUntil?: number | null;
-}
-
-/**
- * Pick the least-recently-used other account on the same platform as the
- * active one (skipping accounts still cooling down). Null when there is
- * no same-platform alternative.
- */
-export function pickSmartSwitch(
-  accounts: SmartSwitchAccount[],
-  lastActiveAt: Record<string, number>,
-  activeId: string | null,
-  now = Date.now()
-): string | null {
-  const active = accounts.find((a) => a.id === activeId);
-  if (!active) return accounts[0]?.id ?? null;
-  const candidates = accounts.filter(
-    (a) =>
-      a.id !== active.id &&
-      a.platform === active.platform &&
-      !(typeof a.cooldownUntil === 'number' && a.cooldownUntil > now)
-  );
-  if (candidates.length === 0) return null;
-  candidates.sort((x, y) => {
-    const lx = lastActiveAt[x.id] ?? 0;
-    const ly = lastActiveAt[y.id] ?? 0;
-    if (lx !== ly) return lx - ly;
-    return x.createdAt - y.createdAt;
-  });
-  return candidates[0].id;
 }
 
 export function isLoginPageUrl(url: string): boolean {

@@ -1,7 +1,6 @@
 import {
   BrowserWindow,
   Menu,
-  Notification,
   Tray,
   app,
   clipboard,
@@ -9,8 +8,11 @@ import {
   globalShortcut,
   ipcMain,
   nativeImage,
+  Notification,
   nativeTheme,
   powerMonitor,
+  powerSaveBlocker,
+  safeStorage,
   screen,
   shell,
 } from 'electron';
@@ -25,6 +27,7 @@ import type {
   SharedExtension,
   SharedExtensionDraft,
   StageBounds,
+  SyncResult,
 } from '../src/types';
 import { buildTrayMenu, showAccountContextMenu } from './menu';
 import {
@@ -36,9 +39,25 @@ import {
   verifyPin,
 } from './privacy';
 import { testProxy } from './proxyTest';
+import {
+  decryptSyncJson,
+  encryptSyncJson,
+  isSyncEnvelope,
+} from './configCrypto';
+import {
+  buildSyncPayload,
+  legacyConfigToSyncPayload,
+  parseSyncPayload,
+  type SyncPayload,
+} from '../src/lib/syncPayload';
+import type { PromptTemplate } from '../src/lib/features';
 import { ConfigStore } from './store';
 import { UpdateService } from './updater';
 import { ViewManager } from './viewManager';
+import {
+  needsPowerSaveBlocker,
+  normalizeKeepAliveLevel,
+} from '../src/lib/keepAlive';
 
 // Renamed to AI Pro in 1.6.0. Pin userData to the legacy MuseDesk folder so
 // existing accounts/partitions are kept after the productName change.
@@ -46,6 +65,22 @@ app.setName('AI Pro');
 try {
   app.setPath('userData', path.join(app.getPath('appData'), 'MuseDesk'));
 } catch { /* keep default if appData is unavailable */ }
+
+// Minimal cache (default on): cap Chromium disk/media cache per profile.
+// Read the persisted pref directly; switches must be set before ready.
+try {
+  const cfgPath = path.join(app.getPath('userData'), 'musedesk-config.json');
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as {
+    settings?: { minimalCache?: boolean };
+  };
+  if (cfg.settings?.minimalCache !== false) {
+    app.commandLine.appendSwitch('disk-cache-size', String(64 * 1024 * 1024));
+    app.commandLine.appendSwitch('media-cache-size', String(32 * 1024 * 1024));
+  }
+} catch {
+  app.commandLine.appendSwitch('disk-cache-size', String(64 * 1024 * 1024));
+  app.commandLine.appendSwitch('media-cache-size', String(32 * 1024 * 1024));
+}
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -65,6 +100,40 @@ let preMiniState: {
   splitSecondaryId: string | null;
 } | null = null;
 let currentGlobalShortcut = '';
+let powerBlockerId: number | null = null;
+
+/**
+ * 强 keepalive: prevent-app-suspension stops macOS App Nap / Windows
+ * app suspension so background accounts keep detecting replies.
+ * 标准/关 release it (system may sleep/suspend: battery-friendly).
+ * This never blocks lid-close/shutdown chosen by the user.
+ */
+function applyPowerSaveBlocker(): void {
+  const level = normalizeKeepAliveLevel(store?.getSettings().keepAliveLevel);
+  const want = needsPowerSaveBlocker(level);
+  try {
+    if (want && (powerBlockerId === null
+        || !powerSaveBlocker.isStarted(powerBlockerId))) {
+      powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    } else if (!want && powerBlockerId !== null) {
+      if (powerSaveBlocker.isStarted(powerBlockerId)) {
+        powerSaveBlocker.stop(powerBlockerId);
+      }
+      powerBlockerId = null;
+    }
+  } catch { /* platform without blocker: degrade silently */ }
+  // Renderer timers follow the same policy as account views.
+  try {
+    mainWindow?.webContents.setBackgroundThrottling(level === 'off');
+  } catch { /* ignore */ }
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
 function resolveAssetPath(filename: string): string {
   const candidates = [
     path.join(app.getAppPath(), 'assets', filename),
@@ -95,10 +164,9 @@ function registerGlobalToggleShortcut(shortcut: string): boolean {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       if (mainWindow.isVisible() && mainWindow.isFocused()) {
         mainWindow.hide();
+        viewManager?.onWindowHidden();
       } else {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
+        showMainWindow();
       }
     });
     if (ok) {
@@ -146,9 +214,7 @@ function updateTray(): void {
       viewManager,
       () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
-          if (mainWindow.isMinimized()) mainWindow.restore();
-          mainWindow.show();
-          mainWindow.focus();
+          showMainWindow();
           lockMainApp();
         }
       },
@@ -162,6 +228,7 @@ function updateTray(): void {
 
 function createWindow(): void {
   store = new ConfigStore();
+  migrateLegacySecret();
   const savedBounds = store.getWindowBounds();
   const settings = store.getSettings();
   const isDark =
@@ -262,12 +329,31 @@ function createWindow(): void {
     rendererReloads = 0;
   });
 
+  mainWindow.on('focus', () => viewManager?.onWindowShown());
+  mainWindow.on('show', () => viewManager?.onWindowShown());
+  mainWindow.on('restore', () => viewManager?.onWindowShown());
+
+  // Close-to-tray vs quit (setting): hiding keeps every account view
+  // alive in the tray/menu bar; quitting is always available from the
+  // tray menu / Cmd+Q and restores the session on next launch.
   mainWindow.on('close', (event) => {
     if (!isQuitting && store.getSettings().minimizeToTray) {
       event.preventDefault();
       mainWindow?.hide();
+      viewManager?.onWindowHidden();
     }
   });
+  // Optional: minimize button also hides to tray (default off: the
+  // window minimizes to taskbar/Dock as usual, views keep running
+  // per keepalive level either way).
+  mainWindow.on('minimize', () => {
+    if (!isQuitting && store.getSettings().minimizeButtonToTray) {
+      mainWindow?.hide();
+    }
+    viewManager?.onWindowHidden();
+  });
+  mainWindow.on('hide', () => viewManager?.onWindowHidden());
+  applyPowerSaveBlocker();
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
@@ -279,8 +365,14 @@ function createWindow(): void {
     if (split.enabled && split.primaryId && split.secondaryId) {
       void viewManager.setSplitEnabled(true, split.secondaryId);
     }
-    viewManager.schedulePrewarm();
+    // Session restore: reopen accounts that were open at quit (with
+    // their tabs); only fall back to generic prewarm when there is
+    // no session to restore.
+    if (!viewManager.restoreSession()) {
+      viewManager.schedulePrewarm();
+    }
     updateService.scheduleStartupCheck(settings.autoCheckUpdates);
+    scheduleAutoSync();
   });
 
   // Tray icon
@@ -292,11 +384,12 @@ function createWindow(): void {
   tray.setToolTip('AI Pro — 20+ AI 平台多账号工作台');
   tray.on('click', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isVisible()) {
-      mainWindow.focus();
+    if (mainWindow.isVisible() && !mainWindow.isMinimized()
+        && mainWindow.isFocused()) {
+      mainWindow.hide();
+      viewManager?.onWindowHidden();
     } else {
-      mainWindow.show();
-      mainWindow.focus();
+      showMainWindow();
     }
   });
   updateTray();
@@ -351,47 +444,371 @@ function createWindow(): void {
 }
 
 
-function webdavTargetUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (/\.(json|enc)$/i.test(trimmed)) return trimmed;
-  return `${trimmed.replace(/\/+$/, '')}/ai-pro-config.encrypted.json`;
+// ---------------------------------------------------------- NAS sync
+// Two transports, one envelope/payload (src/lib/syncPayload.ts):
+//  - WebDAV: ai-pro-sync.enc.json under the configured base (fnOS preset
+//    host yuanyiwei.top, port 5005 / 5006 HTTPS); old desktop file
+//    ai-pro-config.encrypted.json is read as a fallback.
+//  - AI Pro NAS service (fnOS .fpk): GET /health, PUT/GET /sync,
+//    optional Bearer token. Preset http://yuanyiwei.top:18787.
+// Passwords/tokens are stored only via Electron safeStorage.
+
+function encryptSecret(plain: string): string | null {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return null;
+    return safeStorage.encryptString(plain).toString('base64');
+  } catch {
+    return null;
+  }
 }
 
-async function webdavRequest(
-  method: string,
-  body?: string
-): Promise<{ ok: boolean; status: number; text?: string; error?: string }> {
+function decryptSecret(enc: string | undefined): string {
+  if (!enc) return '';
+  try {
+    return safeStorage.decryptString(Buffer.from(enc, 'base64'));
+  } catch {
+    return '';
+  }
+}
+
+function storedWebdavPassword(): string {
   const settings = store.getSettings();
-  const url = (settings.webdavUrl ?? '').trim();
-  if (!url) return { ok: false, status: 0, error: '请先填写 WebDAV 地址' };
-  if (!/^https?:\/\//i.test(url)) return { ok: false, status: 0, error: 'WebDAV 地址需以 http(s):// 开头' };
-  const auth = Buffer.from(
-    `${settings.webdavUser ?? ''}:${settings.webdavPassword ?? ''}`,
-    'utf-8'
-  ).toString('base64');
+  return decryptSecret(settings.webdavPasswordEnc) || settings.webdavPassword || '';
+}
+
+function storedSyncPassword(): string {
+  return decryptSecret(store.getSettings().syncPasswordEnc);
+}
+
+/** Move a legacy plaintext WebDAV password into safeStorage. */
+function migrateLegacySecret(): void {
+  const settings = store.getSettings();
+  if (settings.webdavPassword && !settings.webdavPasswordEnc) {
+    const enc = encryptSecret(settings.webdavPassword);
+    if (enc) {
+      store.updateSettings({ webdavPasswordEnc: enc, webdavPassword: '' });
+    }
+  }
+}
+
+function effectiveWebdavBase(): string {
+  const settings = store.getSettings();
+  const override = (settings.webdavUrl ?? '').trim();
+  if (override) return override;
+  const host = (settings.webdavHost ?? 'yuanyiwei.top').trim() || 'yuanyiwei.top';
+  const port = settings.webdavPort || (settings.webdavHttps ? 5006 : 5005);
+  const rawPath = (settings.webdavPath ?? '/').trim() || '/';
+  const p = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  return `${settings.webdavHttps ? 'https' : 'http'}://${host}:${port}${p}`;
+}
+
+function webdavFileUrl(fileName: string): string {
+  const base = effectiveWebdavBase();
+  if (/\.json$/i.test(base)) return base;
+  return `${base.replace(/\/+$/, '')}/${fileName}`;
+}
+
+interface SyncHttpResult {
+  ok: boolean;
+  status: number;
+  text?: string;
+  error?: string;
+}
+
+async function syncHttp(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body?: string
+): Promise<SyncHttpResult> {
+  if (!/^https?:\/\//i.test(url)) {
+    return { ok: false, status: 0, error: '同步地址需以 http(s):// 开头' };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20_000);
   try {
-    const res = await fetch(webdavTargetUrl(url), {
+    const res = await fetch(url, {
       method,
       headers: {
-        Authorization: `Basic ${auth}`,
+        ...headers,
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body,
       signal: controller.signal,
     });
     const text = method === 'GET' ? await res.text() : undefined;
-    return { ok: res.ok, status: res.status, text, error: res.ok ? undefined : `HTTP ${res.status}` };
+    return {
+      ok: res.ok,
+      status: res.status,
+      text,
+      error: res.ok ? undefined : `HTTP ${res.status}`,
+    };
   } catch (err) {
     return {
       ok: false,
       status: 0,
-      error: err instanceof Error ? err.message : 'WebDAV 请求失败',
+      error: err instanceof Error ? err.message : '同步请求失败',
     };
   } finally {
     clearTimeout(timer);
   }
+}
+
+function webdavHeaders(): Record<string, string> {
+  const settings = store.getSettings();
+  const auth = Buffer.from(
+    `${settings.webdavUser ?? ''}:${storedWebdavPassword()}`,
+    'utf-8'
+  ).toString('base64');
+  return { Authorization: `Basic ${auth}`, Depth: '0' };
+}
+
+function nasServiceBase(): string {
+  return (store.getSettings().nasServiceUrl ?? 'http://yuanyiwei.top:18787')
+    .trim()
+    .replace(/\/+$/, '');
+}
+
+function nasHeaders(): Record<string, string> {
+  const token = decryptSecret(store.getSettings().nasTokenEnc);
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function isNasServiceMode(): boolean {
+  return store.getSettings().syncMode === 'nas-service';
+}
+
+async function syncTestConnection(): Promise<{ ok: boolean; error?: string }> {
+  if (isNasServiceMode()) {
+    const res = await syncHttp(`${nasServiceBase()}/health`, 'GET', nasHeaders());
+    return res.ok
+      ? { ok: true }
+      : { ok: false, error: res.error || 'NAS 服务连接失败' };
+  }
+  const res = await syncHttp(
+    webdavFileUrl('ai-pro-sync.enc.json'), 'PROPFIND', webdavHeaders()
+  );
+  // 404 = reachable + authorized, sync file just not uploaded yet.
+  if (res.ok || res.status === 404 || res.status === 207) return { ok: true };
+  return { ok: false, error: res.error || '连接失败' };
+}
+
+/** Fetch remote envelope; WebDAV falls back to the legacy desktop file. */
+async function syncFetchRemote(): Promise<SyncHttpResult & { legacy?: boolean }> {
+  if (isNasServiceMode()) {
+    return syncHttp(`${nasServiceBase()}/sync`, 'GET', nasHeaders());
+  }
+  const res = await syncHttp(
+    webdavFileUrl('ai-pro-sync.enc.json'), 'GET', webdavHeaders()
+  );
+  if (res.status === 404 && !/\.json$/i.test(effectiveWebdavBase())) {
+    const legacy = await syncHttp(
+      webdavFileUrl('ai-pro-config.encrypted.json'), 'GET', webdavHeaders()
+    );
+    if (legacy.ok && legacy.text) return { ...legacy, legacy: true };
+  }
+  return res;
+}
+
+async function syncPutRemote(blob: string): Promise<SyncHttpResult> {
+  if (isNasServiceMode()) {
+    return syncHttp(`${nasServiceBase()}/sync`, 'PUT', nasHeaders(), blob);
+  }
+  return syncHttp(
+    webdavFileUrl('ai-pro-sync.enc.json'), 'PUT', webdavHeaders(), blob
+  );
+}
+
+function resolveSyncPassword(input: string): { password: string; error?: string } {
+  const provided = (input ?? '').trim();
+  if (provided) {
+    if (provided.length < 8) return { password: '', error: '同步密码至少 8 位' };
+    const enc = encryptSecret(provided);
+    if (enc) store.updateSettings({ syncPasswordEnc: enc });
+    return { password: provided };
+  }
+  const stored = storedSyncPassword();
+  if (!stored) return { password: '', error: '请填写同步密码（至少 8 位）' };
+  return { password: stored };
+}
+
+function parseRemotePayload(
+  text: string,
+  password: string,
+  legacy?: boolean
+): SyncPayload {
+  if (!legacy && isSyncEnvelope(text)) {
+    return parseSyncPayload(decryptSyncJson(text, password));
+  }
+  // Legacy desktop envelope (scrypt) or a legacy file in either slot.
+  return legacyConfigToSyncPayload(decryptConfigJson(text, password));
+}
+
+async function syncUp(passwordInput: string, force: boolean): Promise<SyncResult> {
+  const { password, error } = resolveSyncPassword(passwordInput);
+  if (error) return { ok: false, error };
+  try {
+    if (!force) {
+      const remote = await syncFetchRemote();
+      if (remote.ok && remote.text) {
+        let remotePayload: SyncPayload | null = null;
+        try {
+          remotePayload = parseRemotePayload(remote.text, password, remote.legacy);
+        } catch {
+          return {
+            ok: false, conflict: true,
+            error: '远端已有同步文件但无法用当前同步密码解密，覆盖将丢失远端数据',
+          };
+        }
+        const lastSyncAt = store.getSettings().lastSyncAt ?? 0;
+        if (remotePayload.updatedAt > lastSyncAt) {
+          return {
+            ok: false, conflict: true,
+            remoteUpdatedAt: remotePayload.updatedAt,
+            localUpdatedAt: store.getDataUpdatedAt(),
+            remoteDevice: remotePayload.device,
+            error: '远端同步数据比本机上次同步更新，覆盖上传将以本机为准',
+          };
+        }
+      }
+    }
+    // Login-state sessions for opted-in accounts only (encrypted in
+    // the same envelope; master gate inside collectSyncedSessions).
+    const sessions = viewManager
+      ? await viewManager.collectSyncedSessions() : [];
+    const payload = buildSyncPayload({
+      accounts: store.getAccounts(),
+      prompts: store.getPrompts(),
+      notes: store.getNotes(),
+      settings: store.getSettings(),
+      device: process.platform === 'darwin' ? 'macos' : 'windows',
+      updatedAt: Math.max(Date.now(), store.getDataUpdatedAt()),
+      sessions,
+    });
+    const blob = encryptSyncJson(JSON.stringify(payload), password);
+    const res = await syncPutRemote(blob);
+    if (!res.ok) return { ok: false, error: res.error || '上传失败' };
+    store.updateSettings({ lastSyncAt: payload.updatedAt, lastSyncError: '' });
+    viewManager?.markSessionsSynced(sessions.map((x) => x.accountId));
+    viewManager?.emitSnapshot();
+    return {
+      ok: true,
+      count: payload.accounts.length,
+      sessionsExported: sessions.length,
+      sessionNames: sessions.map(
+        (x) => store.getAccount(x.accountId)?.name ?? x.accountId
+      ),
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '同步上传失败' };
+  }
+}
+
+async function syncDown(passwordInput: string, force: boolean): Promise<SyncResult> {
+  const { password, error } = resolveSyncPassword(passwordInput);
+  if (error) return { ok: false, error };
+  const remote = await syncFetchRemote();
+  if (!remote.ok || !remote.text) {
+    return {
+      ok: false,
+      error: remote.status === 404
+        ? '远端还没有同步文件，请先在另一台设备上传'
+        : remote.error || '下载失败',
+    };
+  }
+  let payload: SyncPayload;
+  try {
+    payload = parseRemotePayload(remote.text, password, remote.legacy);
+  } catch {
+    return { ok: false, error: '解密失败：同步密码错误或远端文件已损坏' };
+  }
+  const localUpdatedAt = store.getDataUpdatedAt();
+  const lastSyncAt = store.getSettings().lastSyncAt ?? 0;
+  if (!force && localUpdatedAt > payload.updatedAt && localUpdatedAt > lastSyncAt) {
+    return {
+      ok: false, conflict: true,
+      remoteUpdatedAt: payload.updatedAt,
+      localUpdatedAt,
+      remoteDevice: payload.device,
+      error: '本机数据比远端更新，下载合并前请确认',
+    };
+  }
+  const merged = store.applySyncPayload(payload);
+  // Apply opted-in login-state sessions (newer-wins inside); notify
+  // in-app via lastSyncNotice + system notification when unfocused.
+  const sessionResult = viewManager
+    ? await viewManager.applySyncedSessions(payload.sessions)
+    : { applied: [] as string[], skipped: 0, cookies: 0 };
+  const notice = sessionResult.applied.length > 0
+    ? `已同步登录状态：${sessionResult.applied.join('、')}（${new Date().toLocaleString('zh-CN')}，打开即已登录）`
+    : '';
+  store.updateSettings({
+    lastSyncAt: Math.max(payload.updatedAt, lastSyncAt),
+    lastSyncError: '',
+    ...(notice ? { lastSyncNotice: notice } : {}),
+  });
+  if (notice && mainWindow && !mainWindow.isFocused()
+      && Notification.isSupported()) {
+    new Notification({ title: 'AI Pro 登录状态已同步', body: notice }).show();
+  }
+  const nextActive = store.getAll().activeAccountId;
+  if (nextActive) void viewManager.activateAccount(nextActive);
+  else viewManager.emitSnapshot();
+  return {
+    ok: true,
+    count: merged.count,
+    added: merged.added,
+    sessionsApplied: sessionResult.applied.length,
+    sessionsSkipped: sessionResult.skipped,
+    sessionNames: sessionResult.applied,
+  };
+}
+
+let autoSyncTimer: NodeJS.Timeout | null = null;
+let autoSyncRunning = false;
+
+/** Auto-sync: download-merge when remote is newer, else upload local. */
+async function runAutoSync(): Promise<void> {
+  const settings = store.getSettings();
+  if (!settings.webdavAutoSync || autoSyncRunning) return;
+  if (!storedSyncPassword()) return;
+  if (!isNasServiceMode() && !storedWebdavPassword() && !settings.webdavUser) return;
+  autoSyncRunning = true;
+  try {
+    const remote = await syncFetchRemote();
+    const lastSyncAt = settings.lastSyncAt ?? 0;
+    let remoteUpdatedAt = 0;
+    if (remote.ok && remote.text) {
+      try {
+        remoteUpdatedAt = parseRemotePayload(
+          remote.text, storedSyncPassword(), remote.legacy
+        ).updatedAt;
+      } catch {
+        store.updateSettings({ lastSyncError: '自动同步：远端文件解密失败' });
+        return;
+      }
+    }
+    if (remoteUpdatedAt > lastSyncAt && remoteUpdatedAt > store.getDataUpdatedAt()) {
+      const res = await syncDown('', true);
+      if (!res.ok) store.updateSettings({ lastSyncError: `自动同步下载失败：${res.error ?? ''}` });
+    } else if (store.getDataUpdatedAt() > lastSyncAt) {
+      const res = await syncUp('', true);
+      if (!res.ok) store.updateSettings({ lastSyncError: `自动同步上传失败：${res.error ?? ''}` });
+    }
+  } catch (err) {
+    store.updateSettings({
+      lastSyncError: `自动同步失败：${err instanceof Error ? err.message : '未知错误'}`,
+    });
+  } finally {
+    autoSyncRunning = false;
+    viewManager?.emitSnapshot();
+  }
+}
+
+function scheduleAutoSync(): void {
+  if (autoSyncTimer) clearInterval(autoSyncTimer);
+  setTimeout(() => void runAutoSync(), 20_000);
+  autoSyncTimer = setInterval(() => void runAutoSync(), 30 * 60_000);
 }
 
 function registerIpcHandlers(): void {
@@ -421,8 +838,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('account:clear-session', (_e, id: string) =>
     viewManager.clearAccountSession(id)
   );
-  ipcMain.handle('account:sync-profile', (_e, accountId: string) =>
-    viewManager.syncAccountProfile(accountId, true)
+  ipcMain.handle('account:sync-profile', (_e, accountId: string, resetCustom?: boolean) =>
+    viewManager.syncAccountProfile(accountId, true, Boolean(resetCustom))
   );
   ipcMain.handle(
     'account:import-cookies',
@@ -595,38 +1012,19 @@ function registerIpcHandlers(): void {
       clearTimeout(timer);
     }
   });
-  ipcMain.handle('webdav:test', async () => {
-    const res = await webdavRequest('PROPFIND');
-    // 404 = reachable + authorized, file just not uploaded yet.
-    if (res.ok || res.status === 404) return { ok: true };
-    return { ok: false, error: res.error || '连接失败' };
+  ipcMain.handle('webdav:test', () => syncTestConnection());
+  ipcMain.handle('webdav:sync-up', (_e, syncPassword: string, force?: boolean) =>
+    syncUp(syncPassword ?? '', Boolean(force))
+  );
+  ipcMain.handle('webdav:sync-down', (_e, syncPassword: string, force?: boolean) =>
+    syncDown(syncPassword ?? '', Boolean(force))
+  );
+  ipcMain.handle('prompts:save', (_e, prompts: PromptTemplate[]) => {
+    store.savePrompts(Array.isArray(prompts) ? prompts : []);
+    viewManager.emitSnapshot();
   });
-  ipcMain.handle('webdav:sync-up', async (_e, syncPassword: string) => {
-    try {
-      const blob = encryptConfigJson(store.exportConfig(), syncPassword);
-      const res = await webdavRequest('PUT', blob);
-      return res.ok ? { ok: true } : { ok: false, error: res.error || '上传失败' };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : '加密失败' };
-    }
-  });
-  ipcMain.handle('webdav:sync-down', async (_e, syncPassword: string) => {
-    const res = await webdavRequest('GET');
-    if (!res.ok || !res.text) {
-      return { ok: false, error: res.status === 404 ? '远端还没有同步文件，请先上传' : res.error || '下载失败' };
-    }
-    try {
-      const plain = decryptConfigJson(res.text, syncPassword);
-      const imported = store.importConfig(plain);
-      if (imported.ok) {
-        const nextActive = store.getAll().activeAccountId;
-        if (nextActive) void viewManager.activateAccount(nextActive);
-        else viewManager.emitSnapshot();
-      }
-      return imported;
-    } catch {
-      return { ok: false, error: '解密失败：同步密码错误或远端文件已损坏' };
-    }
+  ipcMain.on('account:page-activity', (event) => {
+    viewManager?.handlePageActivity(event.sender.id);
   });
 
   ipcMain.handle('privacy:set-pin', (_e, pin: string) => {
@@ -684,9 +1082,31 @@ function registerIpcHandlers(): void {
   );
   ipcMain.on('view:stop-find', () => viewManager.stopFindInPage());
 
-  ipcMain.handle('settings:update', async (_e, patch: Partial<AppSettings>) => {
+  ipcMain.handle('settings:update', async (_e, rawPatch: Partial<AppSettings>) => {
+    const patch: Partial<AppSettings> = { ...rawPatch };
+    // Secrets go to safeStorage only; blank means "keep stored".
+    if (typeof patch.webdavPassword === 'string') {
+      if (patch.webdavPassword) {
+        const enc = encryptSecret(patch.webdavPassword);
+        if (!enc) return { ok: false, error: '系统安全存储不可用，未保存 WebDAV 密码' };
+        patch.webdavPasswordEnc = enc;
+      }
+      patch.webdavPassword = '';
+    }
+    if (typeof patch.nasToken === 'string') {
+      if (patch.nasToken) {
+        const enc = encryptSecret(patch.nasToken);
+        if (!enc) return { ok: false, error: '系统安全存储不可用，未保存 NAS 令牌' };
+        patch.nasTokenEnc = enc;
+      }
+      delete patch.nasToken;
+    }
+    if (!rawPatch.webdavPassword) delete patch.webdavPasswordEnc;
+    delete patch.syncPasswordEnc;
+    if (!rawPatch.nasToken) delete patch.nasTokenEnc;
     const prev = store.getSettings();
     const next = store.updateSettings(patch);
+    if (patch.webdavAutoSync) void runAutoSync();
 
     if (typeof patch.globalShortcut === 'string' && patch.globalShortcut !== prev.globalShortcut) {
       const ok = registerGlobalToggleShortcut(patch.globalShortcut);
@@ -703,6 +1123,7 @@ function registerIpcHandlers(): void {
     }
 
     await viewManager.applyGlobalSettings(prev, next);
+    applyPowerSaveBlocker();
     return { ok: true };
   });
 
@@ -834,11 +1255,6 @@ function registerIpcHandlers(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
   ipcMain.on('toolbox:clipboard-write', (_e, text: string) => clipboard.writeText(text ?? ''));
-  ipcMain.on('toolbox:notify', (_e, title: string, body: string) => {
-    try {
-      if (Notification.isSupported()) new Notification({ title, body }).show();
-    } catch { /* notifications unavailable */ }
-  });
   const autoBackupDir = () => path.join(app.getPath('userData'), 'auto-backups');
   ipcMain.handle('toolbox:auto-backup-now', () => {
     try {
@@ -906,24 +1322,44 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+  app.on('second-instance', () => showMainWindow());
+  // macOS Dock click while hidden in menu bar / minimized.
+  app.on('activate', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) showMainWindow();
   });
   app.whenReady().then(() => {
     registerIpcHandlers();
     createWindow();
   });
 
-  app.on('before-quit', () => {
+  let cacheClearedOnQuit = false;
+  app.on('before-quit', (event) => {
+    // Persist open accounts/tabs for session restore before anything
+    // tears views down.
+    viewManager?.flushSession();
+    // Minimal cache: clear HTTP/code caches on exit (login kept).
+    if (!cacheClearedOnQuit && store?.getSettings().minimalCache !== false && viewManager) {
+      event.preventDefault();
+      cacheClearedOnQuit = true;
+      const timeout = new Promise<void>((r) => setTimeout(r, 3000));
+      void Promise.race([viewManager.clearAllCaches(), timeout]).finally(() => app.quit());
+      return;
+    }
     isQuitting = true;
+    if (powerBlockerId !== null) {
+      try {
+        if (powerSaveBlocker.isStarted(powerBlockerId)) {
+          powerSaveBlocker.stop(powerBlockerId);
+        }
+      } catch { /* ignore */ }
+      powerBlockerId = null;
+    }
     globalShortcut.unregisterAll();
     if (idleLockTimer) {
       clearInterval(idleLockTimer);
       idleLockTimer = null;
     }
+    if (autoSyncTimer) clearInterval(autoSyncTimer);
     updateService?.dispose();
     viewManager?.dispose();
   });

@@ -29,4 +29,64 @@ try {
   void import_electron.webFrame.executeJavaScript(HOOK_SCRIPT);
 } catch {
 }
+try {
+  const startedAt = Date.now();
+  let lastSent = 0;
+  let pending = false;
+  const MESSAGE_HINT = /message|assistant|response|reply|bubble|markdown|prose|chat-turn|model-response/i;
+  const send = () => {
+    const now = Date.now();
+    if (now - lastSent < 15e3) {
+      if (!pending) {
+        pending = true;
+        setTimeout(() => {
+          pending = false;
+          send();
+        }, 15e3 - (now - lastSent));
+      }
+      return;
+    }
+    lastSent = now;
+    try {
+      import_electron.ipcRenderer.send("account:page-activity");
+    } catch {
+    }
+  };
+  const looksLikeReply = (node) => {
+    const el = node;
+    if (!el || typeof el !== "object" || !el.getBoundingClientRect) return false;
+    if (el.closest('textarea, input, [contenteditable="true"], nav, header, [role="menu"], [role="dialog"]')) {
+      return false;
+    }
+    const text = (el.textContent || "").trim();
+    if (text.length < 24) return false;
+    const hint = `${el.className || ""} ${el.getAttribute("data-testid") || ""} ${el.getAttribute("role") || ""}`;
+    if (MESSAGE_HINT.test(hint)) return true;
+    const r = el.getBoundingClientRect();
+    return r.width > 200 && r.height > 24 && text.length > 60;
+  };
+  const start = () => {
+    const doc = globalThis.document;
+    if (!doc?.documentElement) return;
+    const observer = new globalThis.MutationObserver((mutations) => {
+      if (Date.now() - startedAt < 8e3) return;
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (looksLikeReply(node)) {
+            send();
+            return;
+          }
+        }
+      }
+    });
+    observer.observe(doc.documentElement, { childList: true, subtree: true });
+  };
+  const doc0 = globalThis.document;
+  if (doc0?.readyState === "loading") {
+    doc0.addEventListener("DOMContentLoaded", start, { once: true });
+  } else {
+    start();
+  }
+} catch {
+}
 //# sourceMappingURL=profileHookPreload.js.map

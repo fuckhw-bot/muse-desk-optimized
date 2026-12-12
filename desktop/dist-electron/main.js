@@ -145,7 +145,7 @@ function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
     },
     { type: "separator" },
     {
-      label: accountPlatform(account) === "custom" ? "\u81EA\u5B9A\u4E49\u7AD9\u70B9\u4E0D\u652F\u6301\u5F62\u8C61\u540C\u6B65" : isSleeping ? "\u540C\u6B65\u5F62\u8C61\uFF08\u5148\u5524\u9192\u8D26\u53F7\uFF09" : "\u540C\u6B65\u5F62\u8C61\uFF08\u767B\u5F55\u540E\u81EA\u52A8\u83B7\u53D6\u5934\u50CF\u4E0E\u540D\u79F0\uFF09",
+      label: accountPlatform(account) === "custom" ? "\u81EA\u5B9A\u4E49\u7AD9\u70B9\u4E0D\u652F\u6301\u5F62\u8C61\u540C\u6B65" : isSleeping ? "\u5237\u65B0\u5934\u50CF\u4E0E\u540D\u79F0\uFF08\u5148\u5524\u9192\u8D26\u53F7\uFF09" : "\u5237\u65B0\u5934\u50CF\u4E0E\u540D\u79F0\uFF08\u81EA\u5B9A\u4E49\u4E0D\u88AB\u8986\u76D6\uFF09",
       enabled: !isSleeping && accountPlatform(account) !== "custom",
       click: () => void viewManager2.syncAccountProfile(accountId, true)
     },
@@ -225,12 +225,6 @@ function showWebContextMenu(ownerWindow, viewManager2, accountId, wc, params, al
   } else if (params.selectionText) {
     items.push(
       { label: "\u590D\u5236\u9009\u4E2D\u6587\u672C", role: "copy" },
-      {
-        label: "\u7FFB\u8BD1\u9009\u4E2D\u6587\u672C\uFF08\u7CFB\u7EDF\u6D4F\u89C8\u5668\uFF09",
-        click: () => void import_electron.shell.openExternal(
-          `https://translate.google.com/?sl=auto&tl=zh-CN&text=${encodeURIComponent(params.selectionText.slice(0, 1800))}&op=translate`
-        )
-      },
       { type: "separator" }
     );
   }
@@ -407,6 +401,58 @@ function decryptConfigJson(envelopeJson, password) {
     decipher.update(Buffer.from(parsed.data, "base64")),
     decipher.final()
   ]).toString("utf-8");
+}
+var SYNC_FORMAT = "mh-encrypted-backup";
+function encryptSyncJson(plainJson, password) {
+  if (!password || password.length < 8) throw new Error("\u540C\u6B65\u5BC6\u7801\u81F3\u5C11 8 \u4F4D");
+  const salt = import_node_crypto.default.randomBytes(16);
+  const iv = import_node_crypto.default.randomBytes(12);
+  const key = import_node_crypto.default.pbkdf2Sync(password, salt, 12e4, 32, "sha256");
+  const cipher = import_node_crypto.default.createCipheriv("aes-256-gcm", key, iv);
+  const data = Buffer.concat([
+    cipher.update(plainJson, "utf-8"),
+    cipher.final(),
+    cipher.getAuthTag()
+  ]);
+  return JSON.stringify({
+    format: SYNC_FORMAT,
+    version: 1,
+    kdf: "pbkdf2-sha256-120k",
+    salt: salt.toString("base64"),
+    iv: iv.toString("base64"),
+    data: data.toString("base64")
+  }, null, 2);
+}
+function decryptSyncJson(envelopeJson, password) {
+  const parsed = JSON.parse(envelopeJson);
+  if (parsed.format !== SYNC_FORMAT) throw new Error("\u4E0D\u662F AI Pro \u540C\u6B65\u6587\u4EF6");
+  if (!password) throw new Error("\u8BF7\u8F93\u5165\u540C\u6B65\u5BC6\u7801");
+  const key = import_node_crypto.default.pbkdf2Sync(
+    password,
+    Buffer.from(parsed.salt, "base64"),
+    12e4,
+    32,
+    "sha256"
+  );
+  const raw = Buffer.from(parsed.data, "base64");
+  if (raw.length <= 16) throw new Error("\u540C\u6B65\u6587\u4EF6\u5DF2\u635F\u574F");
+  const decipher = import_node_crypto.default.createDecipheriv(
+    "aes-256-gcm",
+    key,
+    Buffer.from(parsed.iv, "base64")
+  );
+  decipher.setAuthTag(raw.subarray(raw.length - 16));
+  return Buffer.concat([
+    decipher.update(raw.subarray(0, raw.length - 16)),
+    decipher.final()
+  ]).toString("utf-8");
+}
+function isSyncEnvelope(jsonText) {
+  try {
+    return JSON.parse(jsonText).format === SYNC_FORMAT;
+  } catch {
+    return false;
+  }
 }
 
 // electron/privacy.ts
@@ -638,6 +684,292 @@ async function testProxy(proxyUrl) {
   }
 }
 
+// src/lib/syncPayload.ts
+var PLATFORM_HOME_FALLBACK = {
+  muse: "https://muse.ai",
+  hark: "https://hark.com",
+  chatgpt: "https://chatgpt.com",
+  claude: "https://claude.ai",
+  gemini: "https://gemini.google.com",
+  grok: "https://grok.com",
+  perplexity: "https://www.perplexity.ai",
+  copilot: "https://copilot.microsoft.com",
+  poe: "https://poe.com",
+  metaai: "https://www.meta.ai",
+  deepseek: "https://chat.deepseek.com",
+  doubao: "https://www.doubao.com",
+  kimi: "https://kimi.moonshot.cn",
+  qianwen: "https://www.qianwen.com",
+  wenxin: "https://yiyan.baidu.com",
+  chatglm: "https://chatglm.cn",
+  yuanbao: "https://yuanbao.tencent.com",
+  xinghuo: "https://xinghuo.xfyun.cn",
+  hailuo: "https://hailuoai.com",
+  stepfun: "https://chat.stepfun.com",
+  custom: "https://example.com"
+};
+var SYNC_SAFE_SETTING_KEYS = [
+  "theme",
+  "uiFontScale",
+  "muteNotifications",
+  "minimalCache",
+  "autoHibernateMinutes",
+  "maxActiveAccounts",
+  "onlyKeepCurrentAlive",
+  "preloadAccounts",
+  "defaultUrl",
+  "dynamicAccent"
+];
+function buildSyncPayload(input) {
+  const settings = {};
+  for (const key of SYNC_SAFE_SETTING_KEYS) {
+    const v = input.settings[key];
+    if (v !== void 0) settings[key] = v;
+  }
+  return {
+    syncVersion: 1,
+    updatedAt: input.updatedAt ?? Date.now(),
+    device: input.device,
+    accounts: input.accounts.map((a) => ({
+      id: a.id,
+      name: a.name,
+      platform: a.platform ?? "muse",
+      url: a.url,
+      pinned: Boolean(a.pinned),
+      tags: [...a.tags ?? []],
+      note: a.note ?? "",
+      syncLoginState: Boolean(a.syncLoginState)
+    })),
+    prompts: input.prompts.map((p) => ({ ...p })),
+    notebook: input.notes.map((n) => ({ ...n, tags: [...n.tags] })),
+    settings,
+    sessions: (input.sessions ?? []).map((s) => ({
+      ...s,
+      cookies: s.cookies.map((c) => ({ ...c })),
+      ...s.localStorage ? { localStorage: s.localStorage.map((l) => ({ origin: l.origin, items: { ...l.items } })) } : {}
+    }))
+  };
+}
+var isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+var str = (v, fallback = "") => typeof v === "string" ? v : fallback;
+var num = (v, fallback = 0) => typeof v === "number" && Number.isFinite(v) ? v : fallback;
+function parseSyncPayload(jsonText) {
+  const raw = JSON.parse(jsonText);
+  if (!isObj(raw) || raw.syncVersion !== 1 || !Array.isArray(raw.accounts)) {
+    throw new Error("\u4E0D\u662F AI Pro \u540C\u6B65\u6587\u4EF6\uFF08syncVersion \u4E0D\u5339\u914D\uFF09");
+  }
+  const accounts = [];
+  for (const item of raw.accounts) {
+    if (!isObj(item) || !str(item.id)) continue;
+    const platform = str(item.platform, "muse");
+    accounts.push({
+      id: str(item.id),
+      name: str(item.name, "\u672A\u547D\u540D\u8D26\u53F7"),
+      platform,
+      // Android stores url='' for built-in platforms; fall back to home.
+      url: str(item.url) || PLATFORM_HOME_FALLBACK[platform] || PLATFORM_HOME_FALLBACK.muse,
+      pinned: Boolean(item.pinned),
+      // Desktop tags are an array; Android historically a comma string.
+      tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string").slice(0, 12) : typeof item.tags === "string" ? item.tags.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 12) : [],
+      note: str(item.note),
+      ...typeof item.syncLoginState === "boolean" ? { syncLoginState: item.syncLoginState } : {}
+    });
+  }
+  const prompts = [];
+  if (Array.isArray(raw.prompts)) {
+    for (const item of raw.prompts) {
+      if (!isObj(item) || !str(item.id) || !str(item.title) || !str(item.body)) continue;
+      prompts.push({
+        id: str(item.id),
+        title: str(item.title),
+        body: str(item.body),
+        category: str(item.category, "\u672A\u5206\u7C7B"),
+        pinned: Boolean(item.pinned),
+        useCount: num(item.useCount),
+        updatedAt: num(item.updatedAt)
+      });
+    }
+  }
+  const notebook = [];
+  if (Array.isArray(raw.notebook)) {
+    for (const item of raw.notebook) {
+      if (!isObj(item) || !str(item.id)) continue;
+      if (typeof item.title !== "string" || typeof item.body !== "string") continue;
+      notebook.push({
+        id: str(item.id),
+        title: item.title,
+        body: item.body,
+        tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string") : [],
+        pinned: Boolean(item.pinned),
+        createdAt: num(item.createdAt, Date.now()),
+        updatedAt: num(item.updatedAt, Date.now())
+      });
+    }
+  }
+  const settings = {};
+  if (isObj(raw.settings)) {
+    for (const key of SYNC_SAFE_SETTING_KEYS) {
+      if (key in raw.settings) settings[key] = raw.settings[key];
+    }
+  }
+  const device = raw.device === "android" || raw.device === "macos" ? raw.device : "windows";
+  return {
+    syncVersion: 1,
+    updatedAt: num(raw.updatedAt),
+    device,
+    accounts,
+    prompts,
+    notebook,
+    settings,
+    sessions: parseSyncSessions(raw.sessions)
+  };
+}
+var SYNC_SESSION_LIMITS = {
+  sessions: 100,
+  cookiesPerSession: 400,
+  cookieName: 256,
+  cookieValue: 8192,
+  localStorageOrigins: 4,
+  localStorageBytes: 512 * 1024
+};
+var SAME_SITE = ["lax", "strict", "no_restriction", "unspecified"];
+function parseSyncSessions(raw) {
+  if (!Array.isArray(raw)) return [];
+  const sessions = [];
+  for (const item of raw.slice(0, SYNC_SESSION_LIMITS.sessions)) {
+    if (!isObj(item) || !str(item.accountId)) continue;
+    const cookies = [];
+    if (Array.isArray(item.cookies)) {
+      for (const c of item.cookies.slice(0, SYNC_SESSION_LIMITS.cookiesPerSession)) {
+        if (!isObj(c)) continue;
+        const name = str(c.name).trim();
+        const domain = str(c.domain).trim().toLowerCase();
+        if (!name || name.length > SYNC_SESSION_LIMITS.cookieName) continue;
+        if (!domain || domain.length > 253 || /[\s/]/.test(domain)) continue;
+        const value = typeof c.value === "string" ? c.value : "";
+        if (value.length > SYNC_SESSION_LIMITS.cookieValue) continue;
+        const expires = num(c.expires) || num(c.expirationDate);
+        cookies.push({
+          name,
+          value,
+          domain,
+          path: str(c.path, "/").startsWith("/") ? str(c.path, "/").slice(0, 512) : "/",
+          ...expires > 0 ? { expires: Math.floor(expires) } : {},
+          secure: c.secure !== false,
+          httpOnly: Boolean(c.httpOnly),
+          ...SAME_SITE.includes(c.sameSite) ? { sameSite: c.sameSite } : {}
+        });
+      }
+    }
+    if (cookies.length === 0) continue;
+    const localStorage = [];
+    let lsBytes = 0;
+    if (Array.isArray(item.localStorage)) {
+      for (const entry of item.localStorage.slice(0, SYNC_SESSION_LIMITS.localStorageOrigins)) {
+        if (!isObj(entry) || !str(entry.origin) || !isObj(entry.items)) continue;
+        let origin;
+        try {
+          const u = new URL(str(entry.origin));
+          if (u.protocol !== "https:" && u.protocol !== "http:") continue;
+          origin = u.origin;
+        } catch {
+          continue;
+        }
+        const items = {};
+        for (const [k, v] of Object.entries(entry.items)) {
+          if (typeof v !== "string" || k.length > 512) continue;
+          lsBytes += k.length + v.length;
+          if (lsBytes > SYNC_SESSION_LIMITS.localStorageBytes) break;
+          items[k] = v;
+        }
+        if (Object.keys(items).length > 0) localStorage.push({ origin, items });
+      }
+    }
+    sessions.push({
+      accountId: str(item.accountId),
+      platform: str(item.platform, "muse"),
+      updatedAt: num(item.updatedAt),
+      cookies,
+      ...localStorage.length > 0 ? { localStorage } : {}
+    });
+  }
+  return sessions;
+}
+function canonicalSessionCookies(cookies) {
+  return cookies.map((c) => `${c.name}=${c.value}@${c.domain}${c.path}`).sort().join("\n");
+}
+function shouldApplySession(localUpdatedAt, remoteUpdatedAt) {
+  if (remoteUpdatedAt <= 0) return false;
+  return localUpdatedAt <= 0 || remoteUpdatedAt > localUpdatedAt;
+}
+function legacyConfigToSyncPayload(jsonText) {
+  const raw = JSON.parse(jsonText);
+  if (!Array.isArray(raw.accounts)) throw new Error("\u65E7\u540C\u6B65\u6587\u4EF6\u7F3A\u5C11 accounts");
+  const accounts = raw.accounts.filter(isObj);
+  return parseSyncPayload(
+    JSON.stringify({
+      syncVersion: 1,
+      updatedAt: 0,
+      device: "windows",
+      accounts: accounts.map((a) => ({
+        id: a.id,
+        name: a.name,
+        platform: a.platform,
+        url: a.url,
+        pinned: a.pinned,
+        tags: a.tags,
+        note: a.note
+      })),
+      prompts: [],
+      notebook: Array.isArray(raw.notes) ? raw.notes : [],
+      settings: isObj(raw.settings) ? raw.settings : {}
+    })
+  );
+}
+function mergeSyncPayload(local, remote, makeAccount) {
+  const byId = new Map(local.accounts.map((a) => [a.id, a]));
+  let added = 0;
+  let updated = 0;
+  const accounts = [...local.accounts];
+  for (const sync of remote.accounts) {
+    const existing = byId.get(sync.id);
+    if (!existing) {
+      accounts.push(makeAccount(sync));
+      added += 1;
+      continue;
+    }
+    const idx = accounts.findIndex((a) => a.id === sync.id);
+    accounts[idx] = {
+      ...existing,
+      name: existing.customName ? existing.name : sync.name,
+      platform: sync.platform,
+      url: sync.url,
+      pinned: sync.pinned,
+      tags: [...sync.tags],
+      note: sync.note,
+      // Opt-in flag travels with the account (old payloads keep local).
+      syncLoginState: sync.syncLoginState ?? existing.syncLoginState
+    };
+    updated += 1;
+  }
+  const mergeByUpdatedAt = (localList, remoteList) => {
+    const map = new Map(localList.map((x) => [x.id, x]));
+    for (const item of remoteList) {
+      const cur = map.get(item.id);
+      if (!cur || item.updatedAt >= cur.updatedAt) map.set(item.id, item);
+    }
+    return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  };
+  return {
+    accounts,
+    prompts: mergeByUpdatedAt(local.prompts, remote.prompts),
+    notes: mergeByUpdatedAt(local.notes, remote.notebook),
+    settingsPatch: { ...remote.settings },
+    addedAccounts: added,
+    updatedAccounts: updated
+  };
+}
+
 // electron/store.ts
 var import_electron4 = require("electron");
 var import_node_crypto3 = __toESM(require("node:crypto"));
@@ -669,7 +1001,7 @@ function platformCookieDomains(platform, registryDomain, accountUrl) {
   }
   return [...domains];
 }
-function domainAllowed(cookieDomain, allowed) {
+function cookieDomainAllowed(cookieDomain, allowed) {
   if (allowed.length === 0) return true;
   const host = cookieDomain.trim().toLowerCase().replace(/^\./, "");
   if (!host) return true;
@@ -703,7 +1035,7 @@ function parseCookies(text, allowedDomains) {
     let skipped = 0;
     for (const c of list) {
       if (!c) continue;
-      if (!domainAllowed(c.domain, allowedDomains)) {
+      if (!cookieDomainAllowed(c.domain, allowedDomains)) {
         skipped += 1;
         continue;
       }
@@ -792,6 +1124,60 @@ function checkPersistedConfig(raw) {
   return { ok: true, parsed: obj };
 }
 
+// src/lib/keepAlive.ts
+function normalizeKeepAliveLevel(raw) {
+  return raw === "off" || raw === "strong" ? raw : "standard";
+}
+function shouldThrottleBackground(level, isVisible) {
+  return level === "off" && !isVisible;
+}
+function needsPowerSaveBlocker(level) {
+  return level === "strong";
+}
+function shouldAutoHibernate(level, autoHibernateMinutes) {
+  if (level === "strong") return false;
+  return Number.isFinite(autoHibernateMinutes) && autoHibernateMinutes > 0;
+}
+var EMPTY_SESSION = {
+  openAccountIds: [],
+  tabs: {},
+  savedAt: 0
+};
+var MAX_TABS_PER_ACCOUNT = 6;
+function cleanUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const url = raw.trim();
+  if (!/^https?:\/\//i.test(url) || url.length > 2048) return null;
+  return url;
+}
+function sanitizeSession(raw, validAccountIds) {
+  if (!raw || typeof raw !== "object") return { ...EMPTY_SESSION, tabs: {} };
+  const input = raw;
+  const tabs = {};
+  if (input.tabs && typeof input.tabs === "object") {
+    for (const [id, entry] of Object.entries(input.tabs)) {
+      if (!validAccountIds.has(id) || !entry || typeof entry !== "object") {
+        continue;
+      }
+      const urls = (Array.isArray(entry.urls) ? entry.urls : []).map(cleanUrl).filter((u) => u !== null).slice(0, MAX_TABS_PER_ACCOUNT);
+      if (urls.length === 0) continue;
+      const activeIndex = Math.min(
+        urls.length - 1,
+        Math.max(0, Math.floor(Number(entry.activeIndex) || 0))
+      );
+      tabs[id] = { urls, activeIndex };
+    }
+  }
+  const openAccountIds = (Array.isArray(input.openAccountIds) ? input.openAccountIds : []).filter(
+    (id, idx, arr) => typeof id === "string" && validAccountIds.has(id) && arr.indexOf(id) === idx
+  );
+  return {
+    openAccountIds,
+    tabs,
+    savedAt: typeof input.savedAt === "number" ? input.savedAt : 0
+  };
+}
+
 // electron/store.ts
 var DEFAULT_SETTINGS = {
   theme: "light",
@@ -800,6 +1186,9 @@ var DEFAULT_SETTINGS = {
   globalProxyUrl: "",
   autoHibernateMinutes: 30,
   minimizeToTray: true,
+  keepAliveLevel: "standard",
+  minimizeButtonToTray: false,
+  restoreSession: true,
   globalShortcut: "Alt+Shift+M",
   muteNotifications: false,
   autoCheckUpdates: true,
@@ -811,12 +1200,26 @@ var DEFAULT_SETTINGS = {
   maxActiveAccounts: 6,
   onlyKeepCurrentAlive: false,
   uiFontScale: 1,
-  notificationSound: false,
+  minimalCache: true,
   hideDiscoverTheater: false,
   hideDiscoverSkills: false,
   webdavUrl: "",
+  webdavHost: "yuanyiwei.top",
+  webdavPort: 5005,
+  webdavHttps: false,
+  webdavPath: "/",
   webdavUser: "",
-  webdavPassword: ""
+  webdavPassword: "",
+  webdavPasswordEnc: "",
+  syncPasswordEnc: "",
+  webdavAutoSync: false,
+  syncMode: "webdav",
+  nasServiceUrl: "http://yuanyiwei.top:18787",
+  nasTokenEnc: "",
+  lastSyncAt: 0,
+  lastSyncError: "",
+  syncLoginStateEnabled: true,
+  lastSyncNotice: ""
 };
 var DEFAULT_SPLIT = {
   enabled: false,
@@ -875,9 +1278,18 @@ var ConfigStore = class {
         const accounts = (Array.isArray(parsed.accounts) ? parsed.accounts : []).map(
           (a) => ({ ...a, platform: accountPlatform(a) })
         );
-        const settings = { ...DEFAULT_SETTINGS, ...parsed.settings ?? {} };
+        const settings = {
+          ...DEFAULT_SETTINGS,
+          ...parsed.settings ?? {},
+          keepAliveLevel: normalizeKeepAliveLevel(
+            parsed.settings?.keepAliveLevel
+          )
+        };
         const extensions = Array.isArray(parsed.extensions) ? parsed.extensions : [];
         const notes = Array.isArray(parsed.notes) ? parsed.notes : [];
+        const prompts = Array.isArray(parsed.prompts) ? parsed.prompts.filter(
+          (x) => x && typeof x.id === "string" && typeof x.title === "string" && typeof x.body === "string"
+        ) : [];
         const split = { ...DEFAULT_SPLIT, ...parsed.split ?? {} };
         const windowBounds = {
           width: 1320,
@@ -889,8 +1301,15 @@ var ConfigStore = class {
           version: 1,
           accounts,
           settings,
+          session: sanitizeSession(
+            parsed.session,
+            new Set(accounts.map((a) => a.id))
+          ),
           extensions,
           notes,
+          prompts,
+          dataUpdatedAt: typeof parsed.dataUpdatedAt === "number" ? parsed.dataUpdatedAt : 0,
+          sessionMeta: parsed.sessionMeta && typeof parsed.sessionMeta === "object" ? parsed.sessionMeta : {},
           activeAccountId,
           split,
           windowBounds
@@ -911,12 +1330,19 @@ var ConfigStore = class {
       settings: { ...DEFAULT_SETTINGS },
       extensions: [],
       notes: [],
+      prompts: [],
+      dataUpdatedAt: Date.now(),
       activeAccountId: starter[0].id,
       split: { ...DEFAULT_SPLIT, primaryId: starter[0].id, secondaryId: starter[1].id },
-      windowBounds: { width: 1320, height: 840 }
+      windowBounds: { width: 1320, height: 840 },
+      session: { openAccountIds: [], tabs: {}, savedAt: 0 }
     };
     this.persist(initial);
     return initial;
+  }
+  /** Mark syncable data changed (drives WebDAV conflict/auto-sync). */
+  touchData() {
+    this.data.dataUpdatedAt = Date.now();
   }
   persist(target = this.data) {
     try {
@@ -939,6 +1365,7 @@ var ConfigStore = class {
     return this.data.accounts.find((a) => a.id === id);
   }
   createAccount(draft) {
+    this.touchData();
     const account = {
       ...draft,
       platform: accountPlatform(draft),
@@ -950,6 +1377,7 @@ var ConfigStore = class {
     return account;
   }
   updateAccount(id, patch) {
+    this.touchData();
     let updated;
     this.data.accounts = this.data.accounts.map((a) => {
       if (a.id !== id) return a;
@@ -960,6 +1388,7 @@ var ConfigStore = class {
     return updated;
   }
   deleteAccount(id) {
+    this.touchData();
     const prevLen = this.data.accounts.length;
     this.data.accounts = this.data.accounts.filter((a) => a.id !== id);
     if (this.data.accounts.length === prevLen) return false;
@@ -979,10 +1408,16 @@ var ConfigStore = class {
       ...ext,
       installedAccountIds: ext.installedAccountIds.filter((aid) => aid !== id)
     }));
+    if (this.data.sessionMeta) delete this.data.sessionMeta[id];
+    if (this.data.session) {
+      this.data.session.openAccountIds = this.data.session.openAccountIds.filter((aid) => aid !== id);
+      delete this.data.session.tabs[id];
+    }
     this.persist();
     return true;
   }
   reorderAccounts(orderedIds) {
+    this.touchData();
     const map = new Map(this.data.accounts.map((a) => [a.id, a]));
     const reordered = [];
     for (const id of orderedIds) {
@@ -1006,7 +1441,22 @@ var ConfigStore = class {
     return this.data.settings;
   }
   updateSettings(patch) {
-    this.data.settings = { ...this.data.settings, ...patch };
+    const bookkeepingOnly = Object.keys(patch).every(
+      (k) => [
+        "lastSyncAt",
+        "lastSyncError",
+        "lastSyncNotice",
+        "webdavPasswordEnc",
+        "syncPasswordEnc",
+        "nasTokenEnc",
+        "webdavPassword",
+        "hasWebdavPassword",
+        "hasSyncPassword"
+      ].includes(k)
+    );
+    if (!bookkeepingOnly) this.touchData();
+    const { hasWebdavPassword: _h1, hasSyncPassword: _h2, hasNasToken: _h3, ...clean } = patch;
+    this.data.settings = { ...this.data.settings, ...clean };
     this.persist();
     return this.data.settings;
   }
@@ -1026,15 +1476,36 @@ var ConfigStore = class {
     this.data.windowBounds = bounds;
     this.persist();
   }
+  getSession() {
+    return this.data.session ?? { openAccountIds: [], tabs: {}, savedAt: 0 };
+  }
+  /** Session is local bookkeeping: no touchData (never triggers sync). */
+  setSession(session3) {
+    this.data.session = sanitizeSession(
+      session3,
+      new Set(this.data.accounts.map((a) => a.id))
+    );
+    this.persist();
+  }
   exportConfig() {
-    const { webdavPassword: _stripped, ...safeSettings } = this.data.settings;
+    const {
+      webdavPassword: _s1,
+      webdavPasswordEnc: _s2,
+      syncPasswordEnc: _s3,
+      nasTokenEnc: _s6,
+      hasWebdavPassword: _s4,
+      hasSyncPassword: _s5,
+      hasNasToken: _s7,
+      ...safeSettings
+    } = this.data.settings;
     return JSON.stringify(
       {
         version: 1,
         accounts: this.data.accounts,
         settings: safeSettings,
         extensions: this.data.extensions ?? [],
-        notes: this.data.notes ?? []
+        notes: this.data.notes ?? [],
+        prompts: this.data.prompts ?? []
       },
       null,
       2
@@ -1044,6 +1515,7 @@ var ConfigStore = class {
     return this.data.notes ?? [];
   }
   addNote(draft) {
+    this.touchData();
     const now = Date.now();
     const note = {
       title: draft.title ?? "",
@@ -1059,6 +1531,7 @@ var ConfigStore = class {
     return note;
   }
   updateNote(id, patch) {
+    this.touchData();
     let updated;
     this.data.notes = (this.data.notes ?? []).map((n) => {
       if (n.id !== id) return n;
@@ -1069,6 +1542,7 @@ var ConfigStore = class {
     return updated;
   }
   deleteNote(id) {
+    this.touchData();
     const prev = this.data.notes?.length ?? 0;
     this.data.notes = (this.data.notes ?? []).filter((n) => n.id !== id);
     if (this.data.notes.length === prev) return false;
@@ -1157,6 +1631,64 @@ var ConfigStore = class {
     this.persist();
     return count;
   }
+  getPrompts() {
+    return this.data.prompts ?? [];
+  }
+  savePrompts(prompts) {
+    this.data.prompts = prompts.filter(
+      (x) => x && typeof x.id === "string" && typeof x.title === "string" && typeof x.body === "string"
+    );
+    this.touchData();
+    this.persist();
+  }
+  getDataUpdatedAt() {
+    return this.data.dataUpdatedAt ?? 0;
+  }
+  /** Merge a decrypted WebDAV sync payload by id (never deletes local). */
+  applySyncPayload(payload) {
+    const colors = ["sage", "sky", "iris", "amber", "rose", "plum", "coral", "slate"];
+    const merged = mergeSyncPayload(
+      { accounts: this.data.accounts, prompts: this.getPrompts(), notes: this.getNotes() },
+      payload,
+      (sync) => ({
+        id: sync.id,
+        platform: accountPlatform({ platform: sync.platform, url: sync.url }),
+        name: sync.name,
+        url: sync.url,
+        color: colors[this.data.accounts.length % colors.length],
+        avatarText: sync.name.slice(0, 1).toUpperCase() || "?",
+        note: sync.note,
+        pinned: sync.pinned,
+        proxyUrl: "",
+        zoomFactor: 1,
+        muted: false,
+        tags: [...sync.tags],
+        syncLoginState: Boolean(sync.syncLoginState),
+        createdAt: Date.now()
+      })
+    );
+    this.data.accounts = merged.accounts;
+    this.data.prompts = merged.prompts;
+    this.data.notes = merged.notes;
+    if (Object.keys(merged.settingsPatch).length > 0) {
+      this.data.settings = { ...this.data.settings, ...merged.settingsPatch };
+    }
+    if (!this.data.activeAccountId || !merged.accounts.some((a) => a.id === this.data.activeAccountId)) {
+      this.data.activeAccountId = merged.accounts[0]?.id ?? null;
+    }
+    this.touchData();
+    this.persist();
+    return { added: merged.addedAccounts, updated: merged.updatedAccounts, count: merged.accounts.length };
+  }
+  getSessionMeta(id) {
+    return this.data.sessionMeta?.[id];
+  }
+  setSessionMeta(id, meta) {
+    if (!this.data.sessionMeta) this.data.sessionMeta = {};
+    if (meta) this.data.sessionMeta[id] = meta;
+    else delete this.data.sessionMeta[id];
+    this.persist();
+  }
   importConfig(jsonText) {
     try {
       const parsed = JSON.parse(jsonText);
@@ -1189,12 +1721,31 @@ var ConfigStore = class {
         tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string").slice(0, 12) : void 0,
         group: typeof item.group === "string" ? item.group : void 0,
         memo: typeof item.memo === "string" ? item.memo : void 0,
+        syncLoginState: Boolean(item.syncLoginState),
         createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now() + idx
       }));
       this.data.accounts = imported;
       if (parsed.settings && typeof parsed.settings === "object") {
-        this.data.settings = { ...this.data.settings, ...parsed.settings };
+        const {
+          webdavPassword: _i1,
+          webdavPasswordEnc: _i2,
+          syncPasswordEnc: _i3,
+          nasTokenEnc: _i7,
+          hasWebdavPassword: _i4,
+          hasSyncPassword: _i5,
+          hasNasToken: _i8,
+          pinHash: _i6,
+          ...safeImported
+        } = parsed.settings;
+        this.data.settings = { ...this.data.settings, ...safeImported };
       }
+      const importedPrompts = parsed.prompts;
+      if (Array.isArray(importedPrompts)) {
+        this.data.prompts = importedPrompts.filter(
+          (x) => Boolean(x) && typeof x === "object" && typeof x.id === "string" && typeof x.title === "string" && typeof x.body === "string"
+        );
+      }
+      this.touchData();
       if (Array.isArray(parsed.extensions)) {
         this.data.extensions = parsed.extensions;
       }
@@ -1211,6 +1762,7 @@ var ConfigStore = class {
           updatedAt: typeof n.updatedAt === "number" ? n.updatedAt : Date.now()
         }));
       }
+      this.data.session = { openAccountIds: [], tabs: {}, savedAt: 0 };
       this.data.activeAccountId = imported[0]?.id ?? null;
       this.data.split = {
         ...DEFAULT_SPLIT,
@@ -1964,6 +2516,49 @@ function decideProfileUpdate(existing, candidate, opts = {}) {
   decision.uncertain = uncertain;
   return decision;
 }
+
+// src/lib/quota.ts
+var KEYWORD = /(剩余|额度|用量|配额|限额|可用次数|quota|usage|remaining|limit|resets?|重置|恢复|刷新)/i;
+var HAS_NUMBER = /\d/;
+var NOISE = /(升级|开通|购买|会员|套餐|价格|¥|\$|pricing|upgrade|subscribe|plan\b)/i;
+function compact(line) {
+  return line.replace(/\s+/g, " ").trim().slice(0, 42);
+}
+function parseQuotaLabel(lines) {
+  const candidates = lines.map(compact).filter((l) => l.length >= 4 && l.length <= 42).filter((l) => KEYWORD.test(l) && HAS_NUMBER.test(l)).filter((l) => !NOISE.test(l));
+  if (candidates.length === 0) return null;
+  const score = (l) => (/(剩余|可用次数|remaining)/i.test(l) ? 4 : 0) + (/(用量|配额|额度|usage|quota)/i.test(l) ? 2 : 0) + (/(重置|恢复|刷新|resets?)/i.test(l) ? 1 : 0) + (/%|次|条|tokens?|credits?/i.test(l) ? 1 : 0);
+  candidates.sort((a, b) => score(b) - score(a) || a.length - b.length);
+  const best = candidates[0];
+  if (!/(重置|恢复|刷新|resets?)/i.test(best)) {
+    const reset = candidates.find(
+      (l) => l !== best && /(重置|恢复|刷新|resets?)/i.test(l)
+    );
+    if (reset) return `${best} \xB7 ${reset}`.slice(0, 56);
+  }
+  return best;
+}
+var QUOTA_COLLECT_SCRIPT = `(() => {
+  try {
+    const out = [];
+    const seen = new Set();
+    const els = document.querySelectorAll('span, div, p, li, a, button');
+    for (const el of els) {
+      if (out.length >= 80) break;
+      if (el.children && el.children.length > 2) continue;
+      const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (!text || text.length < 4 || text.length > 60) continue;
+      if (!/\\d/.test(text)) continue;
+      if (!/(\u5269\u4F59|\u989D\u5EA6|\u7528\u91CF|\u914D\u989D|\u9650\u989D|\u53EF\u7528\u6B21\u6570|quota|usage|remaining|limit|resets?|\u91CD\u7F6E|\u6062\u590D|\u5237\u65B0)/i.test(text)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      if (seen.has(text)) continue;
+      seen.add(text);
+      out.push(text);
+    }
+    return out;
+  } catch { return []; }
+})()`;
 
 // electron/colorExtract.ts
 var import_electron6 = require("electron");
@@ -3394,6 +3989,9 @@ function cleanUserAgent(rawUa) {
 }
 function normalizeUrl(raw) {
   const trimmed = raw.trim();
+  if (/^https:\/\/gemini\.google\.com\/?$/i.test(trimmed)) {
+    return "https://gemini.google.com/app";
+  }
   if (!trimmed) return "https://muse.ai";
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)) return "https://muse.ai";
@@ -3420,6 +4018,14 @@ var ViewManager = class {
   /** Last not-logged-in verdict time; hook values older than this are stale. */
   lastNotLoggedInAt = /* @__PURE__ */ new Map();
   profileSyncInFlight = /* @__PURE__ */ new Set();
+  lastNotifyAt = /* @__PURE__ */ new Map();
+  lastActivityCountAt = /* @__PURE__ */ new Map();
+  lastQuotaAt = /* @__PURE__ */ new Map();
+  lastCacheClearAt = /* @__PURE__ */ new Map();
+  /** Login-state sync: debounce cookie-change checks per account. */
+  sessionCheckTimers = /* @__PURE__ */ new Map();
+  /** Accounts whose cookies we are applying from sync (no echo upload). */
+  applyingSessions = /* @__PURE__ */ new Set();
   lastProfileCheckAt = /* @__PURE__ */ new Map();
   prewarmTimers = [];
   prewarmTriggered = false;
@@ -3431,6 +4037,8 @@ var ViewManager = class {
   cooldownTimer = null;
   profilePollTimer = null;
   snapshotTimer = null;
+  sessionTimer = null;
+  lastPersistedSession = "";
   onStateChanged;
   getWindowFlags;
   constructor(mainWindow2, store2, getWindowFlags, onStateChanged) {
@@ -3534,6 +4142,243 @@ var ViewManager = class {
     }
     return this.store.getAll().activeAccountId;
   }
+  minimalCacheEnabled() {
+    return this.store.getSettings().minimalCache !== false;
+  }
+  keepAliveLevel() {
+    return normalizeKeepAliveLevel(this.store.getSettings().keepAliveLevel);
+  }
+  /**
+   * Apply the keepalive throttling policy to every live account view:
+   * 标准/强 keep hidden views unthrottled so streaming replies and
+   * new-reply detection continue while minimized/in tray; 关 lets
+   * Chromium throttle hidden views to save battery.
+   */
+  applyKeepAlivePolicy() {
+    const level = this.keepAliveLevel();
+    for (const [acctId, group] of this.accountTabs.entries()) {
+      const visible = this.isAccountVisible(acctId);
+      for (const tab of group.tabs) {
+        if (tab.view.webContents.isDestroyed()) continue;
+        try {
+          tab.view.webContents.setBackgroundThrottling(
+            shouldThrottleBackground(level, visible && tab.id === group.activeTabId)
+          );
+        } catch {
+        }
+      }
+    }
+  }
+  /** Window hidden to tray / minimized: flush session, keep policy. */
+  onWindowHidden() {
+    this.applyKeepAlivePolicy();
+    this.flushSession();
+  }
+  // ------------------------------------------------ session restore
+  // Persist open accounts + tab URLs (local only) so relaunch restores
+  // the workspace: active/split/bounds already persist in the store;
+  // this adds the background accounts and each account's tabs.
+  schedulePersistSession() {
+    if (this.sessionTimer) return;
+    this.sessionTimer = setTimeout(() => {
+      this.sessionTimer = null;
+      this.flushSession();
+    }, 1e3);
+  }
+  flushSession() {
+    if (this.sessionTimer) {
+      clearTimeout(this.sessionTimer);
+      this.sessionTimer = null;
+    }
+    const prev = this.store.getSession();
+    const tabs = { ...prev.tabs };
+    for (const [acctId, group] of this.accountTabs.entries()) {
+      const urls = group.tabs.map((t) => t.view.webContents.isDestroyed() ? t.url : t.view.webContents.getURL() || t.url).filter((u) => /^https?:\/\//i.test(u));
+      if (urls.length === 0) continue;
+      const activeIndex = Math.max(
+        0,
+        group.tabs.findIndex((t) => t.id === group.activeTabId)
+      );
+      tabs[acctId] = { urls, activeIndex: Math.min(activeIndex, urls.length - 1) };
+    }
+    const session3 = {
+      openAccountIds: [...this.accountTabs.keys()],
+      tabs,
+      savedAt: Date.now()
+    };
+    const fingerprint = JSON.stringify({
+      openAccountIds: session3.openAccountIds,
+      tabs: session3.tabs
+    });
+    if (fingerprint === this.lastPersistedSession) return;
+    this.lastPersistedSession = fingerprint;
+    this.store.setSession(session3);
+  }
+  /**
+   * Restore previously-open background accounts (staggered). Returns
+   * true when a session existed, so the caller can skip generic
+   * prewarm and honor exactly what was open before quit.
+   */
+  restoreSession() {
+    const settings = this.store.getSettings();
+    if (settings.restoreSession === false) return false;
+    if (this.keepAliveLevel() === "off") return false;
+    const session3 = this.store.getSession();
+    const visible = new Set(this.getVisibleIds());
+    const cap = settings.onlyKeepCurrentAlive ? visible.size : Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
+    const candidates = session3.openAccountIds.filter((id) => !visible.has(id) && !this.accountTabs.has(id)).map((id) => this.store.getAccount(id)).filter((a) => Boolean(a)).filter((a) => !settings.onlyKeepCurrentAlive || a.pinned).slice(0, Math.max(0, cap - Math.max(this.accountTabs.size, visible.size)));
+    candidates.forEach((acct, idx) => {
+      const timer = setTimeout(() => {
+        if (this.mainWindow.isDestroyed()) return;
+        if (this.store.getSettings().restoreSession === false) return;
+        if (!this.accountTabs.has(acct.id)) {
+          void this.ensureAccountHasTab(acct).then(() => {
+            this.applyKeepAlivePolicy();
+            this.emitSnapshot();
+          });
+        }
+      }, 1200 + idx * 1500);
+      this.prewarmTimers.push(timer);
+    });
+    return session3.openAccountIds.length > 0;
+  }
+  /** Clear HTTP + code cache only; cookies/localStorage (login) are kept. */
+  async clearSessionCache(accountId) {
+    const ses = import_electron8.session.fromPartition(this.getPartition(accountId));
+    await ses.clearCache().catch(() => void 0);
+    await ses.clearCodeCaches({}).catch(() => void 0);
+    this.lastCacheClearAt.set(accountId, Date.now());
+  }
+  maybeClearCacheOnSwitch(previousIds, nextId) {
+    if (!this.minimalCacheEnabled()) return;
+    for (const id of previousIds) {
+      if (id === nextId) continue;
+      if (Date.now() - (this.lastCacheClearAt.get(id) ?? 0) < 6e4) continue;
+      void this.clearSessionCache(id);
+    }
+  }
+  /** Make a just-shown view paint immediately: unthrottle, resize +
+   *  visibility/focus events so SPA layout/streaming resumes at once. */
+  wakeTab(tab, focus) {
+    const wc = tab.view.webContents;
+    if (wc.isDestroyed()) return;
+    try {
+      wc.setBackgroundThrottling(false);
+    } catch {
+    }
+    if (focus) {
+      try {
+        wc.focus();
+      } catch {
+      }
+    }
+    void wc.executeJavaScript(
+      `(() => { try {
+        window.dispatchEvent(new Event('resize'));
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+        requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+      } catch {} })()`,
+      true
+    ).catch(() => void 0);
+  }
+  wakeVisible(focus = false) {
+    this.syncLayout();
+    for (const id of this.getVisibleIds()) {
+      const tab = this.getActiveTab(id);
+      if (tab) this.wakeTab(tab, focus && id === this.getFocusedAccountId());
+    }
+  }
+  /** Window shown/focused/restored: repaint visible views, clear unread. */
+  onWindowShown() {
+    for (const id of this.getVisibleIds()) this.clearUnread(id);
+    this.wakeVisible(false);
+    this.emitSnapshot();
+  }
+  clearUnread(accountId) {
+    const rt = this.runtime.get(accountId);
+    if (rt && (rt.hasUnread || (rt.unreadCount ?? 0) > 0)) {
+      rt.hasUnread = false;
+      rt.unreadCount = 0;
+    }
+  }
+  /**
+   * New-reply activity (DOM observer via preload, or title change).
+   * Visible + focused window: no badge. Otherwise unread count + badge,
+   * plus a system Notification when the window is unfocused/hidden or
+   * the account is in the background (respecting mute settings).
+   */
+  notePageActivity(accountId, tab) {
+    const account = this.store.getAccount(accountId);
+    const rt = this.runtime.get(accountId);
+    if (!account || !rt) return;
+    const activeTab = tab ?? this.getActiveTab(accountId);
+    if (!activeTab || activeTab.loading) return;
+    if (Date.now() - activeTab.spawnedAt < 8e3) return;
+    const windowFocused = !this.mainWindow.isDestroyed() && this.mainWindow.isVisible() && this.mainWindow.isFocused();
+    if (this.isAccountVisible(accountId) && windowFocused) {
+      this.clearUnread(accountId);
+      return;
+    }
+    const now = Date.now();
+    if (now - (this.lastActivityCountAt.get(accountId) ?? 0) < 2e4) return;
+    this.lastActivityCountAt.set(accountId, now);
+    rt.hasUnread = true;
+    rt.unreadCount = Math.min(99, (rt.unreadCount ?? 0) + 1);
+    this.emitSnapshot();
+    const settings = this.store.getSettings();
+    if (settings.muteNotifications || account.muted) return;
+    if (now - (this.lastNotifyAt.get(accountId) ?? 0) < 6e4) return;
+    this.lastNotifyAt.set(accountId, now);
+    if (!import_electron8.Notification.isSupported()) return;
+    const name = account.note?.trim() || account.name;
+    const n = new import_electron8.Notification({
+      title: `${name} \u6709\u65B0\u56DE\u590D`,
+      body: "\u70B9\u51FB\u6253\u5F00\u8BE5\u8D26\u53F7\u67E5\u770B",
+      silent: false
+    });
+    n.on("click", () => {
+      if (this.mainWindow.isDestroyed()) return;
+      if (this.mainWindow.isMinimized()) this.mainWindow.restore();
+      this.mainWindow.show();
+      this.mainWindow.focus();
+      void this.activateAccount(accountId);
+    });
+    n.show();
+  }
+  /** Preload DOM-observer entry: identify account by sender webContents. */
+  handlePageActivity(webContentsId) {
+    for (const [accountId, group] of this.accountTabs.entries()) {
+      const tab = group.tabs.find(
+        (t) => !t.view.webContents.isDestroyed() && t.view.webContents.id === webContentsId
+      );
+      if (tab) {
+        this.notePageActivity(accountId, tab);
+        return;
+      }
+    }
+  }
+  /** Quota/reset label from explicit in-page text; absent = unknown. */
+  async refreshQuota(accountId, force = false) {
+    const now = Date.now();
+    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 6e4) return;
+    const tab = this.getActiveTab(accountId);
+    if (!tab || tab.loading || tab.view.webContents.isDestroyed()) return;
+    this.lastQuotaAt.set(accountId, now);
+    try {
+      const lines = await tab.view.webContents.executeJavaScript(
+        QUOTA_COLLECT_SCRIPT,
+        true
+      );
+      const label = parseQuotaLabel(Array.isArray(lines) ? lines : []);
+      const rt = this.runtime.get(accountId);
+      if (rt && rt.quotaLabel !== (label ?? void 0)) {
+        rt.quotaLabel = label ?? void 0;
+        this.emitSnapshot();
+      }
+    } catch {
+    }
+  }
   async applyProxyForAccount(account) {
     const partition = this.getPartition(account.id);
     const effectiveProxy = account.proxyUrl.trim() || this.store.getSettings().globalProxyUrl.trim();
@@ -3553,10 +4398,26 @@ var ViewManager = class {
     if (this.registeredSessions.has(partition)) return;
     this.registeredSessions.add(partition);
     const ses = import_electron8.session.fromPartition(partition);
+    try {
+      ses.setUserAgent(cleanUserAgent(ses.getUserAgent()), "zh-CN,zh,en-US,en");
+    } catch {
+    }
     ses.setPermissionRequestHandler((_wc, permission, callback) => {
       callback(permission === "notifications");
     });
     ses.setPermissionCheckHandler((_wc, permission) => permission === "notifications");
+    ses.cookies.on("changed", () => {
+      if (this.applyingSessions.has(accountId)) return;
+      const acct = this.store.getAccount(accountId);
+      if (!acct?.syncLoginState) return;
+      if (this.store.getSettings().syncLoginStateEnabled === false) return;
+      const prev = this.sessionCheckTimers.get(accountId);
+      if (prev) clearTimeout(prev);
+      this.sessionCheckTimers.set(accountId, setTimeout(() => {
+        this.sessionCheckTimers.delete(accountId);
+        void this.refreshSessionMeta(accountId);
+      }, 5e3));
+    });
     ses.on("will-download", (_event, item) => {
       const id = import_node_crypto4.default.randomUUID();
       const sendUpdate = (state) => {
@@ -3606,8 +4467,6 @@ var ViewManager = class {
         sendAccel({ type: "cycle-account", delta: 1 });
       } else if (input.key === "ArrowUp" && !input.shift) {
         sendAccel({ type: "cycle-account", delta: -1 });
-      } else if (lower === "s" && input.shift) {
-        sendAccel({ type: "smart-switch" });
       } else if (input.key === "Tab") {
         sendAccel({ type: "cycle-account", delta: input.shift ? -1 : 1 });
       } else if (lower === "k" && !input.shift) {
@@ -3692,6 +4551,7 @@ var ViewManager = class {
     });
     const tab = {
       id: import_node_crypto4.default.randomUUID(),
+      spawnedAt: Date.now(),
       view,
       title: account.name,
       url: normalizeUrl(targetUrl),
@@ -3767,7 +4627,13 @@ var ViewManager = class {
     });
     wc.on("did-stop-loading", () => {
       tab.loading = false;
-      wc.setBackgroundThrottling(true);
+      wc.setBackgroundThrottling(
+        shouldThrottleBackground(
+          this.keepAliveLevel(),
+          this.isAccountVisible(account.id)
+        )
+      );
+      if (this.isAccountVisible(account.id)) this.wakeTab(tab, false);
       const rt = this.runtime.get(account.id);
       if (rt && isActiveTab() && rt.status !== "error") {
         rt.status = "active";
@@ -3795,8 +4661,8 @@ var ViewManager = class {
       if (rt && isActiveTab()) {
         rt.pageTitle = tab.title;
       }
-      if (changed && !this.isAccountVisible(account.id) && !this.store.getSettings().muteNotifications) {
-        if (rt) rt.hasUnread = true;
+      if (changed && tab.title && !/^(gemini|chatgpt|claude|muse|hark|deepseek|豆包|kimi)$/i.test(tab.title.trim())) {
+        this.notePageActivity(account.id, tab);
       }
       this.syncTabListToRuntime(account.id);
       this.emitSnapshot();
@@ -3836,11 +4702,25 @@ var ViewManager = class {
     rt.status = "loading";
     rt.errorMessage = void 0;
     rt.lastActiveAt = Date.now();
-    const firstTab = await this.spawnTabView(account, account.url);
+    const saved = this.store.getSettings().restoreSession === false ? void 0 : this.store.getSession().tabs[account.id];
+    const savedUrls = (saved?.urls ?? []).filter(
+      (u) => !isLoginUrl(accountPlatform(account), u)
+    );
+    const urls = savedUrls.length > 0 ? savedUrls : [account.url];
+    const tabs = [];
+    for (const url of urls) {
+      tabs.push(await this.spawnTabView(account, url));
+    }
+    const activeIndex = Math.min(
+      tabs.length - 1,
+      Math.max(0, saved?.activeIndex ?? 0)
+    );
+    const firstTab = tabs[activeIndex];
     this.accountTabs.set(account.id, {
-      tabs: [firstTab],
+      tabs,
       activeTabId: firstTab.id
     });
+    this.applyKeepAlivePolicy();
     this.syncTabListToRuntime(account.id);
     this.emitSnapshot();
     return firstTab;
@@ -3901,13 +4781,30 @@ var ViewManager = class {
     }
     this.emitSnapshot();
   }
+  /** Identity already fetched once (or fully customized): no auto re-fetch. */
+  identityComplete(acct) {
+    const haveName = Boolean(acct.customName) || !isPlaceholderAccountName(acct.name);
+    const haveAvatar = Boolean(acct.customAvatar) || Boolean(acct.avatarUrl);
+    return haveName && haveAvatar;
+  }
   /** Debounced login check (navigation / open / SPA login transition). */
-  scheduleProfileCheck(accountId, delayMs, force = false) {
+  scheduleProfileCheck(accountId, delayMs, force = false, resetCustom = false) {
     const acct = this.store.getAccount(accountId);
     if (!acct || accountPlatform(acct) === "custom") return;
+    if (!force && this.identityComplete(acct)) {
+      const rt = this.runtime.get(accountId);
+      if (rt && rt.profileSyncState !== "not_logged_in") {
+        rt.needsLogin = false;
+        if (rt.profileSyncState === "unknown" || rt.profileSyncState === "checking") {
+          rt.profileSyncState = "synced";
+        }
+      }
+      void this.refreshQuota(accountId);
+      return;
+    }
     this.clearProfileSyncTimers(accountId);
     const timer = setTimeout(
-      () => void this.checkLoginAndSync(accountId, force),
+      () => void this.checkLoginAndSync(accountId, force, resetCustom),
       delayMs
     );
     this.profileSyncTimers.set(accountId, [timer]);
@@ -3917,7 +4814,10 @@ var ViewManager = class {
     for (const id of this.getVisibleIds()) {
       const acct = this.store.getAccount(id);
       if (!acct || accountPlatform(acct) === "custom") continue;
-      if (acct.customName && acct.customAvatar) continue;
+      if (this.identityComplete(acct)) {
+        void this.refreshQuota(id);
+        continue;
+      }
       const rt = this.runtime.get(id);
       const state = rt?.profileSyncState ?? "unknown";
       if (state === "not_logged_in" || state === "checking" || state === "logged_in_syncing") continue;
@@ -3937,10 +4837,10 @@ var ViewManager = class {
    * `force` (manual 同步形象） overrides custom name/avatar protection,
    * never the login gate.
    */
-  async syncAccountProfile(accountId, force = false) {
-    return this.checkLoginAndSync(accountId, force);
+  async syncAccountProfile(accountId, force = false, resetCustom = false) {
+    return this.checkLoginAndSync(accountId, force, resetCustom);
   }
-  async checkLoginAndSync(accountId, force) {
+  async checkLoginAndSync(accountId, force, resetCustom = false) {
     const account = this.store.getAccount(accountId);
     if (!account || accountPlatform(account) === "custom") return null;
     const platform = accountPlatform(account);
@@ -3963,7 +4863,7 @@ var ViewManager = class {
         const attempts2 = (this.profileSyncAttempts.get(accountId) ?? 0) + 1;
         this.profileSyncAttempts.set(accountId, attempts2);
         if (attempts2 < PROFILE_MAX_ATTEMPTS) {
-          this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts2), force);
+          this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts2), force, resetCustom);
         } else {
           this.profileSyncAttempts.delete(accountId);
           this.setProfileSyncState(accountId, "verdict_unknown");
@@ -3977,9 +4877,12 @@ var ViewManager = class {
       }
       this.setProfileSyncState(accountId, "login_detected");
       if (!canFetchProfile(rt?.profileSyncState ?? "unknown")) return null;
-      const lastSync = this.lastProfileSyncAt.get(accountId) ?? 0;
-      if (!force && wasSynced && account.avatarUrl && Date.now() - lastSync < 10 * 6e4) {
+      void this.refreshQuota(accountId);
+      if (!force && this.identityComplete(account)) {
         this.profileSyncAttempts.delete(accountId);
+        if (!account.profileSyncedAt) {
+          this.store.updateAccount(accountId, { profileSyncedAt: Date.now() });
+        }
         this.setProfileSyncState(accountId, "sync_succeeded");
         return { name: account.name, avatarUrl: account.avatarUrl };
       }
@@ -3998,7 +4901,7 @@ var ViewManager = class {
       }
       if (recheck.verdict !== "logged_in") {
         this.setProfileSyncState(accountId, "check_started");
-        this.scheduleProfileCheck(accountId, profileRetryDelayMs(0), force);
+        this.scheduleProfileCheck(accountId, profileRetryDelayMs(0), force, resetCustom);
         return null;
       }
       const fresh = this.store.getAccount(accountId) ?? account;
@@ -4013,7 +4916,7 @@ var ViewManager = class {
           customAvatar: fresh.customAvatar
         },
         profile ?? {},
-        { force }
+        { force: resetCustom }
       );
       const patch = {};
       if (decision.applyName && profile?.name) {
@@ -4022,7 +4925,7 @@ var ViewManager = class {
           patch.avatarText = profile.name.slice(0, 1).toUpperCase();
         }
         patch.profileNameConfidence = decision.nameConfidence;
-        if (force) patch.customName = false;
+        if (resetCustom) patch.customName = false;
       }
       if (decision.applyAvatar && profile?.avatarUrl) {
         if (profile.avatarUrl !== fresh.avatarUrl) {
@@ -4034,7 +4937,7 @@ var ViewManager = class {
           }
         }
         patch.profileAvatarConfidence = decision.avatarConfidence;
-        if (force) patch.customAvatar = false;
+        if (resetCustom) patch.customAvatar = false;
       }
       if (profile?.scheduledTasks && platform === "muse") {
         if (JSON.stringify(fresh.scheduledTasks ?? []) !== JSON.stringify(profile.scheduledTasks)) {
@@ -4062,6 +4965,7 @@ var ViewManager = class {
         decision.applyName || fresh.customName || !isPlaceholderAccountName(fresh.name)
       );
       if (haveAvatar && haveName && !uncertain) {
+        this.store.updateAccount(accountId, { profileSyncedAt: Date.now() });
         this.lastProfileSyncAt.set(accountId, Date.now());
         this.profileSyncAttempts.delete(accountId);
         this.setProfileSyncState(accountId, "sync_succeeded");
@@ -4079,7 +4983,7 @@ var ViewManager = class {
       this.profileSyncAttempts.set(accountId, attempts);
       if (attempts < PROFILE_MAX_ATTEMPTS) {
         this.setProfileSyncState(accountId, "check_started");
-        this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force);
+        this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force, resetCustom);
       } else {
         this.profileSyncAttempts.delete(accountId);
         this.setProfileSyncState(
@@ -4120,6 +5024,11 @@ var ViewManager = class {
   async theaterSendText(accountId, text, autoSend) {
     const tab = await this.ensureAutomationTab(accountId);
     if (!tab) return false;
+    this.wakeTab(tab, false);
+    if (await injectTheaterMessage(tab.view.webContents, text, autoSend)) return true;
+    await new Promise((r) => setTimeout(r, 1500));
+    if (tab.view.webContents.isDestroyed()) return false;
+    this.wakeTab(tab, false);
     return injectTheaterMessage(tab.view.webContents, text, autoSend);
   }
   async theaterNewSideChat(accountId) {
@@ -4303,6 +5212,7 @@ var ViewManager = class {
     }
     this.syncTabListToRuntime(accountId);
     this.syncLayout();
+    this.wakeVisible(true);
     this.emitSnapshot();
     this.scheduleProfileCheck(accountId, 700);
   }
@@ -4338,7 +5248,21 @@ var ViewManager = class {
         const isActiveTab = tab.id === group.activeTabId;
         if (!acctVisible || !isActiveTab) {
           tab.view.setVisible(false);
+          if (!tab.view.webContents.isDestroyed()) {
+            try {
+              tab.view.webContents.setBackgroundThrottling(
+                shouldThrottleBackground(this.keepAliveLevel(), false)
+              );
+            } catch {
+            }
+          }
           continue;
+        }
+        if (!tab.view.webContents.isDestroyed()) {
+          try {
+            tab.view.webContents.setBackgroundThrottling(false);
+          } catch {
+          }
         }
         if (split.enabled && split.primaryId && split.secondaryId && split.primaryId !== split.secondaryId) {
           const dividerGap = 8;
@@ -4368,6 +5292,7 @@ var ViewManager = class {
   setOverlayVisible(visible) {
     this.overlayVisible = visible;
     this.syncLayout();
+    if (!visible) this.wakeVisible(false);
   }
   async captureStageSnapshot() {
     const focusedId = this.getFocusedAccountId();
@@ -4476,7 +5401,8 @@ var ViewManager = class {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
-        spellcheck: true
+        spellcheck: true,
+        ...import_node_fs3.default.existsSync(import_node_path3.default.join(__dirname, "profileHookPreload.js")) ? { preload: import_node_path3.default.join(__dirname, "profileHookPreload.js") } : {}
       }
     });
     const wc = win.webContents;
@@ -4496,6 +5422,7 @@ var ViewManager = class {
   async activateAccount(id, pane) {
     const account = this.store.getAccount(id);
     if (!account) return;
+    const previousVisible = this.getVisibleIds();
     const split = this.store.getSplit();
     if (pane === "secondary") {
       const primaryId = split.primaryId && split.primaryId !== id ? split.primaryId : this.store.getAll().activeAccountId;
@@ -4517,12 +5444,18 @@ var ViewManager = class {
       this.store.updateSplit({ primaryId: id });
     }
     const rt = this.getOrInitRuntime(account);
-    rt.hasUnread = false;
+    this.clearUnread(id);
     rt.lastActiveAt = Date.now();
+    this.syncLayout();
+    this.wakeVisible(true);
+    this.emitSnapshot();
     await this.ensureAccountHasTab(account);
     this.syncLayout();
+    this.wakeVisible(true);
     this.emitSnapshot();
+    this.maybeClearCacheOnSwitch(previousVisible, id);
     this.scheduleProfileCheck(id, 900);
+    void this.refreshQuota(id);
   }
   async setSplitEnabled(enabled, secondaryId) {
     const accounts = this.store.getAccounts();
@@ -4548,9 +5481,11 @@ var ViewManager = class {
     });
     const primaryAcct = this.store.getAccount(primaryId);
     const secondaryAcct = this.store.getAccount(candidateSecondary);
+    this.syncLayout();
     if (primaryAcct) await this.ensureAccountHasTab(primaryAcct);
     if (secondaryAcct) await this.ensureAccountHasTab(secondaryAcct);
     this.syncLayout();
+    this.wakeVisible(true);
     this.emitSnapshot();
   }
   async setFocusedPane(pane) {
@@ -4558,11 +5493,10 @@ var ViewManager = class {
     const focusedId = this.getFocusedAccountId();
     if (focusedId) {
       const rt = this.runtime.get(focusedId);
-      if (rt) {
-        rt.hasUnread = false;
-        rt.lastActiveAt = Date.now();
-      }
+      if (rt) rt.lastActiveAt = Date.now();
+      this.clearUnread(focusedId);
     }
+    this.wakeVisible(true);
     this.emitSnapshot();
   }
   async setSplitRatio(ratio) {
@@ -4599,6 +5533,7 @@ var ViewManager = class {
     }
     this.clearProfileSyncTimers(id);
     this.profileSyncAttempts.delete(id);
+    if (this.minimalCacheEnabled()) void this.clearSessionCache(id);
     const split = this.store.getSplit();
     if (split.enabled && (split.primaryId === id || split.secondaryId === id)) {
       const survivor = split.primaryId === id ? split.secondaryId : split.primaryId;
@@ -4620,7 +5555,7 @@ var ViewManager = class {
   }
   runAutoHibernate() {
     const minutes = this.store.getSettings().autoHibernateMinutes;
-    if (!minutes || minutes <= 0) return;
+    if (!shouldAutoHibernate(this.keepAliveLevel(), minutes)) return;
     const cutoff = Date.now() - minutes * 6e4;
     const visible = new Set(this.getVisibleIds());
     for (const acct of this.store.getAccounts()) {
@@ -4668,21 +5603,6 @@ var ViewManager = class {
       if (acct.cooldownUntil && acct.cooldownUntil <= now) {
         this.store.updateAccount(acct.id, { cooldownUntil: null, cooldownLabel: "" });
         updated = true;
-        if (import_electron8.Notification.isSupported()) {
-          const n = new import_electron8.Notification({
-            title: "AI Pro \u989D\u5EA6\u6062\u590D\u63D0\u9192",
-            body: `\u300C${acct.name}\u300D\u51B7\u5374\u5012\u8BA1\u65F6\u5DF2\u7ED3\u675F\uFF0C\u70B9\u51FB\u5207\u6362\u56DE\u8BE5\u8D26\u53F7`
-          });
-          n.on("click", () => {
-            if (!this.mainWindow.isDestroyed()) {
-              if (this.mainWindow.isMinimized()) this.mainWindow.restore();
-              this.mainWindow.show();
-              this.mainWindow.focus();
-              void this.activateAccount(acct.id);
-            }
-          });
-          n.show();
-        }
       }
     }
     if (updated) {
@@ -4706,6 +5626,10 @@ var ViewManager = class {
     const ses = import_electron8.session.fromPartition(this.getPartition(id));
     await ses.clearStorageData();
     await ses.clearCache();
+    this.store.setSessionMeta(id, null);
+    if (account.sessionLastSyncedAt) {
+      this.store.updateAccount(id, { sessionLastSyncedAt: void 0 });
+    }
     const rt = this.runtime.get(id);
     if (rt) {
       rt.authExpired = false;
@@ -4732,6 +5656,228 @@ var ViewManager = class {
       void activeTab.view.webContents.loadURL(normalizeUrl(account.url));
     }
     this.emitSnapshot();
+  }
+  // ------------------------------------------------ login-state sync
+  // Opt-in per account (Account.syncLoginState) + per-device master
+  // gate (settings.syncLoginStateEnabled). Sessions ride the encrypted
+  // NAS sync envelope; cookie values are never written to config/logs.
+  sessionSyncEnabled(account) {
+    return Boolean(account.syncLoginState) && this.store.getSettings().syncLoginStateEnabled !== false;
+  }
+  allowedCookieDomains(account) {
+    const platform = accountPlatform(account);
+    const def = PLATFORM_REGISTRY.find((p) => p.id === platform);
+    return platformCookieDomains(platform, def?.cookieDomain ?? "", account.url);
+  }
+  /** Platform-domain cookies of one account partition (full attrs). */
+  async readAccountCookies(account) {
+    const ses = import_electron8.session.fromPartition(this.getPartition(account.id));
+    const allowed = this.allowedCookieDomains(account);
+    const nowSec = Math.floor(Date.now() / 1e3);
+    const all = await ses.cookies.get({}).catch(() => []);
+    return all.filter((c) => c.name && c.domain && cookieDomainAllowed(c.domain, allowed)).filter((c) => !c.expirationDate || c.expirationDate > nowSec).slice(0, SYNC_SESSION_LIMITS.cookiesPerSession).map((c) => ({
+      name: c.name,
+      value: c.value,
+      domain: (c.domain ?? "").toLowerCase(),
+      path: c.path || "/",
+      ...c.expirationDate ? { expires: Math.floor(c.expirationDate) } : {},
+      secure: Boolean(c.secure),
+      httpOnly: Boolean(c.httpOnly),
+      ...c.sameSite ? { sameSite: c.sameSite } : {}
+    }));
+  }
+  sessionHash(cookies) {
+    return import_node_crypto4.default.createHash("sha256").update(canonicalSessionCookies(cookies)).digest("hex");
+  }
+  /** Cookie change -> bump session updatedAt + dirty flag if content
+   *  really changed (drives auto-sync upload of the fresh login). */
+  async refreshSessionMeta(accountId) {
+    const account = this.store.getAccount(accountId);
+    if (!account || !this.sessionSyncEnabled(account)) return;
+    const cookies = await this.readAccountCookies(account);
+    if (cookies.length === 0) return;
+    const hash = this.sessionHash(cookies);
+    const meta = this.store.getSessionMeta(accountId);
+    if (meta?.hash === hash) return;
+    this.store.setSessionMeta(accountId, { updatedAt: Date.now(), hash });
+    this.store.touchData();
+  }
+  /** localStorage dump from the live tab when it sits on a platform
+   *  origin (best effort; sleeping accounts sync cookies only). */
+  async readAccountLocalStorage(account) {
+    const tab = this.getActiveTab(account.id);
+    if (!tab || tab.view.webContents.isDestroyed()) return [];
+    let origin;
+    try {
+      const u = new URL(tab.view.webContents.getURL());
+      if (!cookieDomainAllowed(u.hostname, this.allowedCookieDomains(account))) {
+        return [];
+      }
+      origin = u.origin;
+    } catch {
+      return [];
+    }
+    try {
+      const items = await tab.view.webContents.executeJavaScript(
+        `(() => { const out = {}; let total = 0;
+           try { for (let i = 0; i < localStorage.length; i++) {
+             const k = localStorage.key(i); if (!k) continue;
+             const v = localStorage.getItem(k) || '';
+             if (v.length > 65536) continue;
+             total += k.length + v.length;
+             if (total > 262144) break;
+             out[k] = v;
+           } } catch {}
+           return out; })()`,
+        true
+      );
+      return items && Object.keys(items).length > 0 ? [{ origin, items }] : [];
+    } catch {
+      return [];
+    }
+  }
+  /**
+   * Collect sessions for opted-in accounts. updatedAt only advances
+   * when cookie content changed, so re-uploading never makes a stale
+   * session look fresh on other devices.
+   */
+  async collectSyncedSessions() {
+    if (this.store.getSettings().syncLoginStateEnabled === false) return [];
+    const sessions = [];
+    for (const account of this.store.getAccounts()) {
+      if (!account.syncLoginState) continue;
+      const cookies = await this.readAccountCookies(account);
+      if (cookies.length === 0) continue;
+      const hash = this.sessionHash(cookies);
+      const meta = this.store.getSessionMeta(account.id);
+      const updatedAt = meta?.hash === hash && meta.updatedAt > 0 ? meta.updatedAt : Date.now();
+      if (meta?.hash !== hash) {
+        this.store.setSessionMeta(account.id, { updatedAt, hash });
+      }
+      const localStorage = await this.readAccountLocalStorage(account);
+      sessions.push({
+        accountId: account.id,
+        platform: accountPlatform(account),
+        updatedAt,
+        cookies,
+        ...localStorage.length > 0 ? { localStorage } : {}
+      });
+    }
+    return sessions;
+  }
+  /** After a successful upload, stamp per-account last-synced time. */
+  markSessionsSynced(accountIds) {
+    const now = Date.now();
+    for (const id of accountIds) {
+      if (this.store.getAccount(id)) {
+        this.store.updateAccount(id, { sessionLastSyncedAt: now });
+      }
+    }
+  }
+  /**
+   * Apply remote sessions: opt-in + master gate + platform-domain
+   * filter + newer-wins. A fresher local login is never overwritten
+   * by an older remote session. Applied accounts reload if live.
+   */
+  async applySyncedSessions(sessions) {
+    const applied = [];
+    let skipped = 0;
+    let cookieCount = 0;
+    if (this.store.getSettings().syncLoginStateEnabled === false) {
+      return { applied, skipped: sessions.length, cookies: 0 };
+    }
+    for (const syncSession of sessions) {
+      const account = this.store.getAccount(syncSession.accountId);
+      if (!account || !account.syncLoginState) {
+        skipped += 1;
+        continue;
+      }
+      const meta = this.store.getSessionMeta(account.id);
+      if (!shouldApplySession(meta?.updatedAt ?? 0, syncSession.updatedAt)) {
+        skipped += 1;
+        continue;
+      }
+      const allowed = this.allowedCookieDomains(account);
+      const ses = import_electron8.session.fromPartition(this.getPartition(account.id));
+      const nowSec = Math.floor(Date.now() / 1e3);
+      let count = 0;
+      this.applyingSessions.add(account.id);
+      try {
+        for (const cookie of syncSession.cookies) {
+          if (!cookieDomainAllowed(cookie.domain, allowed)) continue;
+          if (cookie.expires && cookie.expires <= nowSec) continue;
+          try {
+            const host = cookie.domain.replace(/^\./, "");
+            await ses.cookies.set({
+              url: `https://${host}${cookie.path || "/"}`,
+              name: cookie.name,
+              value: cookie.value,
+              domain: cookie.domain,
+              path: cookie.path || "/",
+              secure: cookie.secure,
+              httpOnly: cookie.httpOnly,
+              ...cookie.sameSite ? { sameSite: cookie.sameSite } : {},
+              expirationDate: cookie.expires ?? nowSec + 180 * 24 * 3600
+            });
+            count += 1;
+          } catch {
+          }
+        }
+        if (count > 0) {
+          const written = await this.readAccountCookies(account);
+          this.store.setSessionMeta(account.id, {
+            updatedAt: syncSession.updatedAt,
+            hash: this.sessionHash(written)
+          });
+          this.store.updateAccount(account.id, {
+            sessionLastSyncedAt: Date.now()
+          });
+          await this.applySyncedLocalStorage(account, syncSession);
+          const tab = this.getActiveTab(account.id);
+          if (tab && !tab.view.webContents.isDestroyed()) {
+            tab.hadAuthenticatedPage = false;
+            void tab.view.webContents.loadURL(normalizeUrl(account.url));
+          }
+          const rt = this.runtime.get(account.id);
+          if (rt) {
+            rt.needsLogin = false;
+            rt.authExpired = false;
+          }
+          applied.push(account.note?.trim() || account.name);
+          cookieCount += count;
+        } else {
+          skipped += 1;
+        }
+      } finally {
+        setTimeout(() => this.applyingSessions.delete(account.id), 2e3);
+      }
+    }
+    if (applied.length > 0) this.emitSnapshot();
+    return { applied, skipped, cookies: cookieCount };
+  }
+  /** localStorage import only into a live tab on the same origin. */
+  async applySyncedLocalStorage(account, syncSession) {
+    if (!syncSession.localStorage?.length) return;
+    const tab = this.getActiveTab(account.id);
+    if (!tab || tab.view.webContents.isDestroyed()) return;
+    let currentOrigin = "";
+    try {
+      currentOrigin = new URL(tab.view.webContents.getURL()).origin;
+    } catch {
+      return;
+    }
+    const entry = syncSession.localStorage.find((l) => l.origin === currentOrigin);
+    if (!entry) return;
+    try {
+      await tab.view.webContents.executeJavaScript(
+        `(() => { const items = ${JSON.stringify(entry.items)};
+           try { for (const [k, v] of Object.entries(items)) {
+             try { localStorage.setItem(k, v); } catch {}
+           } } catch {} })()`,
+        true
+      );
+    } catch {
+    }
   }
   /**
    * Import pasted cookies (Cookie header / Netscape cookies.txt / JSON
@@ -4874,7 +6020,8 @@ var ViewManager = class {
   async autoCleanCacheIfHuge() {
     try {
       const { cacheBytes } = await this.getStorageUsage();
-      if (cacheBytes > 500 * 1024 * 1024) await this.clearAllCaches();
+      const cap = this.minimalCacheEnabled() ? 100 * 1024 * 1024 : 500 * 1024 * 1024;
+      if (cacheBytes > cap) await this.clearAllCaches();
     } catch {
     }
   }
@@ -4884,7 +6031,7 @@ var ViewManager = class {
       const before = (await this.getStorageUsage()).cacheBytes;
       await import_electron8.session.defaultSession.clearCache();
       for (const acct of this.store.getAccounts()) {
-        await import_electron8.session.fromPartition(this.getPartition(acct.id)).clearCache();
+        await this.clearSessionCache(acct.id);
       }
       const after = (await this.getStorageUsage()).cacheBytes;
       return { ok: true, freedBytes: Math.max(0, before - after) };
@@ -5091,6 +6238,7 @@ var ViewManager = class {
       }
     }
     this.enforceKeepalivePolicy();
+    this.applyKeepAlivePolicy();
     this.emitSnapshot();
   }
   getSnapshot() {
@@ -5101,12 +6249,23 @@ var ViewManager = class {
     }
     const resolvedTheme = all.settings.theme === "system" ? import_electron8.nativeTheme.shouldUseDarkColors ? "dark" : "light" : all.settings.theme;
     const flags = this.getWindowFlags();
+    const { webdavPasswordEnc, syncPasswordEnc, nasTokenEnc, ...restSettings } = all.settings;
     return {
       accounts: all.accounts,
       runtime: runtimeObj,
-      settings: all.settings,
+      settings: {
+        ...restSettings,
+        webdavPassword: "",
+        webdavPasswordEnc: "",
+        syncPasswordEnc: "",
+        nasTokenEnc: "",
+        hasWebdavPassword: Boolean(webdavPasswordEnc || all.settings.webdavPassword),
+        hasSyncPassword: Boolean(syncPasswordEnc),
+        hasNasToken: Boolean(nasTokenEnc)
+      },
       extensions: all.extensions ?? [],
       notes: all.notes ?? [],
+      prompts: all.prompts ?? [],
       activeAccountId: all.activeAccountId,
       split: all.split,
       resolvedTheme,
@@ -5119,6 +6278,7 @@ var ViewManager = class {
     };
   }
   emitSnapshot() {
+    this.schedulePersistSession();
     if (this.snapshotTimer) return;
     this.snapshotTimer = setTimeout(() => {
       this.snapshotTimer = null;
@@ -5161,6 +6321,9 @@ var ViewManager = class {
     }
   }
   dispose() {
+    this.flushSession();
+    if (this.sessionTimer) clearTimeout(this.sessionTimer);
+    this.sessionTimer = null;
     if (this.hibernateTimer) clearInterval(this.hibernateTimer);
     if (this.metricsTimer) clearInterval(this.metricsTimer);
     if (this.cooldownTimer) clearInterval(this.cooldownTimer);
@@ -5202,6 +6365,17 @@ try {
   import_electron9.app.setPath("userData", import_node_path4.default.join(import_electron9.app.getPath("appData"), "MuseDesk"));
 } catch {
 }
+try {
+  const cfgPath = import_node_path4.default.join(import_electron9.app.getPath("userData"), "musedesk-config.json");
+  const cfg = JSON.parse(import_node_fs4.default.readFileSync(cfgPath, "utf-8"));
+  if (cfg.settings?.minimalCache !== false) {
+    import_electron9.app.commandLine.appendSwitch("disk-cache-size", String(64 * 1024 * 1024));
+    import_electron9.app.commandLine.appendSwitch("media-cache-size", String(32 * 1024 * 1024));
+  }
+} catch {
+  import_electron9.app.commandLine.appendSwitch("disk-cache-size", String(64 * 1024 * 1024));
+  import_electron9.app.commandLine.appendSwitch("media-cache-size", String(32 * 1024 * 1024));
+}
 var mainWindow = null;
 var tray = null;
 var store;
@@ -5214,6 +6388,32 @@ var micaActive = false;
 var isMiniMode = false;
 var preMiniState = null;
 var currentGlobalShortcut = "";
+var powerBlockerId = null;
+function applyPowerSaveBlocker() {
+  const level = normalizeKeepAliveLevel(store?.getSettings().keepAliveLevel);
+  const want = needsPowerSaveBlocker(level);
+  try {
+    if (want && (powerBlockerId === null || !import_electron9.powerSaveBlocker.isStarted(powerBlockerId))) {
+      powerBlockerId = import_electron9.powerSaveBlocker.start("prevent-app-suspension");
+    } else if (!want && powerBlockerId !== null) {
+      if (import_electron9.powerSaveBlocker.isStarted(powerBlockerId)) {
+        import_electron9.powerSaveBlocker.stop(powerBlockerId);
+      }
+      powerBlockerId = null;
+    }
+  } catch {
+  }
+  try {
+    mainWindow?.webContents.setBackgroundThrottling(level === "off");
+  } catch {
+  }
+}
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
 function resolveAssetPath(filename) {
   const candidates = [
     import_node_path4.default.join(import_electron9.app.getAppPath(), "assets", filename),
@@ -5240,10 +6440,9 @@ function registerGlobalToggleShortcut(shortcut) {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       if (mainWindow.isVisible() && mainWindow.isFocused()) {
         mainWindow.hide();
+        viewManager?.onWindowHidden();
       } else {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
+        showMainWindow();
       }
     });
     if (ok) {
@@ -5286,9 +6485,7 @@ function updateTray() {
       viewManager,
       () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
-          if (mainWindow.isMinimized()) mainWindow.restore();
-          mainWindow.show();
-          mainWindow.focus();
+          showMainWindow();
           lockMainApp();
         }
       },
@@ -5301,6 +6498,7 @@ function updateTray() {
 }
 function createWindow() {
   store = new ConfigStore();
+  migrateLegacySecret();
   const savedBounds = store.getWindowBounds();
   const settings = store.getSettings();
   const isDark = settings.theme === "dark" || settings.theme === "system" && import_electron9.nativeTheme.shouldUseDarkColors;
@@ -5385,12 +6583,24 @@ function createWindow() {
   mainWindow.webContents.on("did-finish-load", () => {
     rendererReloads = 0;
   });
+  mainWindow.on("focus", () => viewManager?.onWindowShown());
+  mainWindow.on("show", () => viewManager?.onWindowShown());
+  mainWindow.on("restore", () => viewManager?.onWindowShown());
   mainWindow.on("close", (event) => {
     if (!isQuitting && store.getSettings().minimizeToTray) {
       event.preventDefault();
       mainWindow?.hide();
+      viewManager?.onWindowHidden();
     }
   });
+  mainWindow.on("minimize", () => {
+    if (!isQuitting && store.getSettings().minimizeButtonToTray) {
+      mainWindow?.hide();
+    }
+    viewManager?.onWindowHidden();
+  });
+  mainWindow.on("hide", () => viewManager?.onWindowHidden());
+  applyPowerSaveBlocker();
   mainWindow.once("ready-to-show", () => {
     mainWindow?.show();
     const activeId = store.getAll().activeAccountId;
@@ -5401,8 +6611,11 @@ function createWindow() {
     if (split.enabled && split.primaryId && split.secondaryId) {
       void viewManager.setSplitEnabled(true, split.secondaryId);
     }
-    viewManager.schedulePrewarm();
+    if (!viewManager.restoreSession()) {
+      viewManager.schedulePrewarm();
+    }
     updateService.scheduleStartupCheck(settings.autoCheckUpdates);
+    scheduleAutoSync();
   });
   const trayPath = resolveAssetPath("tray-icon.png");
   const trayImg = import_node_fs4.default.existsSync(trayPath) ? import_electron9.nativeImage.createFromPath(trayPath) : appIcon ?? import_electron9.nativeImage.createEmpty();
@@ -5410,11 +6623,11 @@ function createWindow() {
   tray.setToolTip("AI Pro \u2014 20+ AI \u5E73\u53F0\u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
   tray.on("click", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isVisible()) {
-      mainWindow.focus();
+    if (mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) {
+      mainWindow.hide();
+      viewManager?.onWindowHidden();
     } else {
-      mainWindow.show();
-      mainWindow.focus();
+      showMainWindow();
     }
   });
   updateTray();
@@ -5471,43 +6684,318 @@ function createWindow() {
     void mainWindow.loadFile(distIndex);
   }
 }
-function webdavTargetUrl(rawUrl) {
-  const trimmed = rawUrl.trim();
-  if (/\.(json|enc)$/i.test(trimmed)) return trimmed;
-  return `${trimmed.replace(/\/+$/, "")}/ai-pro-config.encrypted.json`;
+function encryptSecret(plain) {
+  try {
+    if (!import_electron9.safeStorage.isEncryptionAvailable()) return null;
+    return import_electron9.safeStorage.encryptString(plain).toString("base64");
+  } catch {
+    return null;
+  }
 }
-async function webdavRequest(method, body) {
+function decryptSecret(enc) {
+  if (!enc) return "";
+  try {
+    return import_electron9.safeStorage.decryptString(Buffer.from(enc, "base64"));
+  } catch {
+    return "";
+  }
+}
+function storedWebdavPassword() {
   const settings = store.getSettings();
-  const url = (settings.webdavUrl ?? "").trim();
-  if (!url) return { ok: false, status: 0, error: "\u8BF7\u5148\u586B\u5199 WebDAV \u5730\u5740" };
-  if (!/^https?:\/\//i.test(url)) return { ok: false, status: 0, error: "WebDAV \u5730\u5740\u9700\u4EE5 http(s):// \u5F00\u5934" };
-  const auth = Buffer.from(
-    `${settings.webdavUser ?? ""}:${settings.webdavPassword ?? ""}`,
-    "utf-8"
-  ).toString("base64");
+  return decryptSecret(settings.webdavPasswordEnc) || settings.webdavPassword || "";
+}
+function storedSyncPassword() {
+  return decryptSecret(store.getSettings().syncPasswordEnc);
+}
+function migrateLegacySecret() {
+  const settings = store.getSettings();
+  if (settings.webdavPassword && !settings.webdavPasswordEnc) {
+    const enc = encryptSecret(settings.webdavPassword);
+    if (enc) {
+      store.updateSettings({ webdavPasswordEnc: enc, webdavPassword: "" });
+    }
+  }
+}
+function effectiveWebdavBase() {
+  const settings = store.getSettings();
+  const override = (settings.webdavUrl ?? "").trim();
+  if (override) return override;
+  const host = (settings.webdavHost ?? "yuanyiwei.top").trim() || "yuanyiwei.top";
+  const port = settings.webdavPort || (settings.webdavHttps ? 5006 : 5005);
+  const rawPath = (settings.webdavPath ?? "/").trim() || "/";
+  const p = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+  return `${settings.webdavHttps ? "https" : "http"}://${host}:${port}${p}`;
+}
+function webdavFileUrl(fileName) {
+  const base = effectiveWebdavBase();
+  if (/\.json$/i.test(base)) return base;
+  return `${base.replace(/\/+$/, "")}/${fileName}`;
+}
+async function syncHttp(url, method, headers, body) {
+  if (!/^https?:\/\//i.test(url)) {
+    return { ok: false, status: 0, error: "\u540C\u6B65\u5730\u5740\u9700\u4EE5 http(s):// \u5F00\u5934" };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2e4);
   try {
-    const res = await fetch(webdavTargetUrl(url), {
+    const res = await fetch(url, {
       method,
       headers: {
-        Authorization: `Basic ${auth}`,
+        ...headers,
         ...body ? { "Content-Type": "application/json" } : {}
       },
       body,
       signal: controller.signal
     });
     const text = method === "GET" ? await res.text() : void 0;
-    return { ok: res.ok, status: res.status, text, error: res.ok ? void 0 : `HTTP ${res.status}` };
+    return {
+      ok: res.ok,
+      status: res.status,
+      text,
+      error: res.ok ? void 0 : `HTTP ${res.status}`
+    };
   } catch (err) {
     return {
       ok: false,
       status: 0,
-      error: err instanceof Error ? err.message : "WebDAV \u8BF7\u6C42\u5931\u8D25"
+      error: err instanceof Error ? err.message : "\u540C\u6B65\u8BF7\u6C42\u5931\u8D25"
     };
   } finally {
     clearTimeout(timer);
   }
+}
+function webdavHeaders() {
+  const settings = store.getSettings();
+  const auth = Buffer.from(
+    `${settings.webdavUser ?? ""}:${storedWebdavPassword()}`,
+    "utf-8"
+  ).toString("base64");
+  return { Authorization: `Basic ${auth}`, Depth: "0" };
+}
+function nasServiceBase() {
+  return (store.getSettings().nasServiceUrl ?? "http://yuanyiwei.top:18787").trim().replace(/\/+$/, "");
+}
+function nasHeaders() {
+  const token = decryptSecret(store.getSettings().nasTokenEnc);
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+function isNasServiceMode() {
+  return store.getSettings().syncMode === "nas-service";
+}
+async function syncTestConnection() {
+  if (isNasServiceMode()) {
+    const res2 = await syncHttp(`${nasServiceBase()}/health`, "GET", nasHeaders());
+    return res2.ok ? { ok: true } : { ok: false, error: res2.error || "NAS \u670D\u52A1\u8FDE\u63A5\u5931\u8D25" };
+  }
+  const res = await syncHttp(
+    webdavFileUrl("ai-pro-sync.enc.json"),
+    "PROPFIND",
+    webdavHeaders()
+  );
+  if (res.ok || res.status === 404 || res.status === 207) return { ok: true };
+  return { ok: false, error: res.error || "\u8FDE\u63A5\u5931\u8D25" };
+}
+async function syncFetchRemote() {
+  if (isNasServiceMode()) {
+    return syncHttp(`${nasServiceBase()}/sync`, "GET", nasHeaders());
+  }
+  const res = await syncHttp(
+    webdavFileUrl("ai-pro-sync.enc.json"),
+    "GET",
+    webdavHeaders()
+  );
+  if (res.status === 404 && !/\.json$/i.test(effectiveWebdavBase())) {
+    const legacy = await syncHttp(
+      webdavFileUrl("ai-pro-config.encrypted.json"),
+      "GET",
+      webdavHeaders()
+    );
+    if (legacy.ok && legacy.text) return { ...legacy, legacy: true };
+  }
+  return res;
+}
+async function syncPutRemote(blob) {
+  if (isNasServiceMode()) {
+    return syncHttp(`${nasServiceBase()}/sync`, "PUT", nasHeaders(), blob);
+  }
+  return syncHttp(
+    webdavFileUrl("ai-pro-sync.enc.json"),
+    "PUT",
+    webdavHeaders(),
+    blob
+  );
+}
+function resolveSyncPassword(input) {
+  const provided = (input ?? "").trim();
+  if (provided) {
+    if (provided.length < 8) return { password: "", error: "\u540C\u6B65\u5BC6\u7801\u81F3\u5C11 8 \u4F4D" };
+    const enc = encryptSecret(provided);
+    if (enc) store.updateSettings({ syncPasswordEnc: enc });
+    return { password: provided };
+  }
+  const stored = storedSyncPassword();
+  if (!stored) return { password: "", error: "\u8BF7\u586B\u5199\u540C\u6B65\u5BC6\u7801\uFF08\u81F3\u5C11 8 \u4F4D\uFF09" };
+  return { password: stored };
+}
+function parseRemotePayload(text, password, legacy) {
+  if (!legacy && isSyncEnvelope(text)) {
+    return parseSyncPayload(decryptSyncJson(text, password));
+  }
+  return legacyConfigToSyncPayload(decryptConfigJson(text, password));
+}
+async function syncUp(passwordInput, force) {
+  const { password, error } = resolveSyncPassword(passwordInput);
+  if (error) return { ok: false, error };
+  try {
+    if (!force) {
+      const remote = await syncFetchRemote();
+      if (remote.ok && remote.text) {
+        let remotePayload = null;
+        try {
+          remotePayload = parseRemotePayload(remote.text, password, remote.legacy);
+        } catch {
+          return {
+            ok: false,
+            conflict: true,
+            error: "\u8FDC\u7AEF\u5DF2\u6709\u540C\u6B65\u6587\u4EF6\u4F46\u65E0\u6CD5\u7528\u5F53\u524D\u540C\u6B65\u5BC6\u7801\u89E3\u5BC6\uFF0C\u8986\u76D6\u5C06\u4E22\u5931\u8FDC\u7AEF\u6570\u636E"
+          };
+        }
+        const lastSyncAt = store.getSettings().lastSyncAt ?? 0;
+        if (remotePayload.updatedAt > lastSyncAt) {
+          return {
+            ok: false,
+            conflict: true,
+            remoteUpdatedAt: remotePayload.updatedAt,
+            localUpdatedAt: store.getDataUpdatedAt(),
+            remoteDevice: remotePayload.device,
+            error: "\u8FDC\u7AEF\u540C\u6B65\u6570\u636E\u6BD4\u672C\u673A\u4E0A\u6B21\u540C\u6B65\u66F4\u65B0\uFF0C\u8986\u76D6\u4E0A\u4F20\u5C06\u4EE5\u672C\u673A\u4E3A\u51C6"
+          };
+        }
+      }
+    }
+    const sessions = viewManager ? await viewManager.collectSyncedSessions() : [];
+    const payload = buildSyncPayload({
+      accounts: store.getAccounts(),
+      prompts: store.getPrompts(),
+      notes: store.getNotes(),
+      settings: store.getSettings(),
+      device: process.platform === "darwin" ? "macos" : "windows",
+      updatedAt: Math.max(Date.now(), store.getDataUpdatedAt()),
+      sessions
+    });
+    const blob = encryptSyncJson(JSON.stringify(payload), password);
+    const res = await syncPutRemote(blob);
+    if (!res.ok) return { ok: false, error: res.error || "\u4E0A\u4F20\u5931\u8D25" };
+    store.updateSettings({ lastSyncAt: payload.updatedAt, lastSyncError: "" });
+    viewManager?.markSessionsSynced(sessions.map((x) => x.accountId));
+    viewManager?.emitSnapshot();
+    return {
+      ok: true,
+      count: payload.accounts.length,
+      sessionsExported: sessions.length,
+      sessionNames: sessions.map(
+        (x) => store.getAccount(x.accountId)?.name ?? x.accountId
+      )
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "\u540C\u6B65\u4E0A\u4F20\u5931\u8D25" };
+  }
+}
+async function syncDown(passwordInput, force) {
+  const { password, error } = resolveSyncPassword(passwordInput);
+  if (error) return { ok: false, error };
+  const remote = await syncFetchRemote();
+  if (!remote.ok || !remote.text) {
+    return {
+      ok: false,
+      error: remote.status === 404 ? "\u8FDC\u7AEF\u8FD8\u6CA1\u6709\u540C\u6B65\u6587\u4EF6\uFF0C\u8BF7\u5148\u5728\u53E6\u4E00\u53F0\u8BBE\u5907\u4E0A\u4F20" : remote.error || "\u4E0B\u8F7D\u5931\u8D25"
+    };
+  }
+  let payload;
+  try {
+    payload = parseRemotePayload(remote.text, password, remote.legacy);
+  } catch {
+    return { ok: false, error: "\u89E3\u5BC6\u5931\u8D25\uFF1A\u540C\u6B65\u5BC6\u7801\u9519\u8BEF\u6216\u8FDC\u7AEF\u6587\u4EF6\u5DF2\u635F\u574F" };
+  }
+  const localUpdatedAt = store.getDataUpdatedAt();
+  const lastSyncAt = store.getSettings().lastSyncAt ?? 0;
+  if (!force && localUpdatedAt > payload.updatedAt && localUpdatedAt > lastSyncAt) {
+    return {
+      ok: false,
+      conflict: true,
+      remoteUpdatedAt: payload.updatedAt,
+      localUpdatedAt,
+      remoteDevice: payload.device,
+      error: "\u672C\u673A\u6570\u636E\u6BD4\u8FDC\u7AEF\u66F4\u65B0\uFF0C\u4E0B\u8F7D\u5408\u5E76\u524D\u8BF7\u786E\u8BA4"
+    };
+  }
+  const merged = store.applySyncPayload(payload);
+  const sessionResult = viewManager ? await viewManager.applySyncedSessions(payload.sessions) : { applied: [], skipped: 0, cookies: 0 };
+  const notice = sessionResult.applied.length > 0 ? `\u5DF2\u540C\u6B65\u767B\u5F55\u72B6\u6001\uFF1A${sessionResult.applied.join("\u3001")}\uFF08${(/* @__PURE__ */ new Date()).toLocaleString("zh-CN")}\uFF0C\u6253\u5F00\u5373\u5DF2\u767B\u5F55\uFF09` : "";
+  store.updateSettings({
+    lastSyncAt: Math.max(payload.updatedAt, lastSyncAt),
+    lastSyncError: "",
+    ...notice ? { lastSyncNotice: notice } : {}
+  });
+  if (notice && mainWindow && !mainWindow.isFocused() && import_electron9.Notification.isSupported()) {
+    new import_electron9.Notification({ title: "AI Pro \u767B\u5F55\u72B6\u6001\u5DF2\u540C\u6B65", body: notice }).show();
+  }
+  const nextActive = store.getAll().activeAccountId;
+  if (nextActive) void viewManager.activateAccount(nextActive);
+  else viewManager.emitSnapshot();
+  return {
+    ok: true,
+    count: merged.count,
+    added: merged.added,
+    sessionsApplied: sessionResult.applied.length,
+    sessionsSkipped: sessionResult.skipped,
+    sessionNames: sessionResult.applied
+  };
+}
+var autoSyncTimer = null;
+var autoSyncRunning = false;
+async function runAutoSync() {
+  const settings = store.getSettings();
+  if (!settings.webdavAutoSync || autoSyncRunning) return;
+  if (!storedSyncPassword()) return;
+  if (!isNasServiceMode() && !storedWebdavPassword() && !settings.webdavUser) return;
+  autoSyncRunning = true;
+  try {
+    const remote = await syncFetchRemote();
+    const lastSyncAt = settings.lastSyncAt ?? 0;
+    let remoteUpdatedAt = 0;
+    if (remote.ok && remote.text) {
+      try {
+        remoteUpdatedAt = parseRemotePayload(
+          remote.text,
+          storedSyncPassword(),
+          remote.legacy
+        ).updatedAt;
+      } catch {
+        store.updateSettings({ lastSyncError: "\u81EA\u52A8\u540C\u6B65\uFF1A\u8FDC\u7AEF\u6587\u4EF6\u89E3\u5BC6\u5931\u8D25" });
+        return;
+      }
+    }
+    if (remoteUpdatedAt > lastSyncAt && remoteUpdatedAt > store.getDataUpdatedAt()) {
+      const res = await syncDown("", true);
+      if (!res.ok) store.updateSettings({ lastSyncError: `\u81EA\u52A8\u540C\u6B65\u4E0B\u8F7D\u5931\u8D25\uFF1A${res.error ?? ""}` });
+    } else if (store.getDataUpdatedAt() > lastSyncAt) {
+      const res = await syncUp("", true);
+      if (!res.ok) store.updateSettings({ lastSyncError: `\u81EA\u52A8\u540C\u6B65\u4E0A\u4F20\u5931\u8D25\uFF1A${res.error ?? ""}` });
+    }
+  } catch (err) {
+    store.updateSettings({
+      lastSyncError: `\u81EA\u52A8\u540C\u6B65\u5931\u8D25\uFF1A${err instanceof Error ? err.message : "\u672A\u77E5\u9519\u8BEF"}`
+    });
+  } finally {
+    autoSyncRunning = false;
+    viewManager?.emitSnapshot();
+  }
+}
+function scheduleAutoSync() {
+  if (autoSyncTimer) clearInterval(autoSyncTimer);
+  setTimeout(() => void runAutoSync(), 2e4);
+  autoSyncTimer = setInterval(() => void runAutoSync(), 30 * 6e4);
 }
 function registerIpcHandlers() {
   import_electron9.ipcMain.handle("app:get-snapshot", () => viewManager.getSnapshot());
@@ -5545,7 +7033,7 @@ function registerIpcHandlers() {
   );
   import_electron9.ipcMain.handle(
     "account:sync-profile",
-    (_e, accountId) => viewManager.syncAccountProfile(accountId, true)
+    (_e, accountId, resetCustom) => viewManager.syncAccountProfile(accountId, true, Boolean(resetCustom))
   );
   import_electron9.ipcMain.handle(
     "account:import-cookies",
@@ -5719,37 +7207,21 @@ function registerIpcHandlers() {
       clearTimeout(timer);
     }
   });
-  import_electron9.ipcMain.handle("webdav:test", async () => {
-    const res = await webdavRequest("PROPFIND");
-    if (res.ok || res.status === 404) return { ok: true };
-    return { ok: false, error: res.error || "\u8FDE\u63A5\u5931\u8D25" };
+  import_electron9.ipcMain.handle("webdav:test", () => syncTestConnection());
+  import_electron9.ipcMain.handle(
+    "webdav:sync-up",
+    (_e, syncPassword, force) => syncUp(syncPassword ?? "", Boolean(force))
+  );
+  import_electron9.ipcMain.handle(
+    "webdav:sync-down",
+    (_e, syncPassword, force) => syncDown(syncPassword ?? "", Boolean(force))
+  );
+  import_electron9.ipcMain.handle("prompts:save", (_e, prompts) => {
+    store.savePrompts(Array.isArray(prompts) ? prompts : []);
+    viewManager.emitSnapshot();
   });
-  import_electron9.ipcMain.handle("webdav:sync-up", async (_e, syncPassword) => {
-    try {
-      const blob = encryptConfigJson(store.exportConfig(), syncPassword);
-      const res = await webdavRequest("PUT", blob);
-      return res.ok ? { ok: true } : { ok: false, error: res.error || "\u4E0A\u4F20\u5931\u8D25" };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : "\u52A0\u5BC6\u5931\u8D25" };
-    }
-  });
-  import_electron9.ipcMain.handle("webdav:sync-down", async (_e, syncPassword) => {
-    const res = await webdavRequest("GET");
-    if (!res.ok || !res.text) {
-      return { ok: false, error: res.status === 404 ? "\u8FDC\u7AEF\u8FD8\u6CA1\u6709\u540C\u6B65\u6587\u4EF6\uFF0C\u8BF7\u5148\u4E0A\u4F20" : res.error || "\u4E0B\u8F7D\u5931\u8D25" };
-    }
-    try {
-      const plain = decryptConfigJson(res.text, syncPassword);
-      const imported = store.importConfig(plain);
-      if (imported.ok) {
-        const nextActive = store.getAll().activeAccountId;
-        if (nextActive) void viewManager.activateAccount(nextActive);
-        else viewManager.emitSnapshot();
-      }
-      return imported;
-    } catch {
-      return { ok: false, error: "\u89E3\u5BC6\u5931\u8D25\uFF1A\u540C\u6B65\u5BC6\u7801\u9519\u8BEF\u6216\u8FDC\u7AEF\u6587\u4EF6\u5DF2\u635F\u574F" };
-    }
+  import_electron9.ipcMain.on("account:page-activity", (event) => {
+    viewManager?.handlePageActivity(event.sender.id);
   });
   import_electron9.ipcMain.handle("privacy:set-pin", (_e, pin) => {
     const clean = pin.trim();
@@ -5808,9 +7280,30 @@ function registerIpcHandlers() {
     (_e, text, options) => viewManager.findInPage(text, options)
   );
   import_electron9.ipcMain.on("view:stop-find", () => viewManager.stopFindInPage());
-  import_electron9.ipcMain.handle("settings:update", async (_e, patch) => {
+  import_electron9.ipcMain.handle("settings:update", async (_e, rawPatch) => {
+    const patch = { ...rawPatch };
+    if (typeof patch.webdavPassword === "string") {
+      if (patch.webdavPassword) {
+        const enc = encryptSecret(patch.webdavPassword);
+        if (!enc) return { ok: false, error: "\u7CFB\u7EDF\u5B89\u5168\u5B58\u50A8\u4E0D\u53EF\u7528\uFF0C\u672A\u4FDD\u5B58 WebDAV \u5BC6\u7801" };
+        patch.webdavPasswordEnc = enc;
+      }
+      patch.webdavPassword = "";
+    }
+    if (typeof patch.nasToken === "string") {
+      if (patch.nasToken) {
+        const enc = encryptSecret(patch.nasToken);
+        if (!enc) return { ok: false, error: "\u7CFB\u7EDF\u5B89\u5168\u5B58\u50A8\u4E0D\u53EF\u7528\uFF0C\u672A\u4FDD\u5B58 NAS \u4EE4\u724C" };
+        patch.nasTokenEnc = enc;
+      }
+      delete patch.nasToken;
+    }
+    if (!rawPatch.webdavPassword) delete patch.webdavPasswordEnc;
+    delete patch.syncPasswordEnc;
+    if (!rawPatch.nasToken) delete patch.nasTokenEnc;
     const prev = store.getSettings();
     const next = store.updateSettings(patch);
+    if (patch.webdavAutoSync) void runAutoSync();
     if (typeof patch.globalShortcut === "string" && patch.globalShortcut !== prev.globalShortcut) {
       const ok = registerGlobalToggleShortcut(patch.globalShortcut);
       if (!ok) {
@@ -5824,6 +7317,7 @@ function registerIpcHandlers() {
       micaActive = applyMicaToWindow(mainWindow, patch.enableMica);
     }
     await viewManager.applyGlobalSettings(prev, next);
+    applyPowerSaveBlocker();
     return { ok: true };
   });
   import_electron9.ipcMain.handle("config:export", () => store.exportConfig());
@@ -5957,12 +7451,6 @@ function registerIpcHandlers() {
     if (/^https?:\/\//i.test(url)) void import_electron9.shell.openExternal(url);
   });
   import_electron9.ipcMain.on("toolbox:clipboard-write", (_e, text) => import_electron9.clipboard.writeText(text ?? ""));
-  import_electron9.ipcMain.on("toolbox:notify", (_e, title, body) => {
-    try {
-      if (import_electron9.Notification.isSupported()) new import_electron9.Notification({ title, body }).show();
-    } catch {
-    }
-  });
   const autoBackupDir = () => import_node_path4.default.join(import_electron9.app.getPath("userData"), "auto-backups");
   import_electron9.ipcMain.handle("toolbox:auto-backup-now", () => {
     try {
@@ -6021,23 +7509,40 @@ var gotSingleInstanceLock = import_electron9.app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   import_electron9.app.quit();
 } else {
-  import_electron9.app.on("second-instance", () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+  import_electron9.app.on("second-instance", () => showMainWindow());
+  import_electron9.app.on("activate", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) showMainWindow();
   });
   import_electron9.app.whenReady().then(() => {
     registerIpcHandlers();
     createWindow();
   });
-  import_electron9.app.on("before-quit", () => {
+  let cacheClearedOnQuit = false;
+  import_electron9.app.on("before-quit", (event) => {
+    viewManager?.flushSession();
+    if (!cacheClearedOnQuit && store?.getSettings().minimalCache !== false && viewManager) {
+      event.preventDefault();
+      cacheClearedOnQuit = true;
+      const timeout = new Promise((r) => setTimeout(r, 3e3));
+      void Promise.race([viewManager.clearAllCaches(), timeout]).finally(() => import_electron9.app.quit());
+      return;
+    }
     isQuitting = true;
+    if (powerBlockerId !== null) {
+      try {
+        if (import_electron9.powerSaveBlocker.isStarted(powerBlockerId)) {
+          import_electron9.powerSaveBlocker.stop(powerBlockerId);
+        }
+      } catch {
+      }
+      powerBlockerId = null;
+    }
     import_electron9.globalShortcut.unregisterAll();
     if (idleLockTimer) {
       clearInterval(idleLockTimer);
       idleLockTimer = null;
     }
+    if (autoSyncTimer) clearInterval(autoSyncTimer);
     updateService?.dispose();
     viewManager?.dispose();
   });

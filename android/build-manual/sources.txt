@@ -7,4 +7,7 @@ app/src/main/java/cc/musedesk/android/Features18.java
 app/src/main/java/cc/musedesk/android/ReminderReceiver.java
 app/src/main/java/cc/musedesk/android/ProfileIdentity.java
 app/src/main/java/cc/musedesk/android/MainActivity.java
+app/src/main/java/cc/musedesk/android/KeepAliveService.java
+app/src/main/java/cc/musedesk/android/BootReceiver.java
+app/src/main/java/cc/musedesk/android/SessionSync.java
 /home/hatch/workspace/projects/muse-desk-monorepo/android/build-manual/gen/cc/musedesk/android/R.java

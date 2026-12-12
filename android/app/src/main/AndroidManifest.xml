@@ -1,16 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.musedesk.android" android:versionCode="10806" android:versionName="1.8.6">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.musedesk.android" android:versionCode="10807" android:versionName="1.8.7">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Background keepalive （关/标准/强， default 标准）: foreground service
+         keeps the process + live account WebViews alive for new-reply
+         detection. specialUse is the honest FGS type for this on
+         Android 14+; WAKE_LOCK only used at 强 level; boot receiver only
+         acts when the user enables 开机自动保活 (default off);
+         battery-optimization exemption is requested only from settings
+         guidance UI, never automatically. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Camera capture delegates to the system camera app; no CAMERA permission. -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- Cleartext allowed only so user-configured LAN NAS WebDAV/service (http://host:5005/18787) works; WebView mixed content stays blocked except Gemini compat mode. -->
     <application
         android:label="AI Pro"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/Theme.MuseDesk"
         android:allowBackup="false"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -32,6 +45,23 @@
         <receiver
             android:name=".ReminderReceiver"
             android:exported="false" />
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep user-opened AI chat account sessions alive in the background to detect and notify new replies; user-configurable （关/标准/强）, with an ongoing low-importance notification and a stop action." />
+        </service>
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
         <provider
             android:name=".ApkFileProvider"
             android:authorities="cc.musedesk.android.fileprovider"

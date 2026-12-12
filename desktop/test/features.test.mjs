@@ -6,7 +6,6 @@ import {
   conversationToMarkdown,
   conversationToText,
   diagnosticsText,
-  explainPrompt,
   extractVariables,
   feedbackIssueUrl,
   fillTemplate,
@@ -16,7 +15,6 @@ import {
   rankBySearch,
   safeFileName,
   searchScore,
-  summarizePrompt,
   toggleSelection,
   wordCount,
 } from '../src/lib/features.ts';
@@ -62,12 +60,6 @@ test('conversation export formats carry title, account, url, body', () => {
 test('formatBytes', () => {
   assert.equal(formatBytes(1536), '1.5 KB');
   assert.equal(formatBytes(0), '0 B');
-});
-
-test('summarize/explain builders', () => {
-  const page = { title: 'T', url: 'https://x.example', text: 'body', selection: '' };
-  assert.match(summarizePrompt(page), /总结下面这个页面（T）/);
-  assert.match(explainPrompt('  abc '), /解释下面这段内容[\s\S]*abc/);
 });
 
 test('diagnostics and feedback url', () => {

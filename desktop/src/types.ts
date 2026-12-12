@@ -1,3 +1,5 @@
+import type { PromptTemplate } from './lib/features';
+
 export type AccentColorKey =
   | 'iris'
   | 'rose'
@@ -160,6 +162,8 @@ export interface Account {
    *  must never overwrite them (see lib/profileValidation.ts). */
   profileNameConfidence?: number;
   profileAvatarConfidence?: number;
+  /** Identity fetched once after first login; auto-fetch stops after this. */
+  profileSyncedAt?: number;
   note: string;
   pinned: boolean;
   proxyUrl: string;
@@ -173,6 +177,12 @@ export interface Account {
   group?: string;
   /** 1.8.0: per-account markdown memo. */
   memo?: string;
+  /** 1.8.7 opt-in: sync this account's login state (cookies) via the
+   *  encrypted NAS sync file. Default off; the flag itself syncs so
+   *  enabling on one device enables receiving on the others. */
+  syncLoginState?: boolean;
+  /** Local only: last time this account's session was up/downloaded. */
+  sessionLastSyncedAt?: number;
   createdAt: number;
 }
 
@@ -202,6 +212,10 @@ export interface AccountRuntimeState {
   canGoBack: boolean;
   canGoForward: boolean;
   hasUnread: boolean;
+  /** New-reply count while background/unfocused; cleared on open. */
+  unreadCount?: number;
+  /** Quota/reset label from explicit in-page text; absent = unknown. */
+  quotaLabel?: string;
   lastActiveAt: number;
   tabs: AccountTab[];
   activeTabId: string | null;
@@ -221,7 +235,15 @@ export interface AppSettings {
   defaultUrl: string;
   globalProxyUrl: string;
   autoHibernateMinutes: number;
+  /** Close button hides to tray instead of quitting. */
   minimizeToTray: boolean;
+  /** Background keepalive level （关/标准/强）, default standard.
+   *  Device-local: not synced (battery policy differs per machine). */
+  keepAliveLevel?: import('./lib/keepAlive').KeepAliveLevel;
+  /** Minimize button hides to tray instead of taskbar/Dock. */
+  minimizeButtonToTray?: boolean;
+  /** Relaunch restores previously-open accounts + tab URLs. */
+  restoreSession?: boolean;
   globalShortcut: string;
   muteNotifications: boolean;
   autoCheckUpdates: boolean;
@@ -234,13 +256,60 @@ export interface AppSettings {
   onlyKeepCurrentAlive?: boolean;
   /** Renderer root font scale: 0.9 / 1 / 1.15. */
   uiFontScale?: number;
-  notificationSound?: boolean;
+  /** Minimal cache (default on): clear HTTP cache on switch/exit, cap size.
+   *  Login cookies/storage are kept; pages may reload slightly slower. */
+  minimalCache?: boolean;
   hideDiscoverTheater?: boolean;
   hideDiscoverSkills?: boolean;
   webdavUrl?: string;
+  /** NAS preset (fnOS): composed when webdavUrl override is empty. */
+  webdavHost?: string;
+  webdavPort?: number;
+  webdavHttps?: boolean;
+  webdavPath?: string;
   webdavUser?: string;
-  /** Stored locally only; stripped from config export. Sync password is never stored. */
+  /** Legacy plaintext (pre-1.8.7); migrated to safeStorage on startup. */
   webdavPassword?: string;
+  /** safeStorage-encrypted WebDAV password (base64), never exported. */
+  webdavPasswordEnc?: string;
+  /** safeStorage-encrypted sync password for auto-sync, never exported. */
+  syncPasswordEnc?: string;
+  /** Derived for the renderer (snapshot only): a password is stored. */
+  hasWebdavPassword?: boolean;
+  hasSyncPassword?: boolean;
+  webdavAutoSync?: boolean;
+  /** Sync transport: NAS WebDAV or AI Pro NAS service (fnOS .fpk). */
+  syncMode?: 'webdav' | 'nas-service';
+  nasServiceUrl?: string;
+  nasTokenEnc?: string;
+  /** Transient input only; main converts to nasTokenEnc via safeStorage. */
+  nasToken?: string;
+  hasNasToken?: boolean;
+  lastSyncAt?: number;
+  lastSyncError?: string;
+  /** Per-device master gate for login-state sync (default on; only
+   *  accounts with syncLoginState opt-in ever export/import cookies).
+   *  Turn off on a device to never send/receive sessions there. */
+  syncLoginStateEnabled?: boolean;
+  /** In-app notice from the last sync (e.g. sessions applied). */
+  lastSyncNotice?: string;
+}
+
+export interface SyncResult {
+  ok: boolean;
+  count?: number;
+  added?: number;
+  error?: string;
+  /** Remote/local timestamps differ the wrong way; ask before forcing. */
+  conflict?: boolean;
+  /** Login-state sessions exported (up) / applied (down). */
+  sessionsExported?: number;
+  sessionsApplied?: number;
+  sessionsSkipped?: number;
+  sessionNames?: string[];
+  remoteUpdatedAt?: number;
+  localUpdatedAt?: number;
+  remoteDevice?: string;
 }
 
 export interface NoteItem {
@@ -305,6 +374,7 @@ export interface AppSnapshot {
   settings: AppSettings;
   extensions: SharedExtension[];
   notes: NoteItem[];
+  prompts: PromptTemplate[];
   activeAccountId: string | null;
   split: SplitState;
   resolvedTheme: 'light' | 'dark';
@@ -347,7 +417,6 @@ export interface UpdateState {
 export type AcceleratorCommand =
   | { type: 'switch-index'; index: number }
   | { type: 'cycle-account'; delta: 1 | -1 }
-  | { type: 'smart-switch' }
   | { type: 'command-palette' }
   | { type: 'find' }
   | { type: 'toggle-split' }
@@ -375,7 +444,7 @@ export interface MuseDeskAPI {
   hibernateAccount: (id: string) => Promise<void>;
   hibernateInactive: () => Promise<void>;
   clearAccountSession: (id: string) => Promise<void>;
-  syncAccountProfile: (accountId: string) => Promise<{ name?: string; avatarUrl?: string } | null>;
+  syncAccountProfile: (accountId: string, resetCustom?: boolean) => Promise<{ name?: string; avatarUrl?: string } | null>;
   importAccountCookies: (accountId: string, cookieText: string) => Promise<{ ok: boolean; count?: number; skipped?: number; error?: string }>;
   checkAllLoginStatus: () => Promise<LoginCheckResult>;
 
@@ -387,8 +456,9 @@ export interface MuseDeskAPI {
   clearCache: () => Promise<{ ok: boolean; freedBytes?: number; error?: string }>;
   fetchProxySubscription: (url: string) => Promise<{ ok: boolean; text?: string; error?: string }>;
   webdavTest: () => Promise<{ ok: boolean; error?: string }>;
-  webdavSyncUp: (syncPassword: string) => Promise<{ ok: boolean; error?: string }>;
-  webdavSyncDown: (syncPassword: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
+  webdavSyncUp: (syncPassword: string, force?: boolean) => Promise<SyncResult>;
+  webdavSyncDown: (syncPassword: string, force?: boolean) => Promise<SyncResult>;
+  savePrompts: (prompts: PromptTemplate[]) => Promise<void>;
 
   setSplitEnabled: (enabled: boolean, secondaryId?: string | null) => Promise<void>;
   setFocusedPane: (pane: 'primary' | 'secondary') => Promise<void>;
@@ -479,7 +549,6 @@ export interface MuseDeskAPI {
   setAutoStart: (enabled: boolean) => Promise<boolean>;
   openExternal: (url: string) => void;
   clipboardWrite: (text: string) => void;
-  showNotification: (title: string, body: string) => void;
   autoBackupNow: () => Promise<{ ok: boolean; path?: string; error?: string }>;
   listAutoBackups: () => Promise<{ name: string; path: string; at: number; size: number }[]>;
   restoreAutoBackup: (path: string) => Promise<{ ok: boolean; count?: number; error?: string }>;

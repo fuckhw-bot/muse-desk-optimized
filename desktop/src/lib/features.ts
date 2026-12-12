@@ -156,16 +156,6 @@ export function formatBytes(bytes: number): string {
   return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
 }
 
-// ----------------------------------------------------- summarize / explain
-export function summarizePrompt(page: PageExtract): string {
-  const text = page.text.trim().slice(0, 6000);
-  return `请总结下面这个页面（${page.title || page.url}）的核心内容：先一句话结论，再列不超过 5 条要点，最后给出值得追问的问题。\n\n${text}`;
-}
-
-export function explainPrompt(selection: string): string {
-  return `请解释下面这段内容，说明它在说什么、为什么重要，并举一个例子：\n\n${selection.trim().slice(0, 4000)}`;
-}
-
 // ------------------------------------------------------------ diagnostics
 export function diagnosticsText(info: {
   version: string;
@@ -251,7 +241,6 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: 'Ctrl/Cmd + 1…9', action: '切换到第 N 个账号' },
   { keys: 'Ctrl/Cmd + ↑ / ↓', action: '上一个 / 下一个账号' },
   { keys: 'Ctrl/Cmd + Tab', action: '循环切换账号' },
-  { keys: 'Ctrl/Cmd + Shift + S', action: '智能切换（同平台最久未用）' },
   { keys: 'Ctrl/Cmd + F', action: '页面内查找' },
   { keys: 'Ctrl/Cmd + T / W', action: '新建 / 关闭子标签页' },
   { keys: 'Ctrl/Cmd + N', action: '添加朋友（新账号）' },

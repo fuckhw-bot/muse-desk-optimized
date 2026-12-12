@@ -1,5 +1,17 @@
 # MuseDesk Changelog
 
+## 未发布（1.8.7 桌面端对齐，版本号未升）
+
+- 精简：删除智能切换、提示音、总结/解释填入、右键翻译；通知只保留真实新回复（无通知中心、身份同步静默）；发现页/设置分类合并入口。聊天底部无提示条（核查无此组件）。
+- 新回复：页面 DOM 观察 + 标题变化检测后台新回复，未读数字徽标，窗口未聚焦/后台账号弹系统通知，点击打开账号，打开即清。
+- 切换即时渲染：已有视图先显示再唤醒（取消后台节流、派发 resize/visibility/focus），窗口聚焦/恢复同样唤醒。
+- 极简缓存默认开：磁盘缓存上限、切换/休眠/退出清 HTTP+代码缓存（保留登录），设置可关并注明代价。
+- NAS 三端同步：WebDAV（预设 yuanyiwei.top:5005，5006 HTTPS，路径可配，附 fnOS 开启指引）与 AI Pro NAS 服务（预设 http://yuanyiwei.top:18787，/health + /sync，可选 Bearer）二选一；文件 ai-pro-sync.enc.json，信封与安卓一致（mh-encrypted-backup / PBKDF2-SHA256 120k / AES-256-GCM），明文含账号配置（无 Cookie）、提示词、笔记本、安全设置；按 id 合并，冲突先确认，自动同步可选；密码/令牌只存 safeStorage；旧 ai-pro-config.encrypted.json 可回退读取。
+- 「我」与设置头改为全账号总览（总数/平台/已登录/隔离空间）；账号列表头蓝色「+」直达添加账号。
+- 身份只在首次登录后自动获取一次，手动刷新保留自定义覆盖；副标题额度/重置只取页面明确信号，无信号显示「额度未知」。
+- Gemini：裸域名直达 /app、会话级干净 Chrome UA 与语言、.google.com Cookie 域名、登录弹窗同分区。
+- 群聊编排：后台账号唤醒后发送、输入框迟到重试一次。
+
 ## 1.8.6（CI APK 修复 + 缓存治理）
 
 - 修复安卓 CI 图标检查路径错误（working-directory 已是 android，步骤多写一层 android/），v1.8.4/v1.8.5 的 APK 因此没附到 Release；检查脚本重写并加 APK 资产存在性校验。

@@ -43,8 +43,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         try {
             nm.notify(accountId == null ? 1 : accountId.hashCode(), n);
         } catch (SecurityException ignored) {
-            // POST_NOTIFICATIONS not granted (Android 13+); reminder still
-            // lands in the in-app notification center when the app opens.
+            // POST_NOTIFICATIONS not granted (Android 13+).
         }
     }
 }

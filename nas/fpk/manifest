@@ -1,0 +1,15 @@
+appname               = ai-pro-sync
+version               = 1.8.7
+display_name          = AI Pro 同步
+desc                  = AI Pro 三端加密同步服务：只保存客户端 AES-256-GCM 加密后的同步文件，服务器看不到明文与同步密码。含仅本应用生效的出站代理设置（SOCKS5/HTTP/机场订阅）。
+platform              = all
+source                = thirdparty
+maintainer            = AI Pro
+distributor           = AI Pro
+os_min_version        = 0.9.0
+desktop_uidir         = ui
+desktop_applaunchname = ai-pro-sync.Application
+service_port          = 18787
+checkport             = true
+ctl_stop              = true
+install_dep_apps      = python312

@@ -1,0 +1,71 @@
+#!/bin/bash
+# AI Pro 同步服务启停。数据在 TRIM_PKGVAR/data（卸载默认保留），令牌在 TRIM_PKGETC/token。
+LOG_FILE="${TRIM_PKGVAR}/info.log"
+PID_FILE="${TRIM_PKGVAR}/app.pid"
+mkdir -p "${TRIM_PKGVAR}/data" "${TRIM_PKGETC}" 2>/dev/null
+
+log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }
+
+find_python() {
+    for p in /var/apps/python312/target/bin/python3 \
+             /var/apps/python311/target/bin/python3 \
+             /var/apps/python310/target/bin/python3 \
+             "$(command -v python3 2>/dev/null)"; do
+        if [ -n "$p" ] && [ -x "$p" ]; then echo "$p"; return 0; fi
+    done
+    return 1
+}
+
+check_process() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+
+status() {
+    if [ -f "${PID_FILE}" ]; then
+        pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+        if check_process "${pid}"; then return 0; fi
+        rm -f "${PID_FILE}"
+    fi
+    return 1
+}
+
+start_process() {
+    if status; then return 0; fi
+    PY=$(find_python) || {
+        log_msg "python3 not found"
+        [ -n "${TRIM_TEMP_LOGFILE}" ] && echo "未找到 Python 3 运行时（依赖 python312），请在应用中心确认 Python 3.12 已安装后重试。" > "${TRIM_TEMP_LOGFILE}"
+        return 1
+    }
+    log_msg "Starting ai-pro-sync with ${PY} ..."
+    AI_PRO_SYNC_PORT="${TRIM_SERVICE_PORT:-18787}" \
+    AI_PRO_SYNC_DATA="${TRIM_PKGVAR}/data" \
+    AI_PRO_SYNC_TOKEN_FILE="${TRIM_PKGETC}/token" \
+    AI_PRO_SYNC_VERSION="${TRIM_APPVER:-1.8.7}" \
+        nohup "${PY}" "${TRIM_APPDEST}/server.py" >> "${LOG_FILE}" 2>&1 &
+    printf "%s" "$!" > "${PID_FILE}"
+    # Wait briefly and confirm it actually stays up (port clash etc.).
+    sleep 1
+    if status; then return 0; fi
+    log_msg "process exited immediately, see info.log"
+    [ -n "${TRIM_TEMP_LOGFILE}" ] && echo "AI Pro 同步服务启动失败（常见原因：端口 18787 被占用），请查看应用日志。" > "${TRIM_TEMP_LOGFILE}"
+    return 1
+}
+
+stop_process() {
+    if [ -r "${PID_FILE}" ]; then
+        pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+        if check_process "${pid}"; then
+            kill -TERM "${pid}" 2>/dev/null
+            count=0
+            while check_process "${pid}" && [ $count -lt 10 ]; do sleep 1; count=$((count+1)); done
+            check_process "${pid}" && kill -KILL "${pid}" 2>/dev/null
+        fi
+        rm -f "${PID_FILE}"
+    fi
+    return 0
+}
+
+case $1 in
+start)  start_process ;;
+stop)   stop_process ;;
+status) if status; then exit 0; else exit 3; fi ;;
+*)      exit 1 ;;
+esac

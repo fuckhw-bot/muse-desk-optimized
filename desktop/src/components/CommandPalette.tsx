@@ -3,7 +3,7 @@ import {
   Blocks, CalendarClock, Camera, Columns2, Download,
   ExternalLink, Lock, MessageSquareQuote, Minimize2,
   MoonStar, NotebookPen, Pin, Plus, RefreshCw, Search, Settings,
-  Share2, Sparkles, SunMoon, Users, Wrench,
+  Share2, SunMoon, Users, Wrench,
 } from 'lucide-react';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
 import type { Account, SplitState } from '../types';
@@ -49,7 +49,6 @@ interface CommandPaletteProps {
   onOpenBroadcast?: () => void;
   onExportConversation?: () => void;
   onScreenshot?: () => void;
-  onSummarizePage?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -79,7 +78,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenBroadcast,
   onExportConversation,
   onScreenshot,
-  onSummarizePage,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -206,7 +204,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ...(onOpenToolbox
         ? [
             { id: 'tb-prompts', label: '提示词库 / 快捷短语', sublabel: '工具箱', icon: <MessageSquareQuote className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('prompts') },
-            { id: 'tb-export', label: '导出对话 / 截图 / 总结页面', sublabel: '工具箱', icon: <Share2 className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('export') },
+            { id: 'tb-export', label: '导出对话 / 截图', sublabel: '工具箱', icon: <Share2 className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('export') },
             { id: 'tb-accounts', label: '账号标签分组 / 备忘录 / 批量操作 / 登录检查', sublabel: '工具箱', icon: <Users className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('accounts') },
             { id: 'tb-system', label: '网络诊断 / 存储分析 / 自动备份', sublabel: '工具箱', icon: <Wrench className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('system') },
           ]
@@ -222,9 +220,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         : []),
       ...(hasFocusedAccount && onScreenshot
         ? [{ id: 'action-screenshot', label: '保存当前聊天截图 PNG', icon: <Camera className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onScreenshot }]
-        : []),
-      ...(hasFocusedAccount && onSummarizePage
-        ? [{ id: 'action-summarize', label: '总结当前页面（填入输入框）', icon: <Sparkles className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onSummarizePage }]
         : []),
     ];
 
@@ -262,8 +257,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenBroadcast,
     onExportConversation,
     onScreenshot,
-    onSummarizePage,
-  ]);
+    ]);
 
   if (!open) return null;
 

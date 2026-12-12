@@ -1,4 +1,4 @@
-import { webFrame } from 'electron';
+import { ipcRenderer, webFrame } from 'electron';
 
 /**
  * Document-start identity hook for account views (mirrors Android's
@@ -46,4 +46,66 @@ try {
   void webFrame.executeJavaScript(HOOK_SCRIPT);
 } catch {
   // Non-fatal: DOM extraction strategies still apply after login.
+}
+
+/**
+ * New-reply observer (isolated world): watches for newly added message-like
+ * DOM nodes and reports throttled activity to the main process, which
+ * decides badge/notification by visibility + window focus. It never reads
+ * message content beyond node text length, and ignores the composer,
+ * menus, and the initial render burst.
+ */
+try {
+  const startedAt = Date.now();
+  let lastSent = 0;
+  let pending = false;
+  const MESSAGE_HINT =
+    /message|assistant|response|reply|bubble|markdown|prose|chat-turn|model-response/i;
+  const send = () => {
+    const now = Date.now();
+    if (now - lastSent < 15_000) {
+      if (!pending) {
+        pending = true;
+        setTimeout(() => { pending = false; send(); }, 15_000 - (now - lastSent));
+      }
+      return;
+    }
+    lastSent = now;
+    try { ipcRenderer.send('account:page-activity'); } catch { /* gone */ }
+  };
+  const looksLikeReply = (node: unknown): boolean => {
+    const el = node as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    if (!el || typeof el !== 'object' || !el.getBoundingClientRect) return false;
+    if (el.closest('textarea, input, [contenteditable="true"], nav, header, [role="menu"], [role="dialog"]')) {
+      return false;
+    }
+    const text = (el.textContent || '').trim();
+    if (text.length < 24) return false;
+    const hint = `${el.className || ''} ${el.getAttribute('data-testid') || ''} ${el.getAttribute('role') || ''}`;
+    if (MESSAGE_HINT.test(hint)) return true;
+    // Generic fallback: a sizeable new block in the main column.
+    const r = el.getBoundingClientRect();
+    return r.width > 200 && r.height > 24 && text.length > 60;
+  };
+  const start = () => {
+    const doc = (globalThis as any).document;
+    if (!doc?.documentElement) return;
+    const observer = new (globalThis as any).MutationObserver((mutations: any[]) => {
+      if (Date.now() - startedAt < 8_000) return;
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (looksLikeReply(node)) { send(); return; }
+        }
+      }
+    });
+    observer.observe(doc.documentElement, { childList: true, subtree: true });
+  };
+  const doc0 = (globalThis as any).document;
+  if (doc0?.readyState === 'loading') {
+    doc0.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+} catch {
+  // Non-fatal: title-change detection in the main process still applies.
 }

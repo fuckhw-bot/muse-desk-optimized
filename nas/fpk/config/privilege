@@ -1,0 +1,7 @@
+{
+    "defaults": {
+        "run-as": "package"
+    },
+    "username": "ai-pro-sync",
+    "groupname": "ai-pro-sync"
+}

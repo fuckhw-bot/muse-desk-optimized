@@ -3,7 +3,7 @@
      dark values live there + values-night/themes.xml. Secondary/tertiary
      meet WCAG AA (>=4.5:1 on page) since 1.7.2. -->
 <resources>
-    <color name="ic_launcher_background">#1677FF</color>
+    <color name="ic_launcher_background">#0660BA</color>
     <color name="canvas">#EDEDED</color>
     <color name="page">#FFFFFF</color>
     <color name="ink">#1A1A1A</color>

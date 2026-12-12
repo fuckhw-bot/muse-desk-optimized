@@ -14,13 +14,11 @@ import { ExtensionsModal } from './components/ExtensionsModal';
 import { TheaterBar } from './components/TheaterBar';
 import { BroadcastModal } from './components/BroadcastModal';
 import { NotesModal } from './components/NotesModal';
-import { pickSmartSwitch } from './lib/parsers';
 import { OnboardingModal, ToolboxModal, type ToolboxTab } from './components/ToolboxModal';
 import {
-  backupDue, conversationToMarkdown, safeFileName, summarizePrompt,
+  backupDue, conversationToMarkdown, safeFileName,
 } from './lib/features';
-import { loadShellPrefs, saveShellPrefs } from './lib/prefs';
-import { accountPlatform } from './types';
+import { loadPrompts, loadShellPrefs, saveShellPrefs } from './lib/prefs';
 import { TitleBar } from './components/TitleBar';
 import { Loader2 } from 'lucide-react';
 import { ACCENT_PALETTES } from './constants';
@@ -56,9 +54,16 @@ export const App: React.FC = () => {
   const [toolboxTab, setToolboxTab] = useState<ToolboxTab>('prompts');
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 3200);
+  }, []);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.8.6',
+    currentVersion: '1.8.7',
     canAutoInstall: false,
   });
 
@@ -89,44 +94,6 @@ export const App: React.FC = () => {
     const scale = snapshot?.settings.uiFontScale ?? 1;
     document.documentElement.style.fontSize = `${16 * scale}px`;
   }, [snapshot?.settings.uiFontScale]);
-
-  // Notification sound: beep when a background account gains unread.
-  const prevUnreadRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (!snapshot) return;
-    const nowUnread = new Set(
-      Object.entries(snapshot.runtime ?? {})
-        .filter(([, rt]) => rt?.hasUnread)
-        .map(([id]) => id)
-    );
-    const gained = [...nowUnread].some((id) => !prevUnreadRef.current.has(id));
-    prevUnreadRef.current = nowUnread;
-    if (
-      gained &&
-      snapshot.settings.notificationSound &&
-      !snapshot.settings.muteNotifications
-    ) {
-      try {
-        const Ctx = window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (Ctx) {
-          const ctx = new Ctx();
-          for (const [freq, delay] of [[880, 0], [1318, 0.12]] as [number, number][]) {
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.frequency.value = freq;
-            const start = ctx.currentTime + delay;
-            gain.gain.setValueAtTime(0.08, start);
-            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
-            osc.connect(gain).connect(ctx.destination);
-            osc.start(start);
-            osc.stop(start + 0.4);
-          }
-          setTimeout(() => void ctx.close(), 1200);
-        }
-      } catch { /* audio unavailable */ }
-    }
-  }, [snapshot]);
 
   // Toggle native WebContentsView visibility when any modal overlay or lock screen is open
   useEffect(() => {
@@ -169,22 +136,6 @@ export const App: React.FC = () => {
         const nextIdx =
           (base + cmd.delta + snap.accounts.length) % snap.accounts.length;
         void window.museDesk.activateAccount(snap.accounts[nextIdx].id);
-        break;
-      }
-      case 'smart-switch': {
-        const lastActive: Record<string, number> = {};
-        for (const a of snap.accounts) lastActive[a.id] = snap.runtime[a.id]?.lastActiveAt ?? 0;
-        const targetId = pickSmartSwitch(
-          snap.accounts.map((a) => ({
-            id: a.id,
-            platform: accountPlatform(a),
-            createdAt: a.createdAt,
-            cooldownUntil: a.cooldownUntil,
-          })),
-          lastActive,
-          snap.activeAccountId
-        );
-        if (targetId) void window.museDesk.activateAccount(targetId);
         break;
       }
       case 'command-palette':
@@ -306,6 +257,11 @@ export const App: React.FC = () => {
     if (!snapshot || bootChecksRef.current || snapshot.isLocked) return;
     bootChecksRef.current = true;
     const prefs = loadShellPrefs();
+    // Migrate renderer-local prompts into the main-process store (sync).
+    if ((snapshot.prompts ?? []).length === 0) {
+      const local = loadPrompts();
+      if (local.length > 0) void window.museDesk.savePrompts(local);
+    }
     if (!prefs.onboarded && !snapshot.isLocked) setOnboardingOpen(true);
     if (backupDue(prefs.lastAutoBackupAt, prefs.autoBackupDays)) {
       void window.museDesk.autoBackupNow().then((res) => {
@@ -333,9 +289,6 @@ export const App: React.FC = () => {
       } else if (e.key === 'ArrowUp' && !e.shiftKey) {
         e.preventDefault();
         handleAccelerator({ type: 'cycle-account', delta: -1 });
-      } else if (lower === 's' && e.shiftKey) {
-        e.preventDefault();
-        handleAccelerator({ type: 'smart-switch' });
       } else if (e.key === 'Tab') {
         e.preventDefault();
         handleAccelerator({ type: 'cycle-account', delta: e.shiftKey ? -1 : 1 });
@@ -574,7 +527,6 @@ export const App: React.FC = () => {
             onOpenCommandPalette={() =>
               void openModalWithBackdrop(() => setCommandPaletteOpen(true))
             }
-            onSmartSwitch={() => handleAccelerator({ type: 'smart-switch' })}
             onOpenNotes={() => void openModalWithBackdrop(() => setNotesOpen(true))}
             onOpenBroadcast={() =>
               void openModalWithBackdrop(() => setBroadcastOpen(true))
@@ -680,6 +632,7 @@ export const App: React.FC = () => {
         initialSection={settingsSection}
         settings={snapshot.settings}
         accounts={snapshot.accounts ?? []}
+        runtime={snapshot.runtime ?? {}}
         appVersion={snapshot.appVersion}
         totalMemoryMB={totalMemoryMB}
         updateState={updateState}
@@ -736,35 +689,25 @@ export const App: React.FC = () => {
         onExportConversation={async () => {
           if (!focusedAccount) return;
           const page = await window.museDesk.extractPage(focusedAccount.id);
-          if (!page) { window.museDesk.showNotification('AI Pro', '导出失败：当前页面未就绪'); return; }
+          if (!page) { showToast('导出失败：当前页面未就绪'); return; }
           const name = `${safeFileName(page.title || focusedAccount.name)}.md`;
           const res = await window.museDesk.saveTextFile(
             name,
             conversationToMarkdown(page, focusedAccount.note?.trim() || focusedAccount.name)
           );
           if (res.ok && res.path) {
-            window.museDesk.showNotification('AI Pro', `对话已导出：${name}`);
+            showToast(`对话已导出：${name}`);
           } else if (res.error && res.error !== '已取消') {
-            window.museDesk.showNotification('AI Pro', `导出失败：${res.error}`);
+            showToast(`导出失败：${res.error}`);
           }
         }}
         onScreenshot={async () => {
           if (!focusedAccount) return;
           const res = await window.museDesk.captureAccountPng(focusedAccount.id);
           if (res.ok && res.path) {
-            window.museDesk.showNotification('AI Pro', '聊天截图已保存为 PNG');
+            showToast('聊天截图已保存为 PNG');
           } else if (res.error && res.error !== '已取消') {
-            window.museDesk.showNotification('AI Pro', `截图失败：${res.error}`);
-          }
-        }}
-        onSummarizePage={async () => {
-          if (!focusedAccount) return;
-          const page = await window.museDesk.extractPage(focusedAccount.id);
-          if (page?.text.trim()) {
-            const ok = await window.museDesk.theaterSendText(focusedAccount.id, summarizePrompt(page), false);
-            window.museDesk.showNotification('AI Pro', ok ? '总结提示词已填入输入框（未发送）' : '填入失败：未找到输入框');
-          } else {
-            window.museDesk.showNotification('AI Pro', '总结失败：当前页面未就绪');
+            showToast(`截图失败：${res.error}`);
           }
         }}
       />
@@ -810,10 +753,17 @@ export const App: React.FC = () => {
         activeCount={Object.values(snapshot.runtime ?? {}).filter((r) => r.status === 'active' || r.status === 'loading').length}
         onClose={() => setToolboxOpen(false)}
         onSelectAccount={(id) => void window.museDesk.activateAccount(id)}
+        prompts={snapshot.prompts ?? []}
         onOpenOnboarding={() => { setToolboxOpen(false); setOnboardingOpen(true); }}
       />
 
       <OnboardingModal open={onboardingOpen} onClose={() => setOnboardingOpen(false)} />
+
+      {toast && (
+        <div role="status" className="fixed left-1/2 top-14 z-[70] -translate-x-1/2 max-w-[80vw] truncate rounded-full bg-[#2B2B2B]/92 px-4 py-2 text-[13px] text-white shadow-lg">
+          {toast}
+        </div>
+      )}
 
       <LockScreen
         open={snapshot.isLocked}

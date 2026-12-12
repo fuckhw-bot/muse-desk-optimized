@@ -2,18 +2,18 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen, Camera, Check, Copy, Download, FileText, HardDrive,
   Keyboard, MessageSquareQuote, Network, Pin, Plus, Search, Share2,
-  Sparkles, Trash2, Users, Wrench, X,
+  Trash2, Users, Wrench, X,
 } from 'lucide-react';
 import {
   collectTags, conversationToMarkdown, conversationToText, diagnosticsText,
-  explainPrompt, extractVariables, feedbackIssueUrl, fillTemplate,
+  extractVariables, feedbackIssueUrl, fillTemplate,
   formatBytes, markdownToHtml, parseTags, rankBySearch, safeFileName,
-  summarizePrompt, toggleSelection, wordCount, SHORTCUTS,
+  toggleSelection, wordCount, SHORTCUTS,
   type PageExtract, type PromptTemplate,
 } from '../lib/features';
 import {
-  loadPhrases, loadPrompts, loadShellPrefs, newPromptId,
-  savePhrases, savePrompts, saveShellPrefs,
+  loadPhrases, loadShellPrefs, newPromptId,
+  savePhrases, saveShellPrefs,
 } from '../lib/prefs';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
 import { useModalA11y } from '../lib/useModalA11y';
@@ -30,6 +30,7 @@ interface Props {
   appVersion: string;
   totalMemoryMB: number;
   activeCount: number;
+  prompts: PromptTemplate[];
   onClose: () => void;
   onSelectAccount: (id: string) => void;
   onOpenOnboarding: () => void;
@@ -46,7 +47,7 @@ const hintCls = 'text-[12px] leading-relaxed text-[var(--wf-secondary)]';
 
 export const ToolboxModal: React.FC<Props> = ({
   open, initialTab, accounts, focusedAccountId, settings, appVersion,
-  totalMemoryMB, activeCount, onClose, onSelectAccount, onOpenOnboarding,
+  totalMemoryMB, activeCount, prompts, onClose, onSelectAccount, onOpenOnboarding,
 }) => {
   const [tab, setTab] = useState<ToolboxTab>(initialTab);
   const [feedback, setFeedback] = useState('');
@@ -115,10 +116,10 @@ export const ToolboxModal: React.FC<Props> = ({
           </div>
           <div className="wf-scroll flex-1 min-h-0 overflow-y-auto px-6 py-5">
             {tab === 'prompts' && (
-              <PromptsTab say={say} copyText={copyText} insertText={insertText} />
+              <PromptsTab initialPrompts={prompts} say={say} copyText={copyText} insertText={insertText} />
             )}
             {tab === 'export' && (
-              <ExportTab focused={focused} say={say} copyText={copyText} insertText={insertText}
+              <ExportTab focused={focused} say={say} copyText={copyText}
                 busy={busy} setBusy={setBusy} />
             )}
             {tab === 'accounts' && (
@@ -140,11 +141,12 @@ export const ToolboxModal: React.FC<Props> = ({
 
 // ============================================================ 提示词页签
 const PromptsTab: React.FC<{
+  initialPrompts: PromptTemplate[];
   say: (m: string) => void;
   copyText: (t: string, l?: string) => void;
   insertText: (t: string) => Promise<boolean>;
-}> = ({ say, copyText, insertText }) => {
-  const [prompts, setPrompts] = useState<PromptTemplate[]>(loadPrompts);
+}> = ({ initialPrompts, say, copyText, insertText }) => {
+  const [prompts, setPrompts] = useState<PromptTemplate[]>(initialPrompts);
   const [phrases, setPhrases] = useState(loadPhrases);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('全部');
@@ -153,7 +155,10 @@ const PromptsTab: React.FC<{
   const [newPhrase, setNewPhrase] = useState('');
   const [importText, setImportText] = useState('');
 
-  const persist = (list: PromptTemplate[]) => { setPrompts(list); savePrompts(list); };
+  const persist = (list: PromptTemplate[]) => {
+    setPrompts(list);
+    void window.museDesk.savePrompts(list);
+  };
   const categories = useMemo(() => ['全部', ...new Set(prompts.map((p) => p.category || '未分类'))], [prompts]);
   const visible = useMemo(() => {
     const byCat = category === '全部' ? prompts : prompts.filter((p) => (p.category || '未分类') === category);
@@ -324,10 +329,9 @@ const ExportTab: React.FC<{
   focused: Account | null;
   say: (m: string) => void;
   copyText: (t: string, l?: string) => void;
-  insertText: (t: string) => Promise<boolean>;
   busy: boolean;
   setBusy: (b: boolean) => void;
-}> = ({ focused, say, copyText, insertText, busy, setBusy }) => {
+}> = ({ focused, say, copyText, busy, setBusy }) => {
   const [page, setPage] = useState<PageExtract | null>(null);
 
   const extract = async (): Promise<PageExtract | null> => {
@@ -356,7 +360,7 @@ const ExportTab: React.FC<{
     <div className="space-y-6">
       <section>
         <h3 className={sectionTitle}>对话导出</h3>
-        <p className={hintCls}>提取当前账号页面可见文本，导出为 Markdown 或纯文本文件；也可以把总结 / 解释提示词填回当前账号输入框。</p>
+        <p className={hintCls}>提取当前账号页面可见文本，导出为 Markdown 或纯文本文件。</p>
         <div className="mt-3 flex gap-2 flex-wrap">
           <button type="button" className={btnCls} disabled={busy} onClick={() => void extract()}>
             <FileText className="w-3.5 h-3.5" />提取当前页面
@@ -373,17 +377,6 @@ const ExportTab: React.FC<{
             if (res.ok) say('截图已保存为 PNG');
             else if (res.error !== '已取消') say(res.error ?? '截图失败');
           }}><Camera className="w-3.5 h-3.5" />聊天截图 PNG</button>
-          <button type="button" className={btnCls} disabled={busy} onClick={async () => {
-            const p = page ?? (await extract());
-            if (!p?.text.trim()) { say('总结失败：页面未就绪'); return; }
-            await insertText(summarizePrompt(p));
-          }}><Sparkles className="w-3.5 h-3.5" />总结当前页面（填入输入框）</button>
-          <button type="button" className={btnCls} disabled={busy} onClick={async () => {
-            const p = await extract();
-            const text = p?.selection?.trim();
-            if (!text) { say('请先在页面中选中要解释的文字'); return; }
-            await insertText(explainPrompt(text));
-          }}>解释选中文字</button>
           {page && (
             <button type="button" className={btnCls} onClick={() => copyText(page.selection || page.text, '页面文本已复制')}>
               <Copy className="w-3.5 h-3.5" />复制页面文本
@@ -763,7 +756,7 @@ export const OnboardingModal: React.FC<{ open: boolean; onClose: () => void }> =
     { title: '账号就是好友', body: '左侧「消息」是账号列表，「通讯录」按平台分组。点「添加朋友」可加入 Muse、Hark、ChatGPT、DeepSeek 等 20+ 平台账号，每个账号登录态完全隔离。' },
     { title: '发现页工具箱', body: '「发现」里有提示词库、对话导出、账号标签/批量操作、网络诊断等工具；群聊编排可让多个账号并行或接力回答同一问题。' },
     { title: '快捷键提速', body: 'Ctrl/Cmd+K 打开命令面板搜一切，Ctrl+1…9 切账号，Ctrl+\\ 双账号分屏，Alt+Shift+M 全局显示/隐藏窗口。' },
-    { title: '数据都在本机', body: '账号与笔记只存本机；可在设置里加密导出配置，或开启系统工具里的自动备份。祝使用愉快！' },
+    { title: '数据都在本机', body: '账号与笔记只存本机；可在设置里加密导出配置，或开启工具箱里的自动备份。祝使用愉快！' },
   ];
   const current = steps[step];
   const finish = () => { saveShellPrefs({ onboarded: true }); onClose(); };

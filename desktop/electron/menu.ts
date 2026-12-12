@@ -93,8 +93,8 @@ export function showAccountContextMenu(
       label: accountPlatform(account) === 'custom'
         ? '自定义站点不支持形象同步'
         : isSleeping
-          ? '同步形象（先唤醒账号）'
-          : '同步形象（登录后自动获取头像与名称）',
+          ? '刷新头像与名称（先唤醒账号）'
+          : '刷新头像与名称（自定义不被覆盖）',
       enabled: !isSleeping && accountPlatform(account) !== 'custom',
       click: () => void viewManager.syncAccountProfile(accountId, true),
     },
@@ -186,13 +186,6 @@ export function showWebContextMenu(
   } else if (params.selectionText) {
     items.push(
       { label: '复制选中文本', role: 'copy' },
-      {
-        label: '翻译选中文本（系统浏览器）',
-        click: () =>
-          void shell.openExternal(
-            `https://translate.google.com/?sl=auto&tl=zh-CN&text=${encodeURIComponent(params.selectionText.slice(0, 1800))}&op=translate`
-          ),
-      },
       { type: 'separator' }
     );
   }

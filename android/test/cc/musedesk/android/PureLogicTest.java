@@ -310,6 +310,50 @@ public class PureLogicTest {
         check("filename name rejected",
                 ProfileIdentity.evaluateName(fileName, titles).accepted, false);
 
+        // Login-state sync (SessionSync)
+        check("session first apply", SessionSync.shouldApply(0, 100), true);
+        check("session newer wins", SessionSync.shouldApply(100, 200), true);
+        check("session older skipped", SessionSync.shouldApply(200, 100), false);
+        check("session equal skipped", SessionSync.shouldApply(200, 200), false);
+        check("session zero remote skipped", SessionSync.shouldApply(0, 0), false);
+        java.util.Map<String, String> pairs =
+                SessionSync.parseCookiePairs("SID=abc; HSID=x=y; empty=; =bad; NID=123");
+        check("cookie pairs size", pairs.size(), 3);
+        check("cookie pair eq in value", pairs.get("HSID"), "x=y");
+        check("cookie pairs null", SessionSync.parseCookiePairs(null).size(), 0);
+        java.util.List<String> allowed = java.util.Arrays.asList(
+                ".gemini.google.com", ".google.com");
+        check("domain subdomain ok",
+                SessionSync.domainAllowed(".accounts.google.com", allowed), true);
+        check("domain exact ok",
+                SessionSync.domainAllowed("google.com", allowed), true);
+        check("domain evil rejected",
+                SessionSync.domainAllowed(".evilgoogle.com", allowed), false);
+        check("domain path rejected",
+                SessionSync.domainAllowed("google.com/x", allowed), false);
+        check("extra domains gemini",
+                SessionSync.extraDomains("gemini").contains(".google.com"), true);
+        String setStr = SessionSync.cookieSetString("SID", "v", ".google.com",
+                "/", 1893456000L, true, true, "lax");
+        check("set-cookie attrs", setStr.contains("Domain=.google.com")
+                && setStr.contains("Secure") && setStr.contains("HttpOnly")
+                && setStr.contains("SameSite=Lax")
+                && setStr.contains("Expires="), true);
+        check("samesite none needs secure", SessionSync.cookieSetString(
+                "a", "b", ".x.com", "/", 0, false, false, "no_restriction")
+                .contains("SameSite"), false);
+        java.util.List<String[]> c1 = java.util.Arrays.asList(
+                new String[]{"b", "2", ".x.com", "/"},
+                new String[]{"a", "1", ".x.com", "/"});
+        java.util.List<String[]> c2 = java.util.Arrays.asList(
+                new String[]{"a", "1", ".x.com", "/"},
+                new String[]{"b", "2", ".x.com", "/"});
+        check("canonical order-free",
+                SessionSync.canonical(c1), SessionSync.canonical(c2));
+        check("hash changes with value",
+                SessionSync.sha256Hex(SessionSync.canonical(c1)).equals(
+                        SessionSync.sha256Hex("other")), false);
+
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }

@@ -74,6 +74,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [note, setNote] = useState('');
   const [proxyUrl, setProxyUrl] = useState('');
   const [pinned, setPinned] = useState(false);
+  const [syncLoginState, setSyncLoginState] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingProxy, setTestingProxy] = useState(false);
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
@@ -98,6 +99,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setNote(editingAccount.note);
       setProxyUrl(editingAccount.proxyUrl);
       setPinned(editingAccount.pinned);
+      setSyncLoginState(Boolean(editingAccount.syncLoginState));
     } else {
       setPlatform('muse');
       const idx = Math.max(1, nextIndex);
@@ -110,6 +112,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setNote('');
       setProxyUrl('');
       setPinned(false);
+      setSyncLoginState(false);
     }
   }, [open, editingAccount, defaultUrl, nextIndex]);
 
@@ -144,7 +147,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     setCustomAvatar(false);
     setAvatarUrl(undefined);
     if (editingAccount) {
-      const synced = await window.museDesk.syncAccountProfile(editingAccount.id);
+      const synced = await window.museDesk.syncAccountProfile(editingAccount.id, true);
       if (synced?.name) setName(synced.name);
       if (synced?.avatarUrl) setAvatarUrl(synced.avatarUrl);
     }
@@ -179,6 +182,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           muted: editingAccount?.muted ?? false,
           cooldownUntil: editingAccount?.cooldownUntil ?? null,
           cooldownLabel: editingAccount?.cooldownLabel ?? '',
+          syncLoginState,
+          sessionLastSyncedAt: editingAccount?.sessionLastSyncedAt,
         },
         editingAccount?.id
       );
@@ -315,7 +320,22 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 <label className="text-[13px] font-medium text-[var(--wf-secondary)]">
                   {platform === 'muse' ? 'Muse 名称（留默认则登录后自动同步）' : '账号名称'}
                 </label>
-                {editingAccount && platform === 'muse' && (customName || customAvatar) && (
+                {editingAccount && platform !== 'custom' && !(customName || customAvatar) && (
+                  <button
+                    type="button"
+                    title="登录后自动获取一次；点此手动刷新（自定义名称/头像不会被覆盖）"
+                    onClick={async () => {
+                      const synced = await window.museDesk.syncAccountProfile(editingAccount.id);
+                      if (synced?.name) setName(synced.name);
+                      if (synced?.avatarUrl) setAvatarUrl(synced.avatarUrl);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--wf-accent)] hover:underline"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    刷新头像与名称
+                  </button>
+                )}
+                {editingAccount && (customName || customAvatar) && (
                   <button
                     type="button"
                     onClick={() => void handleResetAutoSync()}
@@ -500,6 +520,28 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               checked={pinned}
               onChange={(e) => setPinned(e.target.checked)}
               className="w-4 h-4 accent-[var(--wf-accent)]"
+            />
+          </label>
+
+          {/* Login-state sync opt-in */}
+          <label className="flex items-center justify-between py-3 border-t border-[var(--wf-hairline)] cursor-pointer">
+            <div className="pr-4">
+              <div className="text-[14px] font-medium text-[var(--wf-ink)]">
+                同步登录状态
+              </div>
+              <div className="text-[12px] text-[var(--wf-tertiary)] leading-relaxed">
+                开启后，该账号的 Cookie 随加密 NAS 同步到其他设备，免重新登录。
+                Cookie 等同密码：同步文件已加密，但同步密码勿泄露、NAS 勿映射公网。
+                {editingAccount?.sessionLastSyncedAt
+                  ? `上次同步：${new Date(editingAccount.sessionLastSyncedAt).toLocaleString('zh-CN')}。`
+                  : ''}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={syncLoginState}
+              onChange={(e) => setSyncLoginState(e.target.checked)}
+              className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
             />
           </label>
 

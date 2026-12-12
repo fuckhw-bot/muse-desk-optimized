@@ -185,7 +185,7 @@ def me(dr, x, w):
         ("ic_share", th["accent"], "配置导出 / 导入", None),
         ("ic_health", th["teal"], "诊断信息", None)], th)
     y = group(dr, x, y, w, [
-        ("ic_update", th["coral"], "检查更新", "当前 1.8.6"),
+        ("ic_update", th["coral"], "检查更新", "当前 1.8.7"),
         ("ic_history", th["teal"], "更新日志", None)], th)
     tabbar(dr, x, w, 3, th)
 

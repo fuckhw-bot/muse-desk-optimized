@@ -1,8 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- AI Pro icon: ONE glyph — white chat bubble with negative-space A
-       on blue rounded square. Two colors only, readable at 16px. -->
-  <rect x="32" y="32" width="960" height="960" rx="224" fill="#1677FF"/>
-  <path fill="#FFFFFF" d="M232,208 H792 A120,120 0 0 1 912,328 V608 A120,120 0 0 1 792,728 H470 L300,884 L332,728 H232 A120,120 0 0 1 112,608 V328 A120,120 0 0 1 232,208 Z"/>
-  <path fill="none" stroke="#1677FF" stroke-width="92" stroke-linecap="round" stroke-linejoin="round"
-        d="M348,604 L512,344 L676,604 M414,512 H610"/>
+  <!-- AI Pro icon (chosen #1): flat blue squircle, ONE white oval speech
+       bubble with a blue four-point spark. Two colors only, no text,
+       readable down to 16px. Geometry mirrors scripts/generate-icon.mjs. -->
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="#0660BA"/>
+  <path fill="#FFFFFF" d="M428,706 Q428,792 400,850 Q505,822 572,726 Z"/>
+  <ellipse cx="512" cy="472" rx="320" ry="262" fill="#FFFFFF"/>
+  <path fill="#0660BA" d="M512,334 Q532,452 652,472 Q532,492 512,610 Q492,492 372,472 Q492,452 512,334 Z"/>
 </svg>

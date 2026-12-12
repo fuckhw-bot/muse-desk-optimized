@@ -7,7 +7,6 @@ import {
   notesToMarkdown,
   parseCookies,
   parseProxyList,
-  pickSmartSwitch,
   platformCookieDomains,
 } from '../src/lib/parsers.ts';
 
@@ -111,25 +110,6 @@ test('round robin assignment', () => {
   assert.deepEqual(assignProxiesRoundRobin(['a'], []), {});
 });
 
-test('smart switch picks least recently used same-platform', () => {
-  const accounts = [
-    { id: 'm1', platform: 'muse', createdAt: 1 },
-    { id: 'm2', platform: 'muse', createdAt: 2 },
-    { id: 'm3', platform: 'muse', createdAt: 3 },
-    { id: 'g1', platform: 'chatgpt', createdAt: 4 },
-  ];
-  const last = { m1: 100, m2: 50, m3: 10, g1: 1 };
-  assert.equal(pickSmartSwitch(accounts, last, 'm1'), 'm3');
-  // cooling-down account skipped
-  const cooling = accounts.map((a) =>
-    a.id === 'm3' ? { ...a, cooldownUntil: Date.now() + 60000 } : a
-  );
-  assert.equal(pickSmartSwitch(cooling, last, 'm1'), 'm2');
-  // no same-platform alternative
-  assert.equal(pickSmartSwitch(accounts, last, 'g1'), null);
-  assert.equal(pickSmartSwitch([], {}, null), null);
-});
-
 test('login page detection', () => {
   assert.equal(isLoginPageUrl('https://muse.ai/login'), true);
   assert.equal(isLoginPageUrl('https://chatgpt.com/auth/login'), true);
@@ -155,17 +135,14 @@ test('config corruption check', () => {
   assert.equal(checkPersistedConfig('{"settings":5}').ok, false);
 });
 
-test('stress: 300 accounts smart-switch + 2000 proxy lines + 1000 cookies', () => {
+test('stress: 300 accounts + 2000 proxy lines + 1000 cookies', () => {
   const accounts = Array.from({ length: 300 }, (_, i) => ({
     id: `a${i}`,
     platform: i % 3 === 0 ? 'muse' : 'chatgpt',
     createdAt: i,
   }));
-  const last = Object.fromEntries(accounts.map((a, i) => [a.id, i * 10]));
-  const start = Date.now();
-  // a0 is muse; least recently used other muse is a3 (lastActive 30)
-  assert.equal(pickSmartSwitch(accounts, last, 'a0'), 'a3');
 
+  const start = Date.now();
   const proxyText = Array.from(
     { length: 2000 },
     (_, i) => `http://10.0.${Math.floor(i / 250)}.${i % 250}:${8000 + (i % 500)}`

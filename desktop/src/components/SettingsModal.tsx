@@ -8,7 +8,6 @@ import {
   ExternalLink,
   FolderArchive,
   Gauge,
-  Info,
   Lock,
   MoonStar,
   Network,
@@ -23,13 +22,15 @@ import {
 } from 'lucide-react';
 import { assignProxiesRoundRobin, parseProxyList } from '../lib/parsers';
 import { useModalA11y } from '../lib/useModalA11y';
-import type { Account, AppSettings, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
+import { accountPlatform } from '../types';
+import type { Account, AccountRuntimeState, AppSettings, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
   initialSection?: string;
   settings: AppSettings;
   accounts: Account[];
+  runtime?: Record<string, AccountRuntimeState>;
   appVersion: string;
   totalMemoryMB: number;
   updateState: UpdateState;
@@ -62,6 +63,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialSection = 'general',
   settings,
   accounts,
+  runtime = {},
   appVersion,
   totalMemoryMB,
   updateState,
@@ -86,10 +88,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [storageFailed, setStorageFailed] = useState(false);
   const [hibernating, setHibernating] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
-  const [webdavDraft, setWebdavDraft] = useState({
+  const [syncDraft, setSyncDraft] = useState({
+    mode: (settings.syncMode ?? 'webdav') as 'webdav' | 'nas-service',
+    host: settings.webdavHost ?? 'yuanyiwei.top',
+    port: settings.webdavPort ?? 5005,
+    https: Boolean(settings.webdavHttps),
+    path: settings.webdavPath ?? '/',
     url: settings.webdavUrl ?? '',
     user: settings.webdavUser ?? '',
-    password: settings.webdavPassword ?? '',
+    password: '',
+    nasUrl: settings.nasServiceUrl ?? 'http://yuanyiwei.top:18787',
+    nasToken: '',
   });
   const [syncPassword, setSyncPassword] = useState('');
   const [webdavBusy, setWebdavBusy] = useState('');
@@ -105,11 +114,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setDefaultUrlDraft(settings.defaultUrl);
       setPinDraft('');
       setFeedback(null);
-      setWebdavDraft({
+      setSyncDraft({
+        mode: settings.syncMode ?? 'webdav',
+        host: settings.webdavHost ?? 'yuanyiwei.top',
+        port: settings.webdavPort ?? 5005,
+        https: Boolean(settings.webdavHttps),
+        path: settings.webdavPath ?? '/',
         url: settings.webdavUrl ?? '',
         user: settings.webdavUser ?? '',
-        password: settings.webdavPassword ?? '',
+        password: '',
+        nasUrl: settings.nasServiceUrl ?? 'http://yuanyiwei.top:18787',
+        nasToken: '',
       });
+      setSyncPassword('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -127,12 +144,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'appearance', label: '外观', Icon: Palette },
     { id: 'performance', label: '性能与存储', Icon: Gauge },
     { id: 'proxy', label: '代理池', Icon: Network },
-    { id: 'update', label: '更新', Icon: RefreshCw },
-    { id: 'backup', label: '备份与迁移', Icon: Archive },
-    { id: 'about', label: '关于', Icon: Info },
+    { id: 'backup', label: '备份与同步', Icon: Archive },
+    { id: 'update', label: '更新与关于', Icon: RefreshCw },
   ];
 
   if (!open) return null;
+
+  const saveSyncSettings = () => onUpdateSettings({
+    syncMode: syncDraft.mode,
+    webdavHost: syncDraft.host.trim() || 'yuanyiwei.top',
+    webdavPort: syncDraft.port || 5005,
+    webdavHttps: syncDraft.https,
+    webdavPath: syncDraft.path.trim() || '/',
+    webdavUrl: syncDraft.url.trim(),
+    webdavUser: syncDraft.user.trim(),
+    webdavPassword: syncDraft.password,
+    nasServiceUrl: syncDraft.nasUrl.trim() || 'http://yuanyiwei.top:18787',
+    nasToken: syncDraft.nasToken,
+  });
+
+  const runSync = async (direction: 'up' | 'down') => {
+    setWebdavBusy(direction);
+    try {
+      const saved = await saveSyncSettings();
+      if (!saved.ok) { setFeedback(saved.error || '保存同步设置失败'); return; }
+      const call = direction === 'up'
+        ? window.museDesk.webdavSyncUp
+        : window.museDesk.webdavSyncDown;
+      let res = await call(syncPassword, false);
+      if (!res.ok && res.conflict) {
+        const when = res.remoteUpdatedAt
+          ? new Date(res.remoteUpdatedAt).toLocaleString('zh-CN') : '未知时间';
+        const proceed = window.confirm(
+          `${res.error || '同步冲突'}\n远端数据：${when}${res.remoteDevice ? `（${res.remoteDevice}）` : ''}\n继续${direction === 'up' ? '覆盖上传' : '下载合并'}吗？`
+        );
+        if (!proceed) { setFeedback('已取消同步'); return; }
+        res = await call(syncPassword, true);
+      }
+      setFeedback(res.ok
+        ? direction === 'up'
+          ? `加密同步已上传（${res.count ?? 0} 个账号配置${res.sessionsExported ? `，含 ${res.sessionsExported} 个账号的登录状态` : '，未开启登录状态同步的账号不含 Cookie'}）`
+          : `已下载合并 ${res.count ?? 0} 个账号配置${res.added ? `，新增 ${res.added} 个` : ''}${res.sessionsApplied ? `，已同步登录状态：${(res.sessionNames ?? []).join('、')}` : ''}${res.sessionsSkipped ? `（${res.sessionsSkipped} 个登录状态未应用：本机更新或未开启）` : ''}`
+        : `${direction === 'up' ? '上传' : '下载'}失败：${res.error || ''}`);
+    } finally { setWebdavBusy(''); }
+  };
 
   const handleSaveNetworkAndShortcut = async () => {
     const res = await onUpdateSettings({
@@ -212,7 +267,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               AI Pro 设置中心
             </h2>
             <p className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">
-              在线更新、外观材质、后台预热、代理测速与隐私安全
+              共 {accounts.length} 个账号 · {new Set(accounts.map((a) => accountPlatform(a))).size} 个平台 ·{' '}
+              {accounts.filter((a) => { const rt = runtime[a.id]; return rt && !rt.needsLogin && rt.profileSyncState && ['synced','logged_in_syncing','sync_uncertain','sync_failed'].includes(rt.profileSyncState); }).length} 个已登录 · 每账号独立隔离
             </p>
           </div>
           <button
@@ -569,6 +625,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
 
+            <div className="flex items-center justify-between gap-4 py-2.5">
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">后台保活等级</div>
+                <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5 leading-relaxed">
+                  {(settings.keepAliveLevel ?? 'standard') === 'off'
+                    ? '关：最省电。隐藏账号的页面定时器被系统节流，后台新回复检测可能延迟；窗口最小化/进托盘后更易被系统挂起。'
+                    : settings.keepAliveLevel === 'strong'
+                      ? '强：隐藏账号不节流、不自动休眠，并阻止系统挂起/App Nap，后台检测最可靠；明显更耗电，笔记本建议插电使用。合盖/关机仍会停止。'
+                      : '标准（推荐）：隐藏账号不节流，最小化/进托盘后继续接收回复并提醒；系统仍可休眠，耗电适中。自动休眠设置仍生效。'}
+                </div>
+              </div>
+              <select
+                aria-label="后台保活等级"
+                value={settings.keepAliveLevel ?? 'standard'}
+                onChange={(e) =>
+                  void onUpdateSettings({
+                    keepAliveLevel: e.target.value as 'off' | 'standard' | 'strong',
+                  })
+                }
+                className="h-9 px-3.5 shrink-0 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)] text-[13px] text-[var(--wf-ink)] outline-none"
+              >
+                <option value="off">关（最省电）</option>
+                <option value="standard">标准（推荐）</option>
+                <option value="strong">强（最可靠）</option>
+              </select>
+            </div>
+
             <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
               <div>
                 <div className="text-[14px] text-[var(--wf-ink)]">
@@ -631,6 +714,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="w-4 h-4 accent-[var(--wf-accent)]" />
           </label>
 
+          <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer border-t border-[var(--wf-hairline)]">
+            <div>
+              <div className="text-[14px] text-[var(--wf-ink)]">极简缓存（推荐）</div>
+              <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5 leading-relaxed">
+                限制网页缓存大小，切换账号与退出时自动清理；登录状态保留。
+                代价：页面重新加载可能稍慢、流量略增。
+              </div>
+            </div>
+            <input type="checkbox" checked={settings.minimalCache !== false}
+              onChange={(e) => void onUpdateSettings({ minimalCache: e.target.checked })}
+              className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
+          </label>
+
           <div className="flex items-center justify-between gap-4 py-2.5 border-t border-[var(--wf-hairline)]">
             <div>
               <div className="text-[14px] text-[var(--wf-ink)]">存储占用</div>
@@ -667,38 +763,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </h3>
 
             <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
-              <span className="text-[14px] text-[var(--wf-ink)]">
-                关闭窗口时最小化到系统托盘
-              </span>
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">
+                  关闭窗口时隐藏到系统托盘（不退出）
+                </div>
+                <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">
+                  已打开账号继续后台保活与新回复提醒；关闭此项则关窗即退出。托盘菜单可随时真正退出
+                </div>
+              </div>
               <input
                 type="checkbox"
                 checked={settings.minimizeToTray}
                 onChange={(e) => void onUpdateSettings({ minimizeToTray: e.target.checked })}
-                className="w-4 h-4 accent-[var(--wf-accent)]"
-              />
-            </label>
-
-            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
-              <span className="text-[14px] text-[var(--wf-ink)]">
-                静音后台账号未读红点提醒
-              </span>
-              <input
-                type="checkbox"
-                checked={settings.muteNotifications}
-                onChange={(e) => void onUpdateSettings({ muteNotifications: e.target.checked })}
-                className="w-4 h-4 accent-[var(--wf-accent)]"
+                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
               />
             </label>
 
             <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
               <div>
-                <div className="text-[14px] text-[var(--wf-ink)]">新消息提示音</div>
-                <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">后台账号有新消息（未读红点）时播放提示音</div>
+                <div className="text-[14px] text-[var(--wf-ink)]">
+                  最小化按钮也隐藏到系统托盘
+                </div>
+                <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">
+                  关闭时最小化到任务栏/Dock（保活不受影响）；开启后任务栏不占位，点托盘图标恢复
+                </div>
               </div>
               <input
                 type="checkbox"
-                checked={Boolean(settings.notificationSound)}
-                onChange={(e) => void onUpdateSettings({ notificationSound: e.target.checked })}
+                checked={Boolean(settings.minimizeButtonToTray)}
+                onChange={(e) => void onUpdateSettings({ minimizeButtonToTray: e.target.checked })}
+                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">
+                  重新打开时恢复上次会话
+                </div>
+                <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">
+                  恢复退出前打开的账号及其标签页（受保活上限约束）；保活等级为「关」时不恢复后台账号
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.restoreSession !== false}
+                onChange={(e) => void onUpdateSettings({ restoreSession: e.target.checked })}
+                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+              <span className="text-[14px] text-[var(--wf-ink)]">
+                静音新回复通知（仍显示未读徽标）
+              </span>
+              <input
+                type="checkbox"
+                checked={settings.muteNotifications}
+                onChange={(e) => void onUpdateSettings({ muteNotifications: e.target.checked })}
                 className="w-4 h-4 accent-[var(--wf-accent)]"
               />
             </label>
@@ -921,94 +1043,173 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               完整环境 .zip 含全部登录态且未加密，等同账号凭证，请只存放在可信位置；日常迁移优先用加密配置导出。
             </p>
             <div className="pt-3 border-t border-[var(--wf-hairline)] space-y-2">
-              <p className="text-[13px] font-medium text-[var(--wf-secondary)]">WebDAV 加密同步</p>
+              <p className="text-[13px] font-medium text-[var(--wf-secondary)]">NAS 三端同步（加密）</p>
               <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
-                配置先用同步密码加密（AES-256-GCM）再上传，云端只有密文。同步密码不保存；
-                WebDAV 账号密码保存在本机配置中（导出配置时自动剔除 WebDAV 密码）。
-                地址可填目录或完整文件路径（.json/.enc 结尾）。
+                同步账号配置、提示词、笔记本与安全设置；逐账号开启「同步登录状态」后，
+                该账号 Cookie 也随同步加密传输，其他设备免重新登录。
+                数据先用同步密码加密（AES-256-GCM）再上传，NAS 上只有密文文件
+                ai-pro-sync.enc.json。WebDAV 密码、NAS 令牌与同步密码只存系统安全存储。
               </p>
-              <input type="text" value={webdavDraft.url}
-                onChange={(e) => setWebdavDraft((d) => ({ ...d, url: e.target.value }))}
-                placeholder="https://dav.example.com/remote.php/dav/files/me/ai-pro/"
-                aria-label="WebDAV 地址"
-                className="w-full h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
-              <div className="grid grid-cols-2 gap-2">
-                <input type="text" value={webdavDraft.user}
-                  onChange={(e) => setWebdavDraft((d) => ({ ...d, user: e.target.value }))}
-                  placeholder="WebDAV 用户名" aria-label="WebDAV 用户名" autoComplete="off"
-                  className="h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
-                <input type="password" value={webdavDraft.password}
-                  onChange={(e) => setWebdavDraft((d) => ({ ...d, password: e.target.value }))}
-                  placeholder="WebDAV 密码" aria-label="WebDAV 密码" autoComplete="off"
-                  className="h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+              <div className="p-1 rounded-full bg-[var(--wf-well)] grid grid-cols-2 gap-1">
+                {([
+                  { id: 'webdav', label: 'WebDAV' },
+                  { id: 'nas-service', label: 'NAS 服务' },
+                ] as const).map((item) => (
+                  <button key={item.id} type="button" aria-pressed={syncDraft.mode === item.id}
+                    onClick={() => setSyncDraft((d) => ({ ...d, mode: item.id }))}
+                    className={`h-9 rounded-full text-[13px] transition-colors ${
+                      syncDraft.mode === item.id
+                        ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-semibold shadow-xs'
+                        : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
+                    }`}>
+                    {item.label}
+                  </button>
+                ))}
               </div>
+
+              {syncDraft.mode === 'webdav' ? (
+                <>
+                  <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                    飞牛 fnOS：先在 fnOS 里开启 WebDAV 服务（文件管理/远程访问相关设置中启用），
+                    记下端口（默认 5005，HTTPS 为 5006）与共享文件夹路径，再填下方账号密码。
+                    预设主机 yuanyiwei.top，可改。
+                  </p>
+                  <div className="grid grid-cols-[1fr_110px] gap-2">
+                    <input type="text" value={syncDraft.host}
+                      onChange={(e) => setSyncDraft((d) => ({ ...d, host: e.target.value }))}
+                      placeholder="主机，如 yuanyiwei.top" aria-label="WebDAV 主机"
+                      className="h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+                    <input type="number" value={syncDraft.port}
+                      onChange={(e) => setSyncDraft((d) => ({ ...d, port: Number(e.target.value) || 5005 }))}
+                      placeholder="5005" aria-label="WebDAV 端口"
+                      className="h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+                  </div>
+                  <div className="grid grid-cols-[1fr_auto] gap-2 items-center">
+                    <input type="text" value={syncDraft.path}
+                      onChange={(e) => setSyncDraft((d) => ({ ...d, path: e.target.value }))}
+                      placeholder="路径，如 /dav/共享文件夹/" aria-label="WebDAV 路径"
+                      className="h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+                    <label className="flex items-center gap-1.5 text-[13px] text-[var(--wf-secondary)] cursor-pointer">
+                      <input type="checkbox" checked={syncDraft.https}
+                        onChange={(e) => setSyncDraft((d) => ({
+                          ...d, https: e.target.checked,
+                          port: e.target.checked && d.port === 5005 ? 5006
+                            : !e.target.checked && d.port === 5006 ? 5005 : d.port,
+                        }))}
+                        className="w-4 h-4 accent-[var(--wf-accent)]" />
+                      HTTPS
+                    </label>
+                  </div>
+                  <input type="text" value={syncDraft.url}
+                    onChange={(e) => setSyncDraft((d) => ({ ...d, url: e.target.value }))}
+                    placeholder="完整 WebDAV 地址（可选，填了则覆盖上方主机/端口/路径）"
+                    aria-label="WebDAV 完整地址"
+                    className="w-full h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input type="text" value={syncDraft.user}
+                      onChange={(e) => setSyncDraft((d) => ({ ...d, user: e.target.value }))}
+                      placeholder="WebDAV 账号" aria-label="WebDAV 账号" autoComplete="off"
+                      className="h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+                    <input type="password" value={syncDraft.password}
+                      onChange={(e) => setSyncDraft((d) => ({ ...d, password: e.target.value }))}
+                      placeholder={settings.hasWebdavPassword ? 'WebDAV 密码（已保存，留空不改）' : 'WebDAV 密码'}
+                      aria-label="WebDAV 密码" autoComplete="off"
+                      className="h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                    AI Pro NAS 服务（fnOS .fpk 应用）：预设 http://yuanyiwei.top:18787，
+                    健康检查 /health，同步 /sync。令牌可选。
+                  </p>
+                  <input type="text" value={syncDraft.nasUrl}
+                    onChange={(e) => setSyncDraft((d) => ({ ...d, nasUrl: e.target.value }))}
+                    placeholder="http://yuanyiwei.top:18787" aria-label="NAS 服务地址"
+                    className="w-full h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+                  <input type="password" value={syncDraft.nasToken}
+                    onChange={(e) => setSyncDraft((d) => ({ ...d, nasToken: e.target.value }))}
+                    placeholder={settings.hasNasToken ? '访问令牌（已保存，留空不改）' : '访问令牌（可选）'}
+                    aria-label="NAS 服务令牌" autoComplete="off"
+                    className="w-full h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+                </>
+              )}
+
               <input type="password" value={syncPassword}
                 onChange={(e) => setSyncPassword(e.target.value)}
-                placeholder="同步加密密码（至少 8 位，不保存）" aria-label="同步加密密码" autoComplete="off"
+                placeholder={settings.hasSyncPassword
+                  ? '同步加密密码（已保存，留空使用已保存的；三端需一致）'
+                  : '同步加密密码（至少 8 位，三端需一致）'}
+                aria-label="同步加密密码" autoComplete="off"
                 className="w-full h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+
+              <label className="flex items-center justify-between gap-4 py-1.5 cursor-pointer">
+                <span className="text-[13px] text-[var(--wf-ink)]">
+                  自动同步（启动与每 30 分钟；需已保存同步密码）
+                </span>
+                <input type="checkbox" checked={Boolean(settings.webdavAutoSync)}
+                  onChange={async (e) => {
+                    await saveSyncSettings();
+                    await onUpdateSettings({ webdavAutoSync: e.target.checked });
+                  }}
+                  className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
+              </label>
+              <label className="flex items-center justify-between gap-4 py-1.5 cursor-pointer">
+                <span className="text-[13px] text-[var(--wf-ink)]">
+                  同步登录状态（本机总开关；仍需逐账号在编辑朋友中开启）
+                  <span className="block text-[12px] text-[var(--wf-flag)]">
+                    Cookie 等同密码：NAS 文件已加密，但同步密码勿泄露。关闭后本机不发送也不接收任何登录状态。
+                  </span>
+                </span>
+                <input type="checkbox" checked={settings.syncLoginStateEnabled !== false}
+                  onChange={async (e) => {
+                    await saveSyncSettings();
+                    await onUpdateSettings({ syncLoginStateEnabled: e.target.checked });
+                  }}
+                  className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]" />
+              </label>
+              {(settings.lastSyncAt || settings.lastSyncError || settings.lastSyncNotice) ? (
+                <p className="text-[12px] text-[var(--wf-tertiary)]">
+                  {settings.lastSyncAt
+                    ? `上次同步：${new Date(settings.lastSyncAt).toLocaleString('zh-CN')}`
+                    : ''}
+                  {settings.lastSyncError ? ` · ${settings.lastSyncError}` : ''}
+                  {settings.lastSyncNotice ? ` · ${settings.lastSyncNotice}` : ''}
+                </p>
+              ) : null}
+
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={webdavBusy !== ''}
                   onClick={async () => {
-                    await onUpdateSettings({
-                      webdavUrl: webdavDraft.url.trim(),
-                      webdavUser: webdavDraft.user.trim(),
-                      webdavPassword: webdavDraft.password,
-                    });
-                    setFeedback('WebDAV 设置已保存');
+                    const res = await saveSyncSettings();
+                    setFeedback(res.ok ? '同步设置已保存' : res.error || '保存失败');
                   }}
                   className="wf-press h-9 px-4 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
-                  保存 WebDAV 设置
+                  保存同步设置
                 </button>
                 <button type="button" disabled={webdavBusy !== ''}
                   onClick={async () => {
                     setWebdavBusy('test');
                     try {
-                      await onUpdateSettings({
-                        webdavUrl: webdavDraft.url.trim(),
-                        webdavUser: webdavDraft.user.trim(),
-                        webdavPassword: webdavDraft.password,
-                      });
+                      await saveSyncSettings();
                       const res = await window.museDesk.webdavTest();
-                      setFeedback(res.ok ? 'WebDAV 连接正常' : `连接失败：${res.error || ''}`);
+                      setFeedback(res.ok ? '连接正常' : `连接失败：${res.error || ''}`);
                     } finally { setWebdavBusy(''); }
                   }}
                   className="wf-press h-9 px-4 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
                   {webdavBusy === 'test' ? '测试中…' : '测试连接'}
                 </button>
-                <button type="button" disabled={webdavBusy !== '' || syncPassword.length < 8}
-                  onClick={async () => {
-                    setWebdavBusy('up');
-                    try {
-                      await onUpdateSettings({
-                        webdavUrl: webdavDraft.url.trim(),
-                        webdavUser: webdavDraft.user.trim(),
-                        webdavPassword: webdavDraft.password,
-                      });
-                      const res = await window.museDesk.webdavSyncUp(syncPassword);
-                      setFeedback(res.ok ? '加密配置已上传到 WebDAV' : `上传失败：${res.error || ''}`);
-                    } finally { setWebdavBusy(''); }
-                  }}
+                <button type="button"
+                  disabled={webdavBusy !== '' || (syncPassword.length > 0 && syncPassword.length < 8)}
+                  onClick={() => void runSync('up')}
                   className="wf-press h-9 px-4 rounded-md bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium disabled:opacity-50">
                   {webdavBusy === 'up' ? '上传中…' : '加密上传'}
                 </button>
-                <button type="button" disabled={webdavBusy !== '' || syncPassword.length < 8}
-                  onClick={async () => {
-                    if (!window.confirm('从 WebDAV 下载并覆盖当前账号配置？')) return;
-                    setWebdavBusy('down');
-                    try {
-                      await onUpdateSettings({
-                        webdavUrl: webdavDraft.url.trim(),
-                        webdavUser: webdavDraft.user.trim(),
-                        webdavPassword: webdavDraft.password,
-                      });
-                      const res = await window.museDesk.webdavSyncDown(syncPassword);
-                      setFeedback(res.ok
-                        ? `已同步下载 ${res.count ?? 0} 个账号配置`
-                        : `下载失败：${res.error || ''}`);
-                    } finally { setWebdavBusy(''); }
-                  }}
+                <button type="button"
+                  disabled={webdavBusy !== '' || (syncPassword.length > 0 && syncPassword.length < 8)}
+                  onClick={() => void runSync('down')}
                   className="wf-press h-9 px-4 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
-                  {webdavBusy === 'down' ? '下载中…' : '下载并恢复'}
+                  {webdavBusy === 'down' ? '下载中…' : '下载并合并'}
                 </button>
               </div>
             </div>
@@ -1125,7 +1326,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               );
             })()}
           </section>
-          <section data-section="about" className={`${section === 'about' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
+          <section data-section="about" className={`${section === 'update' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
             <h3 className="text-[15px] font-medium text-[var(--wf-ink)] pb-1">关于 AI Pro</h3>
             <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)]">
               当前版本 v{appVersion}。20+ AI 平台多账号工作台，每位账号像好友一样独立隔离。

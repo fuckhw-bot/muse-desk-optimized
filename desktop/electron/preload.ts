@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { PromptTemplate } from '../src/lib/features';
 import type {
   AcceleratorCommand,
   Account,
@@ -35,8 +36,8 @@ const api: MuseDeskAPI = {
   hibernateAccount: (id: string) => ipcRenderer.invoke('account:hibernate', id),
   hibernateInactive: () => ipcRenderer.invoke('account:hibernate-inactive'),
   clearAccountSession: (id: string) => ipcRenderer.invoke('account:clear-session', id),
-  syncAccountProfile: (accountId: string) =>
-    ipcRenderer.invoke('account:sync-profile', accountId),
+  syncAccountProfile: (accountId: string, resetCustom?: boolean) =>
+    ipcRenderer.invoke('account:sync-profile', accountId, resetCustom),
   importAccountCookies: (accountId: string, cookieText: string) =>
     ipcRenderer.invoke('account:import-cookies', accountId, cookieText),
   checkAllLoginStatus: () => ipcRenderer.invoke('account:check-login-status'),
@@ -49,9 +50,10 @@ const api: MuseDeskAPI = {
   fetchProxySubscription: (url: string) =>
     ipcRenderer.invoke('proxy:fetch-subscription', url),
   webdavTest: () => ipcRenderer.invoke('webdav:test'),
-  webdavSyncUp: (syncPassword: string) => ipcRenderer.invoke('webdav:sync-up', syncPassword),
-  webdavSyncDown: (syncPassword: string) =>
-    ipcRenderer.invoke('webdav:sync-down', syncPassword),
+  webdavSyncUp: (syncPassword: string, force?: boolean) => ipcRenderer.invoke('webdav:sync-up', syncPassword, force),
+  webdavSyncDown: (syncPassword: string, force?: boolean) =>
+    ipcRenderer.invoke('webdav:sync-down', syncPassword, force),
+  savePrompts: (prompts: PromptTemplate[]) => ipcRenderer.invoke('prompts:save', prompts),
 
   setSplitEnabled: (enabled: boolean, secondaryId?: string | null) =>
     ipcRenderer.invoke('split:set-enabled', enabled, secondaryId),
@@ -161,8 +163,6 @@ const api: MuseDeskAPI = {
   setAutoStart: (enabled: boolean) => ipcRenderer.invoke('toolbox:set-auto-start', enabled),
   openExternal: (url: string) => ipcRenderer.send('toolbox:open-external', url),
   clipboardWrite: (text: string) => ipcRenderer.send('toolbox:clipboard-write', text),
-  showNotification: (title: string, body: string) =>
-    ipcRenderer.send('toolbox:notify', title, body),
   autoBackupNow: () => ipcRenderer.invoke('toolbox:auto-backup-now'),
   listAutoBackups: () => ipcRenderer.invoke('toolbox:list-auto-backups'),
   restoreAutoBackup: (path: string) => ipcRenderer.invoke('toolbox:restore-auto-backup', path),

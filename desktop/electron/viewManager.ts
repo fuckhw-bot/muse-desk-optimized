@@ -29,7 +29,19 @@ import type {
   StageBounds,
   StorageUsage,
 } from '../src/types';
-import { parseCookies, platformCookieDomains } from '../src/lib/parsers';
+import {
+  cookieDomainAllowed,
+  parseCookies,
+  platformCookieDomains,
+} from '../src/lib/parsers';
+import {
+  canonicalSessionCookies,
+  shouldApplySession,
+  SYNC_SESSION_LIMITS,
+  type SyncCookie,
+  type SyncLocalStorage,
+  type SyncSession,
+} from '../src/lib/syncPayload';
 import {
   canFetchProfile,
   isLoginUrl,
@@ -39,6 +51,14 @@ import {
   type ProfileSyncEvent,
 } from '../src/lib/loginState';
 import { decideProfileUpdate } from '../src/lib/profileValidation';
+import { parseQuotaLabel, QUOTA_COLLECT_SCRIPT } from '../src/lib/quota';
+import {
+  normalizeKeepAliveLevel,
+  shouldAutoHibernate,
+  shouldThrottleBackground,
+  type KeepAliveLevel,
+  type SessionState,
+} from '../src/lib/keepAlive';
 import { extractAccentFromDataUrl } from './colorExtract';
 import {
   AUDIT_EXTENSIONS_PROMPT,
@@ -57,6 +77,7 @@ import {
 
 interface TabInstance {
   id: string;
+  spawnedAt: number;
   view: WebContentsView;
   title: string;
   url: string;
@@ -78,6 +99,11 @@ function cleanUserAgent(rawUa: string): string {
 
 function normalizeUrl(raw: string): string {
   const trimmed = raw.trim();
+  // Gemini: bare host redirects through consent/app hops that can stall in
+  // an embedded view; go straight to the app entry (cookies .google.com).
+  if (/^https:\/\/gemini\.google\.com\/?$/i.test(trimmed)) {
+    return 'https://gemini.google.com/app';
+  }
   if (!trimmed) return 'https://muse.ai';
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)) return 'https://muse.ai';
@@ -110,6 +136,14 @@ export class ViewManager {
   /** Last not-logged-in verdict time; hook values older than this are stale. */
   private lastNotLoggedInAt = new Map<string, number>();
   private profileSyncInFlight = new Set<string>();
+  private lastNotifyAt = new Map<string, number>();
+  private lastActivityCountAt = new Map<string, number>();
+  private lastQuotaAt = new Map<string, number>();
+  private lastCacheClearAt = new Map<string, number>();
+  /** Login-state sync: debounce cookie-change checks per account. */
+  private sessionCheckTimers = new Map<string, NodeJS.Timeout>();
+  /** Accounts whose cookies we are applying from sync (no echo upload). */
+  private applyingSessions = new Set<string>();
   private lastProfileCheckAt = new Map<string, number>();
   private prewarmTimers: NodeJS.Timeout[] = [];
   private prewarmTriggered = false;
@@ -121,6 +155,8 @@ export class ViewManager {
   private cooldownTimer: NodeJS.Timeout | null = null;
   private profilePollTimer: NodeJS.Timeout | null = null;
   private snapshotTimer: NodeJS.Timeout | null = null;
+  private sessionTimer: NodeJS.Timeout | null = null;
+  private lastPersistedSession = '';
   private onStateChanged?: () => void;
   private getWindowFlags: () => {
     isAlwaysOnTop: boolean;
@@ -253,6 +289,265 @@ export class ViewManager {
     return this.store.getAll().activeAccountId;
   }
 
+  private minimalCacheEnabled(): boolean {
+    return this.store.getSettings().minimalCache !== false;
+  }
+
+  public keepAliveLevel(): KeepAliveLevel {
+    return normalizeKeepAliveLevel(this.store.getSettings().keepAliveLevel);
+  }
+
+  /**
+   * Apply the keepalive throttling policy to every live account view:
+   * 标准/强 keep hidden views unthrottled so streaming replies and
+   * new-reply detection continue while minimized/in tray; 关 lets
+   * Chromium throttle hidden views to save battery.
+   */
+  public applyKeepAlivePolicy(): void {
+    const level = this.keepAliveLevel();
+    for (const [acctId, group] of this.accountTabs.entries()) {
+      const visible = this.isAccountVisible(acctId);
+      for (const tab of group.tabs) {
+        if (tab.view.webContents.isDestroyed()) continue;
+        try {
+          tab.view.webContents.setBackgroundThrottling(
+            shouldThrottleBackground(level, visible && tab.id === group.activeTabId)
+          );
+        } catch { /* ignore */ }
+      }
+    }
+  }
+
+  /** Window hidden to tray / minimized: flush session, keep policy. */
+  public onWindowHidden(): void {
+    this.applyKeepAlivePolicy();
+    this.flushSession();
+  }
+
+  // ------------------------------------------------ session restore
+  // Persist open accounts + tab URLs (local only) so relaunch restores
+  // the workspace: active/split/bounds already persist in the store;
+  // this adds the background accounts and each account's tabs.
+
+  private schedulePersistSession(): void {
+    if (this.sessionTimer) return;
+    this.sessionTimer = setTimeout(() => {
+      this.sessionTimer = null;
+      this.flushSession();
+    }, 1000);
+  }
+
+  public flushSession(): void {
+    if (this.sessionTimer) {
+      clearTimeout(this.sessionTimer);
+      this.sessionTimer = null;
+    }
+    const prev = this.store.getSession();
+    const tabs: SessionState['tabs'] = { ...prev.tabs };
+    for (const [acctId, group] of this.accountTabs.entries()) {
+      const urls = group.tabs
+        .map((t) => (t.view.webContents.isDestroyed()
+          ? t.url
+          : t.view.webContents.getURL() || t.url))
+        .filter((u) => /^https?:\/\//i.test(u));
+      if (urls.length === 0) continue;
+      const activeIndex = Math.max(
+        0,
+        group.tabs.findIndex((t) => t.id === group.activeTabId)
+      );
+      tabs[acctId] = { urls, activeIndex: Math.min(activeIndex, urls.length - 1) };
+    }
+    const session: SessionState = {
+      openAccountIds: [...this.accountTabs.keys()],
+      tabs,
+      savedAt: Date.now(),
+    };
+    const fingerprint = JSON.stringify({
+      openAccountIds: session.openAccountIds,
+      tabs: session.tabs,
+    });
+    if (fingerprint === this.lastPersistedSession) return;
+    this.lastPersistedSession = fingerprint;
+    this.store.setSession(session);
+  }
+
+  /**
+   * Restore previously-open background accounts (staggered). Returns
+   * true when a session existed, so the caller can skip generic
+   * prewarm and honor exactly what was open before quit.
+   */
+  public restoreSession(): boolean {
+    const settings = this.store.getSettings();
+    if (settings.restoreSession === false) return false;
+    if (this.keepAliveLevel() === 'off') return false;
+    const session = this.store.getSession();
+    const visible = new Set(this.getVisibleIds());
+    const cap = settings.onlyKeepCurrentAlive
+      ? visible.size
+      : Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
+    const candidates = session.openAccountIds
+      .filter((id) => !visible.has(id) && !this.accountTabs.has(id))
+      .map((id) => this.store.getAccount(id))
+      .filter((a): a is Account => Boolean(a))
+      .filter((a) => !settings.onlyKeepCurrentAlive || a.pinned)
+      .slice(0, Math.max(0, cap - Math.max(this.accountTabs.size, visible.size)));
+    candidates.forEach((acct, idx) => {
+      const timer = setTimeout(() => {
+        if (this.mainWindow.isDestroyed()) return;
+        if (this.store.getSettings().restoreSession === false) return;
+        if (!this.accountTabs.has(acct.id)) {
+          void this.ensureAccountHasTab(acct).then(() => {
+            this.applyKeepAlivePolicy();
+            this.emitSnapshot();
+          });
+        }
+      }, 1200 + idx * 1500);
+      this.prewarmTimers.push(timer);
+    });
+    return session.openAccountIds.length > 0;
+  }
+
+  /** Clear HTTP + code cache only; cookies/localStorage (login) are kept. */
+  private async clearSessionCache(accountId: string): Promise<void> {
+    const ses = session.fromPartition(this.getPartition(accountId));
+    await ses.clearCache().catch(() => undefined);
+    await ses.clearCodeCaches({}).catch(() => undefined);
+    this.lastCacheClearAt.set(accountId, Date.now());
+  }
+
+  private maybeClearCacheOnSwitch(previousIds: string[], nextId: string): void {
+    if (!this.minimalCacheEnabled()) return;
+    for (const id of previousIds) {
+      if (id === nextId) continue;
+      if (Date.now() - (this.lastCacheClearAt.get(id) ?? 0) < 60_000) continue;
+      void this.clearSessionCache(id);
+    }
+  }
+
+  /** Make a just-shown view paint immediately: unthrottle, resize +
+   *  visibility/focus events so SPA layout/streaming resumes at once. */
+  private wakeTab(tab: TabInstance, focus: boolean): void {
+    const wc = tab.view.webContents;
+    if (wc.isDestroyed()) return;
+    try { wc.setBackgroundThrottling(false); } catch { /* ignore */ }
+    if (focus) { try { wc.focus(); } catch { /* ignore */ } }
+    void wc.executeJavaScript(
+      `(() => { try {
+        window.dispatchEvent(new Event('resize'));
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+        requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+      } catch {} })()`,
+      true
+    ).catch(() => undefined);
+  }
+
+  public wakeVisible(focus = false): void {
+    this.syncLayout();
+    for (const id of this.getVisibleIds()) {
+      const tab = this.getActiveTab(id);
+      if (tab) this.wakeTab(tab, focus && id === this.getFocusedAccountId());
+    }
+  }
+
+  /** Window shown/focused/restored: repaint visible views, clear unread. */
+  public onWindowShown(): void {
+    for (const id of this.getVisibleIds()) this.clearUnread(id);
+    this.wakeVisible(false);
+    this.emitSnapshot();
+  }
+
+  private clearUnread(accountId: string): void {
+    const rt = this.runtime.get(accountId);
+    if (rt && (rt.hasUnread || (rt.unreadCount ?? 0) > 0)) {
+      rt.hasUnread = false;
+      rt.unreadCount = 0;
+    }
+  }
+
+  /**
+   * New-reply activity (DOM observer via preload, or title change).
+   * Visible + focused window: no badge. Otherwise unread count + badge,
+   * plus a system Notification when the window is unfocused/hidden or
+   * the account is in the background (respecting mute settings).
+   */
+  public notePageActivity(accountId: string, tab?: TabInstance): void {
+    const account = this.store.getAccount(accountId);
+    const rt = this.runtime.get(accountId);
+    if (!account || !rt) return;
+    const activeTab = tab ?? this.getActiveTab(accountId);
+    if (!activeTab || activeTab.loading) return;
+    // Ignore the initial render burst right after spawn/navigation load.
+    if (Date.now() - activeTab.spawnedAt < 8_000) return;
+    const windowFocused =
+      !this.mainWindow.isDestroyed() &&
+      this.mainWindow.isVisible() &&
+      this.mainWindow.isFocused();
+    if (this.isAccountVisible(accountId) && windowFocused) {
+      this.clearUnread(accountId);
+      return;
+    }
+    const now = Date.now();
+    if (now - (this.lastActivityCountAt.get(accountId) ?? 0) < 20_000) return;
+    this.lastActivityCountAt.set(accountId, now);
+    rt.hasUnread = true;
+    rt.unreadCount = Math.min(99, (rt.unreadCount ?? 0) + 1);
+    this.emitSnapshot();
+
+    const settings = this.store.getSettings();
+    if (settings.muteNotifications || account.muted) return;
+    if (now - (this.lastNotifyAt.get(accountId) ?? 0) < 60_000) return;
+    this.lastNotifyAt.set(accountId, now);
+    if (!Notification.isSupported()) return;
+    const name = account.note?.trim() || account.name;
+    const n = new Notification({
+      title: `${name} 有新回复`,
+      body: '点击打开该账号查看',
+      silent: false,
+    });
+    n.on('click', () => {
+      if (this.mainWindow.isDestroyed()) return;
+      if (this.mainWindow.isMinimized()) this.mainWindow.restore();
+      this.mainWindow.show();
+      this.mainWindow.focus();
+      void this.activateAccount(accountId);
+    });
+    n.show();
+  }
+
+  /** Preload DOM-observer entry: identify account by sender webContents. */
+  public handlePageActivity(webContentsId: number): void {
+    for (const [accountId, group] of this.accountTabs.entries()) {
+      const tab = group.tabs.find(
+        (t) => !t.view.webContents.isDestroyed() && t.view.webContents.id === webContentsId
+      );
+      if (tab) {
+        this.notePageActivity(accountId, tab);
+        return;
+      }
+    }
+  }
+
+  /** Quota/reset label from explicit in-page text; absent = unknown. */
+  public async refreshQuota(accountId: string, force = false): Promise<void> {
+    const now = Date.now();
+    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 60_000) return;
+    const tab = this.getActiveTab(accountId);
+    if (!tab || tab.loading || tab.view.webContents.isDestroyed()) return;
+    this.lastQuotaAt.set(accountId, now);
+    try {
+      const lines = (await tab.view.webContents.executeJavaScript(
+        QUOTA_COLLECT_SCRIPT, true
+      )) as string[];
+      const label = parseQuotaLabel(Array.isArray(lines) ? lines : []);
+      const rt = this.runtime.get(accountId);
+      if (rt && rt.quotaLabel !== (label ?? undefined)) {
+        rt.quotaLabel = label ?? undefined;
+        this.emitSnapshot();
+      }
+    } catch { /* page not ready: quota stays unknown */ }
+  }
+
   private async applyProxyForAccount(account: Account): Promise<void> {
     const partition = this.getPartition(account.id);
     const effectiveProxy =
@@ -275,11 +570,32 @@ export class ViewManager {
     this.registeredSessions.add(partition);
 
     const ses = session.fromPartition(partition);
+    // Clean Chrome UA session-wide (Gemini/Google sign-in rejects
+    // Electron-flavoured UAs); popups in this partition inherit it.
+    try {
+      ses.setUserAgent(cleanUserAgent(ses.getUserAgent()), 'zh-CN,zh,en-US,en');
+    } catch { /* keep default UA */ }
     // Deny device permissions by default; Muse only needs notifications.
     ses.setPermissionRequestHandler((_wc, permission, callback) => {
       callback(permission === 'notifications');
     });
     ses.setPermissionCheckHandler((_wc, permission) => permission === 'notifications');
+    // Login-state sync: a real cookie change on an opted-in account
+    // marks syncable data dirty so auto-sync uploads the fresh session.
+    // Hash comparison in refreshSessionMeta ignores tracker churn and
+    // the echo of applying a synced session.
+    ses.cookies.on('changed', () => {
+      if (this.applyingSessions.has(accountId)) return;
+      const acct = this.store.getAccount(accountId);
+      if (!acct?.syncLoginState) return;
+      if (this.store.getSettings().syncLoginStateEnabled === false) return;
+      const prev = this.sessionCheckTimers.get(accountId);
+      if (prev) clearTimeout(prev);
+      this.sessionCheckTimers.set(accountId, setTimeout(() => {
+        this.sessionCheckTimers.delete(accountId);
+        void this.refreshSessionMeta(accountId);
+      }, 5_000));
+    });
     ses.on('will-download', (_event, item) => {
       const id = crypto.randomUUID();
       const sendUpdate = (state: DownloadItem['state']) => {
@@ -339,8 +655,6 @@ export class ViewManager {
         sendAccel({ type: 'cycle-account', delta: 1 });
       } else if (input.key === 'ArrowUp' && !input.shift) {
         sendAccel({ type: 'cycle-account', delta: -1 });
-      } else if (lower === 's' && input.shift) {
-        sendAccel({ type: 'smart-switch' });
       } else if (input.key === 'Tab') {
         sendAccel({ type: 'cycle-account', delta: input.shift ? -1 : 1 });
       } else if (lower === 'k' && !input.shift) {
@@ -437,6 +751,7 @@ export class ViewManager {
 
     const tab: TabInstance = {
       id: crypto.randomUUID(),
+      spawnedAt: Date.now(),
       view,
       title: account.name,
       url: normalizeUrl(targetUrl),
@@ -527,7 +842,13 @@ export class ViewManager {
 
     wc.on('did-stop-loading', () => {
       tab.loading = false;
-      wc.setBackgroundThrottling(true);
+      wc.setBackgroundThrottling(
+        shouldThrottleBackground(
+          this.keepAliveLevel(),
+          this.isAccountVisible(account.id)
+        )
+      );
+      if (this.isAccountVisible(account.id)) this.wakeTab(tab, false);
       const rt = this.runtime.get(account.id);
       if (rt && isActiveTab() && rt.status !== 'error') {
         rt.status = 'active';
@@ -558,12 +879,8 @@ export class ViewManager {
       if (rt && isActiveTab()) {
         rt.pageTitle = tab.title;
       }
-      if (
-        changed &&
-        !this.isAccountVisible(account.id) &&
-        !this.store.getSettings().muteNotifications
-      ) {
-        if (rt) rt.hasUnread = true;
+      if (changed && tab.title && !/^(gemini|chatgpt|claude|muse|hark|deepseek|豆包|kimi)$/i.test(tab.title.trim())) {
+        this.notePageActivity(account.id, tab);
       }
       this.syncTabListToRuntime(account.id);
       this.emitSnapshot();
@@ -612,11 +929,29 @@ export class ViewManager {
     rt.errorMessage = undefined;
     rt.lastActiveAt = Date.now();
 
-    const firstTab = await this.spawnTabView(account, account.url);
+    // Session restore: reopen this account's saved tabs (login URLs
+    // fall back to the account home; identity/login gating unchanged).
+    const saved = this.store.getSettings().restoreSession === false
+      ? undefined
+      : this.store.getSession().tabs[account.id];
+    const savedUrls = (saved?.urls ?? []).filter(
+      (u) => !isLoginUrl(accountPlatform(account), u)
+    );
+    const urls = savedUrls.length > 0 ? savedUrls : [account.url];
+    const tabs: TabInstance[] = [];
+    for (const url of urls) {
+      tabs.push(await this.spawnTabView(account, url));
+    }
+    const activeIndex = Math.min(
+      tabs.length - 1,
+      Math.max(0, saved?.activeIndex ?? 0)
+    );
+    const firstTab = tabs[activeIndex];
     this.accountTabs.set(account.id, {
-      tabs: [firstTab],
+      tabs,
       activeTabId: firstTab.id,
     });
+    this.applyKeepAlivePolicy();
     this.syncTabListToRuntime(account.id);
     this.emitSnapshot();
     return firstTab;
@@ -688,13 +1023,33 @@ export class ViewManager {
     this.emitSnapshot();
   }
 
+  /** Identity already fetched once (or fully customized): no auto re-fetch. */
+  private identityComplete(acct: Account): boolean {
+    const haveName = Boolean(acct.customName) || !isPlaceholderAccountName(acct.name);
+    const haveAvatar = Boolean(acct.customAvatar) || Boolean(acct.avatarUrl);
+    return haveName && haveAvatar;
+  }
+
   /** Debounced login check (navigation / open / SPA login transition). */
-  private scheduleProfileCheck(accountId: string, delayMs: number, force = false): void {
+  private scheduleProfileCheck(accountId: string, delayMs: number, force = false, resetCustom = false): void {
     const acct = this.store.getAccount(accountId);
     if (!acct || accountPlatform(acct) === 'custom') return;
+    // Identity once: a complete identity is only refreshed manually.
+    // (Login-state verdicts still come from navigation to a login URL.)
+    if (!force && this.identityComplete(acct)) {
+      const rt = this.runtime.get(accountId);
+      if (rt && rt.profileSyncState !== 'not_logged_in') {
+        rt.needsLogin = false;
+        if (rt.profileSyncState === 'unknown' || rt.profileSyncState === 'checking') {
+          rt.profileSyncState = 'synced';
+        }
+      }
+      void this.refreshQuota(accountId);
+      return;
+    }
     this.clearProfileSyncTimers(accountId);
     const timer = setTimeout(
-      () => void this.checkLoginAndSync(accountId, force),
+      () => void this.checkLoginAndSync(accountId, force, resetCustom),
       delayMs
     );
     this.profileSyncTimers.set(accountId, [timer]);
@@ -705,7 +1060,7 @@ export class ViewManager {
     for (const id of this.getVisibleIds()) {
       const acct = this.store.getAccount(id);
       if (!acct || accountPlatform(acct) === 'custom') continue;
-      if (acct.customName && acct.customAvatar) continue;
+      if (this.identityComplete(acct)) { void this.refreshQuota(id); continue; }
       const rt = this.runtime.get(id);
       const state = rt?.profileSyncState ?? 'unknown';
       // Not logged in: no fetch, no retry loop. The login transition
@@ -739,14 +1094,16 @@ export class ViewManager {
    */
   public async syncAccountProfile(
     accountId: string,
-    force = false
+    force = false,
+    resetCustom = false
   ): Promise<{ name?: string; avatarUrl?: string } | null> {
-    return this.checkLoginAndSync(accountId, force);
+    return this.checkLoginAndSync(accountId, force, resetCustom);
   }
 
   private async checkLoginAndSync(
     accountId: string,
-    force: boolean
+    force: boolean,
+    resetCustom = false
   ): Promise<{ name?: string; avatarUrl?: string } | null> {
     const account = this.store.getAccount(accountId);
     if (!account || accountPlatform(account) === 'custom') return null;
@@ -774,7 +1131,7 @@ export class ViewManager {
         const attempts = (this.profileSyncAttempts.get(accountId) ?? 0) + 1;
         this.profileSyncAttempts.set(accountId, attempts);
         if (attempts < PROFILE_MAX_ATTEMPTS) {
-          this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force);
+          this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force, resetCustom);
         } else {
           this.profileSyncAttempts.delete(accountId);
           this.setProfileSyncState(accountId, 'verdict_unknown');
@@ -791,14 +1148,18 @@ export class ViewManager {
       this.setProfileSyncState(accountId, 'login_detected');
       if (!canFetchProfile(rt?.profileSyncState ?? 'unknown')) return null;
 
-      // Already synced and fresh: periodic/open checks stop here.
-      const lastSync = this.lastProfileSyncAt.get(accountId) ?? 0;
-      if (!force && wasSynced && account.avatarUrl &&
-          Date.now() - lastSync < 10 * 60_000) {
+      void this.refreshQuota(accountId);
+      // Identity once after first login: a complete identity (or full
+      // custom override) is never auto re-fetched; manual refresh only.
+      if (!force && this.identityComplete(account)) {
         this.profileSyncAttempts.delete(accountId);
+        if (!account.profileSyncedAt) {
+          this.store.updateAccount(accountId, { profileSyncedAt: Date.now() });
+        }
         this.setProfileSyncState(accountId, 'sync_succeeded');
         return { name: account.name, avatarUrl: account.avatarUrl };
       }
+      void wasSynced;
 
       const ses = session.fromPartition(this.getPartition(accountId));
       const profile = await extractAndSyncProfile(
@@ -818,7 +1179,7 @@ export class ViewManager {
       }
       if (recheck.verdict !== 'logged_in') {
         this.setProfileSyncState(accountId, 'check_started');
-        this.scheduleProfileCheck(accountId, profileRetryDelayMs(0), force);
+        this.scheduleProfileCheck(accountId, profileRetryDelayMs(0), force, resetCustom);
         return null;
       }
 
@@ -838,7 +1199,7 @@ export class ViewManager {
           customAvatar: fresh.customAvatar,
         },
         profile ?? {},
-        { force }
+        { force: resetCustom }
       );
       const patch: Partial<Account> = {};
       if (decision.applyName && profile?.name) {
@@ -847,7 +1208,7 @@ export class ViewManager {
           patch.avatarText = profile.name.slice(0, 1).toUpperCase();
         }
         patch.profileNameConfidence = decision.nameConfidence;
-        if (force) patch.customName = false;
+        if (resetCustom) patch.customName = false;
       }
       if (decision.applyAvatar && profile?.avatarUrl) {
         if (profile.avatarUrl !== fresh.avatarUrl) {
@@ -859,7 +1220,7 @@ export class ViewManager {
           }
         }
         patch.profileAvatarConfidence = decision.avatarConfidence;
-        if (force) patch.customAvatar = false;
+        if (resetCustom) patch.customAvatar = false;
       }
       if (profile?.scheduledTasks && platform === 'muse') {
         if (JSON.stringify(fresh.scheduledTasks ?? []) !==
@@ -895,6 +1256,7 @@ export class ViewManager {
         !isPlaceholderAccountName(fresh.name)
       );
       if (haveAvatar && haveName && !uncertain) {
+        this.store.updateAccount(accountId, { profileSyncedAt: Date.now() });
         this.lastProfileSyncAt.set(accountId, Date.now());
         this.profileSyncAttempts.delete(accountId);
         this.setProfileSyncState(accountId, 'sync_succeeded');
@@ -917,7 +1279,7 @@ export class ViewManager {
       this.profileSyncAttempts.set(accountId, attempts);
       if (attempts < PROFILE_MAX_ATTEMPTS) {
         this.setProfileSyncState(accountId, 'check_started');
-        this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force);
+        this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force, resetCustom);
       } else {
         this.profileSyncAttempts.delete(accountId);
         this.setProfileSyncState(
@@ -967,6 +1329,12 @@ export class ViewManager {
   ): Promise<boolean> {
     const tab = await this.ensureAutomationTab(accountId);
     if (!tab) return false;
+    this.wakeTab(tab, false);
+    if (await injectTheaterMessage(tab.view.webContents, text, autoSend)) return true;
+    // Composer may mount late on a just-woken background account: retry once.
+    await new Promise<void>((r) => setTimeout(r, 1500));
+    if (tab.view.webContents.isDestroyed()) return false;
+    this.wakeTab(tab, false);
     return injectTheaterMessage(tab.view.webContents, text, autoSend);
   }
 
@@ -1177,6 +1545,7 @@ export class ViewManager {
 
     this.syncTabListToRuntime(accountId);
     this.syncLayout();
+    this.wakeVisible(true);
     this.emitSnapshot();
     this.scheduleProfileCheck(accountId, 700);
   }
@@ -1219,7 +1588,17 @@ export class ViewManager {
         const isActiveTab = tab.id === group.activeTabId;
         if (!acctVisible || !isActiveTab) {
           tab.view.setVisible(false);
+          if (!tab.view.webContents.isDestroyed()) {
+            try {
+              tab.view.webContents.setBackgroundThrottling(
+                shouldThrottleBackground(this.keepAliveLevel(), false)
+              );
+            } catch { /* ignore */ }
+          }
           continue;
+        }
+        if (!tab.view.webContents.isDestroyed()) {
+          try { tab.view.webContents.setBackgroundThrottling(false); } catch { /* ignore */ }
         }
 
         if (
@@ -1257,6 +1636,7 @@ export class ViewManager {
   public setOverlayVisible(visible: boolean): void {
     this.overlayVisible = visible;
     this.syncLayout();
+    if (!visible) this.wakeVisible(false);
   }
 
   public async captureStageSnapshot(): Promise<string | null> {
@@ -1380,6 +1760,9 @@ export class ViewManager {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: true,
+        ...(fs.existsSync(path.join(__dirname, 'profileHookPreload.js'))
+          ? { preload: path.join(__dirname, 'profileHookPreload.js') }
+          : {}),
       },
     });
 
@@ -1403,6 +1786,7 @@ export class ViewManager {
   public async activateAccount(id: string, pane?: 'primary' | 'secondary'): Promise<void> {
     const account = this.store.getAccount(id);
     if (!account) return;
+    const previousVisible = this.getVisibleIds();
 
     const split = this.store.getSplit();
     if (pane === 'secondary') {
@@ -1429,14 +1813,22 @@ export class ViewManager {
     }
 
     const rt = this.getOrInitRuntime(account);
-    rt.hasUnread = false;
+    this.clearUnread(id);
     rt.lastActiveAt = Date.now();
+    // Immediate render: show the existing view + paint before any await,
+    // and push the snapshot now so the shell never sits blank/stale.
+    this.syncLayout();
+    this.wakeVisible(true);
+    this.emitSnapshot();
 
     await this.ensureAccountHasTab(account);
     this.syncLayout();
+    this.wakeVisible(true);
     this.emitSnapshot();
-    // Account open: confirm login, then sync if logged in.
+    this.maybeClearCacheOnSwitch(previousVisible, id);
+    // Account open: confirm login, then sync identity once if needed.
     this.scheduleProfileCheck(id, 900);
+    void this.refreshQuota(id);
   }
 
   public async setSplitEnabled(enabled: boolean, secondaryId?: string | null): Promise<void> {
@@ -1472,9 +1864,11 @@ export class ViewManager {
 
     const primaryAcct = this.store.getAccount(primaryId);
     const secondaryAcct = this.store.getAccount(candidateSecondary);
+    this.syncLayout();
     if (primaryAcct) await this.ensureAccountHasTab(primaryAcct);
     if (secondaryAcct) await this.ensureAccountHasTab(secondaryAcct);
     this.syncLayout();
+    this.wakeVisible(true);
     this.emitSnapshot();
   }
 
@@ -1483,11 +1877,10 @@ export class ViewManager {
     const focusedId = this.getFocusedAccountId();
     if (focusedId) {
       const rt = this.runtime.get(focusedId);
-      if (rt) {
-        rt.hasUnread = false;
-        rt.lastActiveAt = Date.now();
-      }
+      if (rt) rt.lastActiveAt = Date.now();
+      this.clearUnread(focusedId);
     }
+    this.wakeVisible(true);
     this.emitSnapshot();
   }
 
@@ -1528,6 +1921,7 @@ export class ViewManager {
     }
     this.clearProfileSyncTimers(id);
     this.profileSyncAttempts.delete(id);
+    if (this.minimalCacheEnabled()) void this.clearSessionCache(id);
 
     const split = this.store.getSplit();
     if (split.enabled && (split.primaryId === id || split.secondaryId === id)) {
@@ -1553,7 +1947,8 @@ export class ViewManager {
 
   private runAutoHibernate(): void {
     const minutes = this.store.getSettings().autoHibernateMinutes;
-    if (!minutes || minutes <= 0) return;
+    // 强 keepalive: open accounts are never auto-hibernated.
+    if (!shouldAutoHibernate(this.keepAliveLevel(), minutes)) return;
     const cutoff = Date.now() - minutes * 60_000;
     const visible = new Set(this.getVisibleIds());
     for (const acct of this.store.getAccounts()) {
@@ -1607,21 +2002,6 @@ export class ViewManager {
         this.store.updateAccount(acct.id, { cooldownUntil: null, cooldownLabel: '' });
         updated = true;
 
-        if (Notification.isSupported()) {
-          const n = new Notification({
-            title: 'AI Pro 额度恢复提醒',
-            body: `「${acct.name}」冷却倒计时已结束，点击切换回该账号`,
-          });
-          n.on('click', () => {
-            if (!this.mainWindow.isDestroyed()) {
-              if (this.mainWindow.isMinimized()) this.mainWindow.restore();
-              this.mainWindow.show();
-              this.mainWindow.focus();
-              void this.activateAccount(acct.id);
-            }
-          });
-          n.show();
-        }
       }
     }
     if (updated) {
@@ -1651,6 +2031,10 @@ export class ViewManager {
     const ses = session.fromPartition(this.getPartition(id));
     await ses.clearStorageData();
     await ses.clearCache();
+    this.store.setSessionMeta(id, null);
+    if (account.sessionLastSyncedAt) {
+      this.store.updateAccount(id, { sessionLastSyncedAt: undefined });
+    }
     const rt = this.runtime.get(id);
     if (rt) {
       rt.authExpired = false;
@@ -1681,6 +2065,242 @@ export class ViewManager {
       void activeTab.view.webContents.loadURL(normalizeUrl(account.url));
     }
     this.emitSnapshot();
+  }
+
+  // ------------------------------------------------ login-state sync
+  // Opt-in per account (Account.syncLoginState) + per-device master
+  // gate (settings.syncLoginStateEnabled). Sessions ride the encrypted
+  // NAS sync envelope; cookie values are never written to config/logs.
+
+  private sessionSyncEnabled(account: Account): boolean {
+    return Boolean(account.syncLoginState)
+      && this.store.getSettings().syncLoginStateEnabled !== false;
+  }
+
+  private allowedCookieDomains(account: Account): string[] {
+    const platform = accountPlatform(account);
+    const def = PLATFORM_REGISTRY.find((p) => p.id === platform);
+    return platformCookieDomains(platform, def?.cookieDomain ?? '', account.url);
+  }
+
+  /** Platform-domain cookies of one account partition (full attrs). */
+  private async readAccountCookies(account: Account): Promise<SyncCookie[]> {
+    const ses = session.fromPartition(this.getPartition(account.id));
+    const allowed = this.allowedCookieDomains(account);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const all = await ses.cookies.get({}).catch(() => []);
+    return all
+      .filter((c) => c.name && c.domain && cookieDomainAllowed(c.domain, allowed))
+      .filter((c) => !c.expirationDate || c.expirationDate > nowSec)
+      .slice(0, SYNC_SESSION_LIMITS.cookiesPerSession)
+      .map((c) => ({
+        name: c.name,
+        value: c.value,
+        domain: (c.domain ?? '').toLowerCase(),
+        path: c.path || '/',
+        ...(c.expirationDate ? { expires: Math.floor(c.expirationDate) } : {}),
+        secure: Boolean(c.secure),
+        httpOnly: Boolean(c.httpOnly),
+        ...(c.sameSite ? { sameSite: c.sameSite } : {}),
+      }));
+  }
+
+  private sessionHash(cookies: SyncCookie[]): string {
+    return crypto.createHash('sha256')
+      .update(canonicalSessionCookies(cookies)).digest('hex');
+  }
+
+  /** Cookie change -> bump session updatedAt + dirty flag if content
+   *  really changed (drives auto-sync upload of the fresh login). */
+  private async refreshSessionMeta(accountId: string): Promise<void> {
+    const account = this.store.getAccount(accountId);
+    if (!account || !this.sessionSyncEnabled(account)) return;
+    const cookies = await this.readAccountCookies(account);
+    if (cookies.length === 0) return;
+    const hash = this.sessionHash(cookies);
+    const meta = this.store.getSessionMeta(accountId);
+    if (meta?.hash === hash) return;
+    this.store.setSessionMeta(accountId, { updatedAt: Date.now(), hash });
+    this.store.touchData();
+  }
+
+  /** localStorage dump from the live tab when it sits on a platform
+   *  origin (best effort; sleeping accounts sync cookies only). */
+  private async readAccountLocalStorage(
+    account: Account
+  ): Promise<SyncLocalStorage[]> {
+    const tab = this.getActiveTab(account.id);
+    if (!tab || tab.view.webContents.isDestroyed()) return [];
+    let origin: string;
+    try {
+      const u = new URL(tab.view.webContents.getURL());
+      if (!cookieDomainAllowed(u.hostname, this.allowedCookieDomains(account))) {
+        return [];
+      }
+      origin = u.origin;
+    } catch { return []; }
+    try {
+      const items = await tab.view.webContents.executeJavaScript(
+        `(() => { const out = {}; let total = 0;
+           try { for (let i = 0; i < localStorage.length; i++) {
+             const k = localStorage.key(i); if (!k) continue;
+             const v = localStorage.getItem(k) || '';
+             if (v.length > 65536) continue;
+             total += k.length + v.length;
+             if (total > 262144) break;
+             out[k] = v;
+           } } catch {}
+           return out; })()`,
+        true
+      ) as Record<string, string>;
+      return items && Object.keys(items).length > 0
+        ? [{ origin, items }] : [];
+    } catch { return []; }
+  }
+
+  /**
+   * Collect sessions for opted-in accounts. updatedAt only advances
+   * when cookie content changed, so re-uploading never makes a stale
+   * session look fresh on other devices.
+   */
+  public async collectSyncedSessions(): Promise<SyncSession[]> {
+    if (this.store.getSettings().syncLoginStateEnabled === false) return [];
+    const sessions: SyncSession[] = [];
+    for (const account of this.store.getAccounts()) {
+      if (!account.syncLoginState) continue;
+      const cookies = await this.readAccountCookies(account);
+      if (cookies.length === 0) continue;
+      const hash = this.sessionHash(cookies);
+      const meta = this.store.getSessionMeta(account.id);
+      const updatedAt = meta?.hash === hash && meta.updatedAt > 0
+        ? meta.updatedAt : Date.now();
+      if (meta?.hash !== hash) {
+        this.store.setSessionMeta(account.id, { updatedAt, hash });
+      }
+      const localStorage = await this.readAccountLocalStorage(account);
+      sessions.push({
+        accountId: account.id,
+        platform: accountPlatform(account),
+        updatedAt,
+        cookies,
+        ...(localStorage.length > 0 ? { localStorage } : {}),
+      });
+    }
+    return sessions;
+  }
+
+  /** After a successful upload, stamp per-account last-synced time. */
+  public markSessionsSynced(accountIds: string[]): void {
+    const now = Date.now();
+    for (const id of accountIds) {
+      if (this.store.getAccount(id)) {
+        this.store.updateAccount(id, { sessionLastSyncedAt: now });
+      }
+    }
+  }
+
+  /**
+   * Apply remote sessions: opt-in + master gate + platform-domain
+   * filter + newer-wins. A fresher local login is never overwritten
+   * by an older remote session. Applied accounts reload if live.
+   */
+  public async applySyncedSessions(
+    sessions: SyncSession[]
+  ): Promise<{ applied: string[]; skipped: number; cookies: number }> {
+    const applied: string[] = [];
+    let skipped = 0;
+    let cookieCount = 0;
+    if (this.store.getSettings().syncLoginStateEnabled === false) {
+      return { applied, skipped: sessions.length, cookies: 0 };
+    }
+    for (const syncSession of sessions) {
+      const account = this.store.getAccount(syncSession.accountId);
+      if (!account || !account.syncLoginState) { skipped += 1; continue; }
+      const meta = this.store.getSessionMeta(account.id);
+      if (!shouldApplySession(meta?.updatedAt ?? 0, syncSession.updatedAt)) {
+        skipped += 1;
+        continue;
+      }
+      const allowed = this.allowedCookieDomains(account);
+      const ses = session.fromPartition(this.getPartition(account.id));
+      const nowSec = Math.floor(Date.now() / 1000);
+      let count = 0;
+      this.applyingSessions.add(account.id);
+      try {
+        for (const cookie of syncSession.cookies) {
+          if (!cookieDomainAllowed(cookie.domain, allowed)) continue;
+          if (cookie.expires && cookie.expires <= nowSec) continue;
+          try {
+            const host = cookie.domain.replace(/^\./, '');
+            await ses.cookies.set({
+              url: `https://${host}${cookie.path || '/'}`,
+              name: cookie.name,
+              value: cookie.value,
+              domain: cookie.domain,
+              path: cookie.path || '/',
+              secure: cookie.secure,
+              httpOnly: cookie.httpOnly,
+              ...(cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
+              expirationDate: cookie.expires
+                ?? nowSec + 180 * 24 * 3600,
+            });
+            count += 1;
+          } catch { /* skip malformed cookie */ }
+        }
+        if (count > 0) {
+          const written = await this.readAccountCookies(account);
+          this.store.setSessionMeta(account.id, {
+            updatedAt: syncSession.updatedAt,
+            hash: this.sessionHash(written),
+          });
+          this.store.updateAccount(account.id, {
+            sessionLastSyncedAt: Date.now(),
+          });
+          await this.applySyncedLocalStorage(account, syncSession);
+          const tab = this.getActiveTab(account.id);
+          if (tab && !tab.view.webContents.isDestroyed()) {
+            tab.hadAuthenticatedPage = false;
+            void tab.view.webContents.loadURL(normalizeUrl(account.url));
+          }
+          const rt = this.runtime.get(account.id);
+          if (rt) { rt.needsLogin = false; rt.authExpired = false; }
+          applied.push(account.note?.trim() || account.name);
+          cookieCount += count;
+        } else {
+          skipped += 1;
+        }
+      } finally {
+        // Grace period so our own writes don't echo as a local change.
+        setTimeout(() => this.applyingSessions.delete(account.id), 2_000);
+      }
+    }
+    if (applied.length > 0) this.emitSnapshot();
+    return { applied, skipped, cookies: cookieCount };
+  }
+
+  /** localStorage import only into a live tab on the same origin. */
+  private async applySyncedLocalStorage(
+    account: Account,
+    syncSession: SyncSession
+  ): Promise<void> {
+    if (!syncSession.localStorage?.length) return;
+    const tab = this.getActiveTab(account.id);
+    if (!tab || tab.view.webContents.isDestroyed()) return;
+    let currentOrigin = '';
+    try {
+      currentOrigin = new URL(tab.view.webContents.getURL()).origin;
+    } catch { return; }
+    const entry = syncSession.localStorage.find((l) => l.origin === currentOrigin);
+    if (!entry) return;
+    try {
+      await tab.view.webContents.executeJavaScript(
+        `(() => { const items = ${JSON.stringify(entry.items)};
+           try { for (const [k, v] of Object.entries(items)) {
+             try { localStorage.setItem(k, v); } catch {}
+           } } catch {} })()`,
+        true
+      );
+    } catch { /* page not ready; cookies already applied */ }
   }
 
   /**
@@ -1834,7 +2454,8 @@ export class ViewManager {
   public async autoCleanCacheIfHuge(): Promise<void> {
     try {
       const { cacheBytes } = await this.getStorageUsage();
-      if (cacheBytes > 500 * 1024 * 1024) await this.clearAllCaches();
+      const cap = this.minimalCacheEnabled() ? 100 * 1024 * 1024 : 500 * 1024 * 1024;
+      if (cacheBytes > cap) await this.clearAllCaches();
     } catch { /* best effort */ }
   }
 
@@ -1844,7 +2465,7 @@ export class ViewManager {
       const before = (await this.getStorageUsage()).cacheBytes;
       await session.defaultSession.clearCache();
       for (const acct of this.store.getAccounts()) {
-        await session.fromPartition(this.getPartition(acct.id)).clearCache();
+        await this.clearSessionCache(acct.id);
       }
       const after = (await this.getStorageUsage()).cacheBytes;
       return { ok: true, freedBytes: Math.max(0, before - after) };
@@ -2095,6 +2716,7 @@ export class ViewManager {
       }
     }
     this.enforceKeepalivePolicy();
+    this.applyKeepAlivePolicy();
     this.emitSnapshot();
   }
 
@@ -2113,12 +2735,23 @@ export class ViewManager {
 
     const flags = this.getWindowFlags();
 
+    const { webdavPasswordEnc, syncPasswordEnc, nasTokenEnc, ...restSettings } = all.settings;
     return {
       accounts: all.accounts,
       runtime: runtimeObj,
-      settings: all.settings,
+      settings: {
+        ...restSettings,
+        webdavPassword: '',
+        webdavPasswordEnc: '',
+        syncPasswordEnc: '',
+        nasTokenEnc: '',
+        hasWebdavPassword: Boolean(webdavPasswordEnc || all.settings.webdavPassword),
+        hasSyncPassword: Boolean(syncPasswordEnc),
+        hasNasToken: Boolean(nasTokenEnc),
+      },
       extensions: all.extensions ?? [],
       notes: all.notes ?? [],
+      prompts: all.prompts ?? [],
       activeAccountId: all.activeAccountId,
       split: all.split,
       resolvedTheme,
@@ -2132,6 +2765,7 @@ export class ViewManager {
   }
 
   public emitSnapshot(): void {
+    this.schedulePersistSession();
     // Coalesce bursts (navigation + loading + metrics) into one IPC push.
     if (this.snapshotTimer) return;
     this.snapshotTimer = setTimeout(() => {
@@ -2185,6 +2819,9 @@ export class ViewManager {
   }
 
   public dispose(): void {
+    this.flushSession();
+    if (this.sessionTimer) clearTimeout(this.sessionTimer);
+    this.sessionTimer = null;
     if (this.hibernateTimer) clearInterval(this.hibernateTimer);
     if (this.metricsTimer) clearInterval(this.metricsTimer);
     if (this.cooldownTimer) clearInterval(this.cooldownTimer);

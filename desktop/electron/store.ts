@@ -4,6 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { accountPlatform } from '../src/types';
 import { checkPersistedConfig } from '../src/lib/parsers';
+import type { PromptTemplate } from '../src/lib/features';
+import {
+  normalizeKeepAliveLevel,
+  sanitizeSession,
+  type SessionState,
+} from '../src/lib/keepAlive';
+import { mergeSyncPayload, type SyncAccount, type SyncPayload } from '../src/lib/syncPayload';
 import type {
   Account,
   AccountDraft,
@@ -22,9 +29,17 @@ export interface PersistedConfig {
   settings: AppSettings;
   extensions: SharedExtension[];
   notes: NoteItem[];
+  prompts: PromptTemplate[];
+  /** Last local change to syncable data (accounts/notes/prompts/settings). */
+  dataUpdatedAt: number;
   activeAccountId: string | null;
+  /** Local-only login-state sync bookkeeping (hash + change time per
+   *  account; never exported, contains no cookie values). */
+  sessionMeta?: Record<string, { updatedAt: number; hash: string }>;
   split: SplitState;
   windowBounds: WindowBounds;
+  /** Local-only session restore state; never exported/synced. */
+  session: SessionState;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -34,6 +49,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   globalProxyUrl: '',
   autoHibernateMinutes: 30,
   minimizeToTray: true,
+  keepAliveLevel: 'standard',
+  minimizeButtonToTray: false,
+  restoreSession: true,
   globalShortcut: 'Alt+Shift+M',
   muteNotifications: false,
   autoCheckUpdates: true,
@@ -45,12 +63,26 @@ export const DEFAULT_SETTINGS: AppSettings = {
   maxActiveAccounts: 6,
   onlyKeepCurrentAlive: false,
   uiFontScale: 1,
-  notificationSound: false,
+  minimalCache: true,
   hideDiscoverTheater: false,
   hideDiscoverSkills: false,
   webdavUrl: '',
+  webdavHost: 'yuanyiwei.top',
+  webdavPort: 5005,
+  webdavHttps: false,
+  webdavPath: '/',
   webdavUser: '',
   webdavPassword: '',
+  webdavPasswordEnc: '',
+  syncPasswordEnc: '',
+  webdavAutoSync: false,
+  syncMode: 'webdav',
+  nasServiceUrl: 'http://yuanyiwei.top:18787',
+  nasTokenEnc: '',
+  lastSyncAt: 0,
+  lastSyncError: '',
+  syncLoginStateEnabled: true,
+  lastSyncNotice: '',
 };
 
 export const DEFAULT_SPLIT: SplitState = {
@@ -114,11 +146,22 @@ export class ConfigStore {
         const accounts = (Array.isArray(parsed.accounts) ? parsed.accounts : []).map(
           (a) => ({ ...a, platform: accountPlatform(a) })
         );
-        const settings: AppSettings = { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) };
+        const settings: AppSettings = {
+          ...DEFAULT_SETTINGS,
+          ...(parsed.settings ?? {}),
+          keepAliveLevel: normalizeKeepAliveLevel(
+            parsed.settings?.keepAliveLevel
+          ),
+        };
         const extensions: SharedExtension[] = Array.isArray(parsed.extensions)
           ? parsed.extensions
           : [];
         const notes: NoteItem[] = Array.isArray(parsed.notes) ? parsed.notes : [];
+        const prompts: PromptTemplate[] = Array.isArray(parsed.prompts)
+          ? parsed.prompts.filter(
+              (x) => x && typeof x.id === 'string' && typeof x.title === 'string' && typeof x.body === 'string'
+            )
+          : [];
         const split: SplitState = { ...DEFAULT_SPLIT, ...(parsed.split ?? {}) };
         const windowBounds: WindowBounds = {
           width: 1320,
@@ -133,8 +176,16 @@ export class ConfigStore {
           version: 1,
           accounts,
           settings,
+          session: sanitizeSession(
+            (parsed as Partial<PersistedConfig>).session,
+            new Set(accounts.map((a) => a.id))
+          ),
           extensions,
           notes,
+          prompts,
+          dataUpdatedAt: typeof parsed.dataUpdatedAt === 'number' ? parsed.dataUpdatedAt : 0,
+          sessionMeta: parsed.sessionMeta && typeof parsed.sessionMeta === 'object'
+            ? parsed.sessionMeta : {},
           activeAccountId,
           split,
           windowBounds,
@@ -156,12 +207,20 @@ export class ConfigStore {
       settings: { ...DEFAULT_SETTINGS },
       extensions: [],
       notes: [],
+      prompts: [],
+      dataUpdatedAt: Date.now(),
       activeAccountId: starter[0].id,
       split: { ...DEFAULT_SPLIT, primaryId: starter[0].id, secondaryId: starter[1].id },
       windowBounds: { width: 1320, height: 840 },
+      session: { openAccountIds: [], tabs: {}, savedAt: 0 },
     };
     this.persist(initial);
     return initial;
+  }
+
+  /** Mark syncable data changed (drives WebDAV conflict/auto-sync). */
+  touchData(): void {
+    this.data.dataUpdatedAt = Date.now();
   }
 
   private persist(target: PersistedConfig = this.data): void {
@@ -189,6 +248,7 @@ export class ConfigStore {
   }
 
   createAccount(draft: AccountDraft): Account {
+    this.touchData();
     const account: Account = {
       ...draft,
       platform: accountPlatform(draft),
@@ -201,6 +261,7 @@ export class ConfigStore {
   }
 
   updateAccount(id: string, patch: Partial<Account>): Account | undefined {
+    this.touchData();
     let updated: Account | undefined;
     this.data.accounts = this.data.accounts.map((a) => {
       if (a.id !== id) return a;
@@ -212,6 +273,7 @@ export class ConfigStore {
   }
 
   deleteAccount(id: string): boolean {
+    this.touchData();
     const prevLen = this.data.accounts.length;
     this.data.accounts = this.data.accounts.filter((a) => a.id !== id);
     if (this.data.accounts.length === prevLen) return false;
@@ -233,11 +295,18 @@ export class ConfigStore {
       ...ext,
       installedAccountIds: ext.installedAccountIds.filter((aid) => aid !== id),
     }));
+    if (this.data.sessionMeta) delete this.data.sessionMeta[id];
+    if (this.data.session) {
+      this.data.session.openAccountIds =
+        this.data.session.openAccountIds.filter((aid) => aid !== id);
+      delete this.data.session.tabs[id];
+    }
     this.persist();
     return true;
   }
 
   reorderAccounts(orderedIds: string[]): void {
+    this.touchData();
     const map = new Map(this.data.accounts.map((a) => [a.id, a]));
     const reordered: Account[] = [];
     for (const id of orderedIds) {
@@ -264,7 +333,13 @@ export class ConfigStore {
   }
 
   updateSettings(patch: Partial<AppSettings>): AppSettings {
-    this.data.settings = { ...this.data.settings, ...patch };
+    const bookkeepingOnly = Object.keys(patch).every((k) =>
+      ['lastSyncAt', 'lastSyncError', 'lastSyncNotice', 'webdavPasswordEnc', 'syncPasswordEnc', 'nasTokenEnc',
+       'webdavPassword', 'hasWebdavPassword', 'hasSyncPassword'].includes(k)
+    );
+    if (!bookkeepingOnly) this.touchData();
+    const { hasWebdavPassword: _h1, hasSyncPassword: _h2, hasNasToken: _h3, ...clean } = patch;
+    this.data.settings = { ...this.data.settings, ...clean };
     this.persist();
     return this.data.settings;
   }
@@ -292,8 +367,24 @@ export class ConfigStore {
     this.persist();
   }
 
+  getSession(): SessionState {
+    return this.data.session ?? { openAccountIds: [], tabs: {}, savedAt: 0 };
+  }
+
+  /** Session is local bookkeeping: no touchData (never triggers sync). */
+  setSession(session: SessionState): void {
+    this.data.session = sanitizeSession(
+      session,
+      new Set(this.data.accounts.map((a) => a.id))
+    );
+    this.persist();
+  }
+
   exportConfig(): string {
-    const { webdavPassword: _stripped, ...safeSettings } = this.data.settings;
+    const {
+      webdavPassword: _s1, webdavPasswordEnc: _s2, syncPasswordEnc: _s3, nasTokenEnc: _s6,
+      hasWebdavPassword: _s4, hasSyncPassword: _s5, hasNasToken: _s7, ...safeSettings
+    } = this.data.settings;
     return JSON.stringify(
       {
         version: 1,
@@ -301,6 +392,7 @@ export class ConfigStore {
         settings: safeSettings,
         extensions: this.data.extensions ?? [],
         notes: this.data.notes ?? [],
+        prompts: this.data.prompts ?? [],
       },
       null,
       2
@@ -312,6 +404,7 @@ export class ConfigStore {
   }
 
   addNote(draft: NoteDraft): NoteItem {
+    this.touchData();
     const now = Date.now();
     const note: NoteItem = {
       title: draft.title ?? '',
@@ -328,6 +421,7 @@ export class ConfigStore {
   }
 
   updateNote(id: string, patch: Partial<NoteItem>): NoteItem | undefined {
+    this.touchData();
     let updated: NoteItem | undefined;
     this.data.notes = (this.data.notes ?? []).map((n) => {
       if (n.id !== id) return n;
@@ -339,6 +433,7 @@ export class ConfigStore {
   }
 
   deleteNote(id: string): boolean {
+    this.touchData();
     const prev = this.data.notes?.length ?? 0;
     this.data.notes = (this.data.notes ?? []).filter((n) => n.id !== id);
     if (this.data.notes.length === prev) return false;
@@ -444,6 +539,70 @@ export class ConfigStore {
     return count;
   }
 
+  getPrompts(): PromptTemplate[] {
+    return this.data.prompts ?? [];
+  }
+
+  savePrompts(prompts: PromptTemplate[]): void {
+    this.data.prompts = prompts.filter(
+      (x) => x && typeof x.id === 'string' && typeof x.title === 'string' && typeof x.body === 'string'
+    );
+    this.touchData();
+    this.persist();
+  }
+
+  getDataUpdatedAt(): number {
+    return this.data.dataUpdatedAt ?? 0;
+  }
+
+  /** Merge a decrypted WebDAV sync payload by id (never deletes local). */
+  applySyncPayload(payload: SyncPayload): { added: number; updated: number; count: number } {
+    const colors: Account['color'][] = ['sage', 'sky', 'iris', 'amber', 'rose', 'plum', 'coral', 'slate'];
+    const merged = mergeSyncPayload(
+      { accounts: this.data.accounts, prompts: this.getPrompts(), notes: this.getNotes() },
+      payload,
+      (sync: SyncAccount) => ({
+        id: sync.id,
+        platform: accountPlatform({ platform: sync.platform as Account['platform'], url: sync.url }),
+        name: sync.name,
+        url: sync.url,
+        color: colors[this.data.accounts.length % colors.length],
+        avatarText: sync.name.slice(0, 1).toUpperCase() || '?',
+        note: sync.note,
+        pinned: sync.pinned,
+        proxyUrl: '',
+        zoomFactor: 1,
+        muted: false,
+        tags: [...sync.tags],
+        syncLoginState: Boolean(sync.syncLoginState),
+        createdAt: Date.now(),
+      })
+    );
+    this.data.accounts = merged.accounts;
+    this.data.prompts = merged.prompts;
+    this.data.notes = merged.notes;
+    if (Object.keys(merged.settingsPatch).length > 0) {
+      this.data.settings = { ...this.data.settings, ...merged.settingsPatch };
+    }
+    if (!this.data.activeAccountId || !merged.accounts.some((a) => a.id === this.data.activeAccountId)) {
+      this.data.activeAccountId = merged.accounts[0]?.id ?? null;
+    }
+    this.touchData();
+    this.persist();
+    return { added: merged.addedAccounts, updated: merged.updatedAccounts, count: merged.accounts.length };
+  }
+
+  getSessionMeta(id: string): { updatedAt: number; hash: string } | undefined {
+    return this.data.sessionMeta?.[id];
+  }
+
+  setSessionMeta(id: string, meta: { updatedAt: number; hash: string } | null): void {
+    if (!this.data.sessionMeta) this.data.sessionMeta = {};
+    if (meta) this.data.sessionMeta[id] = meta;
+    else delete this.data.sessionMeta[id];
+    this.persist();
+  }
+
   importConfig(jsonText: string): { ok: boolean; count?: number; error?: string } {
     try {
       const parsed = JSON.parse(jsonText) as {
@@ -498,12 +657,29 @@ export class ConfigStore {
           : undefined,
         group: typeof item.group === 'string' ? item.group : undefined,
         memo: typeof item.memo === 'string' ? item.memo : undefined,
+        syncLoginState: Boolean(item.syncLoginState),
         createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now() + idx,
       }));
       this.data.accounts = imported;
       if (parsed.settings && typeof parsed.settings === 'object') {
-        this.data.settings = { ...this.data.settings, ...parsed.settings };
+        const {
+          webdavPassword: _i1, webdavPasswordEnc: _i2, syncPasswordEnc: _i3, nasTokenEnc: _i7,
+          hasWebdavPassword: _i4, hasSyncPassword: _i5, hasNasToken: _i8, pinHash: _i6,
+          ...safeImported
+        } = parsed.settings as AppSettings;
+        this.data.settings = { ...this.data.settings, ...safeImported };
       }
+      const importedPrompts = (parsed as { prompts?: unknown }).prompts;
+      if (Array.isArray(importedPrompts)) {
+        this.data.prompts = importedPrompts.filter(
+          (x): x is PromptTemplate =>
+            Boolean(x) && typeof x === 'object' &&
+            typeof (x as PromptTemplate).id === 'string' &&
+            typeof (x as PromptTemplate).title === 'string' &&
+            typeof (x as PromptTemplate).body === 'string'
+        );
+      }
+      this.touchData();
       if (Array.isArray(parsed.extensions)) {
         this.data.extensions = parsed.extensions;
       }
@@ -520,6 +696,7 @@ export class ConfigStore {
           updatedAt: typeof n.updatedAt === 'number' ? n.updatedAt : Date.now(),
         }));
       }
+      this.data.session = { openAccountIds: [], tabs: {}, savedAt: 0 };
       this.data.activeAccountId = imported[0]?.id ?? null;
       this.data.split = {
         ...DEFAULT_SPLIT,
