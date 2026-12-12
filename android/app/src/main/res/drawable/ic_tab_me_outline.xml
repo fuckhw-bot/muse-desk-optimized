@@ -1,13 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Unified Lucide-style outline: 24 grid, 1.8 stroke, round caps/joins. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#00000000" android:strokeColor="#FF000000"
-        android:strokeWidth="1.7" android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M12,12 m-3.8,0 a3.8,3.8 0 1,0 7.6,0 a3.8,3.8 0 1,0 -7.6,0"/>
-    <path android:fillColor="#00000000" android:strokeColor="#FF000000"
-        android:strokeWidth="1.7" android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M4.5,20.5c0.8,-3.8 3.8,-5.5 7.5,-5.5s6.7,1.7 7.5,5.5"/>
+    <path android:fillColor="#00000000" android:strokeColor="#FF000000" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,8.5 m-3.8,0 a3.8,3.8 0 1,0 7.6,0 a3.8,3.8 0 1,0 -7.6,0"/>
+    <path android:fillColor="#00000000" android:strokeColor="#FF000000" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M3.5,20.5 c0.9,-4 4.2,-6 8.5,-6 s7.6,2 8.5,6"/>
 </vector>

@@ -198,6 +198,7 @@ export class ViewManager {
   private stageBounds: StageBounds = { x: 0, y: 0, width: 0, height: 0 };
   private overlayVisible = false;
   private hibernateTimer: NodeJS.Timeout | null = null;
+  private quotaAllTimer: NodeJS.Timeout | null = null;
   private metricsTimer: NodeJS.Timeout | null = null;
   private cooldownTimer: NodeJS.Timeout | null = null;
   private profilePollTimer: NodeJS.Timeout | null = null;
@@ -259,6 +260,14 @@ export class ViewManager {
     this.metricsTimer = setInterval(() => this.refreshMemoryMetrics(), 30_000);
     this.cooldownTimer = setInterval(() => this.checkCooldowns(), 30_000);
     this.profilePollTimer = setInterval(() => this.pollVisibleAccountProfiles(), 30_000);
+    // 叠号 model: native quota for every account in the background
+    // (cookie-direct, works for sleeping accounts), not only the
+    // visible one — list subtitles were 额度未知 until opened.
+    const quotaAll = () => { void this.refreshAllNativeQuota(); };
+    const quotaKickoff = setTimeout(quotaAll, 5_000);
+    quotaKickoff.unref?.();
+    this.quotaAllTimer = setInterval(quotaAll, 15 * 60_000);
+    this.quotaAllTimer.unref?.();
     // Embedded pages follow the app theme from the first load: themeSource
     // drives prefers-color-scheme inside every WebContentsView.
     this.applyNativeThemeSource();
@@ -1008,6 +1017,19 @@ export class ViewManager {
    * After a login verdict, a pre-login diagnostic （未登录/页面未就绪）
    * must not suppress probing for 15 minutes: force one fresh probe.
    */
+  /** Background native quota sweep over all native-platform accounts. */
+  private async refreshAllNativeQuota(): Promise<void> {
+    if (this.mainWindow.isDestroyed()) return;
+    for (const acct of this.store.getAccounts()) {
+      if (!isNativeQuotaPlatform(accountPlatform(acct))) continue;
+      const last = this.lastQuotaAt.get(acct.id) ?? 0;
+      if (Date.now() - last < 900_000) continue;
+      // force=true bypasses the visible-only gate; native fetch
+      // needs no live tab, page probe simply finds none.
+      await this.refreshQuota(acct.id, true).catch(() => undefined);
+    }
+  }
+
   private refreshQuotaAfterLoginCheck(accountId: string): void {
     const reason = this.runtime.get(accountId)?.quotaDiag?.reason;
     void this.refreshQuota(
@@ -3614,6 +3636,7 @@ export class ViewManager {
     if (this.metricsTimer) clearInterval(this.metricsTimer);
     if (this.cooldownTimer) clearInterval(this.cooldownTimer);
     if (this.profilePollTimer) clearInterval(this.profilePollTimer);
+    if (this.quotaAllTimer) clearInterval(this.quotaAllTimer);
     if (this.snapshotTimer) clearTimeout(this.snapshotTimer);
     this.hibernateTimer = null;
     this.metricsTimer = null;

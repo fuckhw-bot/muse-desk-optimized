@@ -49,6 +49,86 @@ for f in files:
             return bool(c) and not (len(c) == 9 and c.startswith("#00"))
         if not visible(fill) and not visible(stroke):
             bad.append(f"INVISIBLE paint (transparent fill+stroke): {f}")
+
+    # Bounds guard (1.9.5): sampled path geometry + half stroke must
+    # stay inside the viewport. The circle idiom "M cx,cy m -r,0 a r,r"
+    # with cy = bottom instead of centre silently clipped search/+/
+    # compass icons; catch that class here.
+    import math as _math
+    def _arc(x1,y1,rx,ry,phi,laf,sf,x2,y2):
+        if rx==0 or ry==0: return [(x2,y2)]
+        phi=_math.radians(phi%360); cp,sp=_math.cos(phi),_math.sin(phi)
+        dx,dy=(x1-x2)/2,(y1-y2)/2
+        x1p=cp*dx+sp*dy; y1p=-sp*dx+cp*dy
+        lam=(x1p/rx)**2+(y1p/ry)**2
+        if lam>1: rx*=_math.sqrt(lam); ry*=_math.sqrt(lam)
+        num=rx**2*ry**2-rx**2*y1p**2-ry**2*x1p**2
+        den=rx**2*y1p**2+ry**2*x1p**2
+        co=_math.sqrt(max(0,num/den))*(1 if laf!=sf else -1)
+        cxp=co*rx*y1p/ry; cyp=-co*ry*x1p/rx
+        cx=cp*cxp-sp*cyp+(x1+x2)/2; cy=sp*cxp+cp*cyp+(y1+y2)/2
+        def ang(ux,uy,vx,vy):
+            a=_math.acos(max(-1,min(1,(ux*vx+uy*vy)/_math.hypot(ux,uy)/_math.hypot(vx,vy))))
+            return -a if ux*vy-uy*vx<0 else a
+        th=ang(1,0,(x1p-cxp)/rx,(y1p-cyp)/ry)
+        dth=ang((x1p-cxp)/rx,(y1p-cyp)/ry,(-x1p-cxp)/rx,(-y1p-cyp)/ry)
+        if not sf and dth>0: dth-=2*_math.pi
+        if sf and dth<0: dth+=2*_math.pi
+        return [(cx+rx*_math.cos(th+dth*i/32)*cp-ry*_math.sin(th+dth*i/32)*sp,
+                 cy+rx*_math.cos(th+dth*i/32)*sp+ry*_math.sin(th+dth*i/32)*cp)
+                for i in range(33)]
+    def _sample(d):
+        t=[m.group(1) if m.group(1) else float(m.group(2)) for m in
+           re.finditer(r"([MmLlHhVvCcSsQqAaZz])|(-?\d*\.?\d+(?:e[-+]?\d+)?)", d)]
+        i=0; pts=[]; x=y=sx=sy=0; cmd=None; pc=None
+        while i<len(t):
+            if isinstance(t[i],str): cmd=t[i]; i+=1
+            rel=cmd.islower(); c=cmd.upper()
+            if c=='Z': x,y=sx,sy; pts.append((x,y)); cmd=None; continue
+            n={'M':2,'L':2,'H':1,'V':1,'C':6,'S':4,'Q':4,'A':7}[c]
+            v=t[i:i+n]; i+=n
+            if c=='M':
+                x,y=(x+v[0],y+v[1]) if rel else (v[0],v[1]); sx,sy=x,y
+                pts.append((x,y)); cmd='l' if rel else 'L'
+            elif c=='L':
+                x,y=(x+v[0],y+v[1]) if rel else (v[0],v[1]); pts.append((x,y))
+            elif c=='H': x=x+v[0] if rel else v[0]; pts.append((x,y))
+            elif c=='V': y=y+v[0] if rel else v[0]; pts.append((x,y))
+            elif c in 'CS':
+                if c=='C': p=[(x+v[j],y+v[j+1]) if rel else (v[j],v[j+1]) for j in (0,2,4)]
+                else:
+                    q=[(x+v[j],y+v[j+1]) if rel else (v[j],v[j+1]) for j in (0,2)]
+                    p=[(2*x-pc[0],2*y-pc[1]) if pc else (x,y),q[0],q[1]]
+                for k in range(17):
+                    u=k/16; m=1-u
+                    pts.append((m**3*x+3*m*m*u*p[0][0]+3*m*u*u*p[1][0]+u**3*p[2][0],
+                                m**3*y+3*m*m*u*p[0][1]+3*m*u*u*p[1][1]+u**3*p[2][1]))
+                pc=p[1]; x,y=p[2]
+            elif c=='Q':
+                p=[(x+v[j],y+v[j+1]) if rel else (v[j],v[j+1]) for j in (0,2)]
+                for k in range(17):
+                    u=k/16; m=1-u
+                    pts.append((m*m*x+2*m*u*p[0][0]+u*u*p[1][0],
+                                m*m*y+2*m*u*p[0][1]+u*u*p[1][1]))
+                pc=None; x,y=p[1]
+            elif c=='A':
+                nx,ny=(x+v[5],y+v[6]) if rel else (v[5],v[6])
+                pts+=_arc(x,y,v[0],v[1],v[2],int(v[3]),int(v[4]),nx,ny)
+                pc=None; x,y=nx,ny
+        return pts
+    try:
+        vw=float(root.get(NS+"viewportWidth")); vh=float(root.get(NS+"viewportHeight"))
+        for p in paths:
+            data=(p.get(NS+"pathData") or "").strip()
+            if not data: continue
+            half=float(p.get(NS+"strokeWidth") or 0)/2
+            for (px,py) in _sample(data):
+                if px-half<-0.01 or py-half<-0.01 or px+half>vw+0.01 or py+half>vh+0.01:
+                    bad.append(f"OUT OF VIEWPORT (clipped icon): {f} at ({px:.1f},{py:.1f}) viewport {vw}x{vh}")
+                    break
+    except Exception as e:
+        bad.append(f"BOUNDS CHECK ERROR: {f}: {e}")
+
 # Referenced icons must exist (only when run inside the repo layout;
 # fixture dirs passed as $1 skip this).
 java_root = os.path.join(os.path.dirname(os.path.abspath(d)), "..", "java")

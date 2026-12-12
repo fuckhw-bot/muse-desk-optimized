@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.9.4";
+    private static final String APP_VERSION = "1.9.5";
 
     static final class Account {
         String id;
@@ -1350,6 +1350,68 @@ public class MainActivity extends Activity {
         setContentView(root);
         root.requestApplyInsets();
         refreshAll();
+        // 叠号 model: quota for every account in the background
+        // (cookie-direct, no WebView needed), not only the opened
+        // one — the list subtitle was 额度未知 until each account
+        // was opened. Delayed so startup stays light.
+        uiHandler.postDelayed(this::refreshAllNativeQuota, 4000);
+    }
+
+    /** Background native quota for all muse/hark accounts, sequential. */
+    private void refreshAllNativeQuota() {
+        if (!activityAlive()) return;
+        long now = System.currentTimeMillis();
+        java.util.List<Account> targets = new java.util.ArrayList<>();
+        for (Account a : accounts) {
+            if (!NativeQuota.supports(a.platform)) continue;
+            Long last = lastQuotaCheckAt.get(a.id);
+            if (last != null && now - last < 900_000) continue;
+            if (nativeQuotaInFlight.contains(a.id)) continue;
+            lastQuotaCheckAt.put(a.id, now - 900_000 + 120_000);
+            targets.add(a);
+        }
+        if (targets.isEmpty()) return;
+        new Thread(() -> {
+            for (Account a : targets) {
+                if (!activityAlive()) return;
+                String header;
+                try {
+                    CookieManager cm = cookieManagerFor(a);
+                    header = "hark".equals(a.platform)
+                            ? NativeQuota.mergeCookieHeaders(
+                                    cm.getCookie("https://app.hark.com/"),
+                                    cm.getCookie("https://hark.com/"))
+                            : NativeQuota.mergeCookieHeaders(
+                                    cm.getCookie("https://muse.ai/"),
+                                    cm.getCookie("https://www.muse.ai/"),
+                                    cm.getCookie("https://meta.com/"),
+                                    cm.getCookie("https://www.meta.com/"),
+                                    cm.getCookie("https://meta.ai/"));
+                } catch (Exception e) {
+                    header = "";
+                }
+                if (header.isEmpty()) continue; // never logged in here
+                NativeQuota.Result res =
+                        NativeQuota.fetch(a.platform, header, null);
+                uiHandler.post(() -> {
+                    if (!activityAlive() || findAccount(a.id) == null) return;
+                    String detail = res.detail
+                            + (res.endpoints.isEmpty() ? ""
+                                    : " · 已试 " + String.join(" ",
+                                            res.endpoints));
+                    if (!res.label.isEmpty()) {
+                        applyQuotaResult(a, res.label, QuotaProbe.OK,
+                                "native", detail);
+                    } else if (res.unauthenticated) {
+                        applyQuotaResult(a, "", QuotaProbe.NOT_LOGGED_IN,
+                                "", detail);
+                    } else {
+                        applyQuotaResult(a, "", QuotaProbe.NO_SIGNAL,
+                                "", detail);
+                    }
+                });
+            }
+        }, "aipro-native-quota-all").start();
     }
 
     private LinearLayout buildTabBar() {
@@ -1364,8 +1426,10 @@ public class MainActivity extends Activity {
         bar.setClipToPadding(false);
         bar.setPadding(0, dp(4), 0, dp(4));
         String[] names = {"消息", "通讯录", "发现", "我"};
-        int[] icons = {R.drawable.ic_tab_message, R.drawable.ic_tab_contacts,
-                R.drawable.ic_tab_discover, R.drawable.ic_tab_me};
+        int[] icons = {R.drawable.ic_tab_message_outline,
+                R.drawable.ic_tab_contacts_outline,
+                R.drawable.ic_tab_discover_outline,
+                R.drawable.ic_tab_me_outline};
         for (int i = 0; i < 4; i++) {
             final int tab = i;
             LinearLayout item = new LinearLayout(this);
@@ -1410,7 +1474,8 @@ public class MainActivity extends Activity {
                 }
                 showTab(tab);
             });
-            item.setBackground(pressedBg(TAB_BG, 0));
+            // No pressed-state background/animation on tab icons
+            // (user request): selection shows by color only.
             bar.addView(item, new LinearLayout.LayoutParams(0, dp(52), 1f));
         }
         wrap.addView(bar);
@@ -1444,28 +1509,23 @@ public class MainActivity extends Activity {
             }
         }
         currentTab = tab;
+        if (tab == 0) refreshAllNativeQuota();
         for (int i = 0; i < 4; i++) {
             if (tabPages[i] == null) continue;
             tabPages[i].setVisibility(i == tab ? View.VISIBLE : View.GONE);
-            if (i == tab) {
-                tabPages[i].animate().cancel();
-                tabPages[i].setAlpha(0f);
-                tabPages[i].animate().alpha(1f).setDuration(160)
-                        .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
-            }
+            // No tab-switch animation (user request): instant switch,
+            // same outline glyph, selected state by color only.
+            tabPages[i].animate().cancel();
+            tabPages[i].setAlpha(1f);
             int color = i == tab ? TAB_ACTIVE : SECONDARY;
-            int[] filled = {R.drawable.ic_tab_message, R.drawable.ic_tab_contacts,
-                    R.drawable.ic_tab_discover, R.drawable.ic_tab_me};
             int[] outline = {R.drawable.ic_tab_message_outline,
                     R.drawable.ic_tab_contacts_outline,
                     R.drawable.ic_tab_discover_outline,
                     R.drawable.ic_tab_me_outline};
-            tabIcons[i].setImageResource(i == tab ? filled[i] : outline[i]);
+            tabIcons[i].setImageResource(outline[i]);
             tabIcons[i].setColorFilter(color);
             tabLabels[i].setTextColor(color);
-            tabLabels[i].setTypeface(i == tab
-                    ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    : Typeface.DEFAULT);
+            tabLabels[i].setTypeface(Typeface.DEFAULT);
             if (tabLabels[i].getParent() instanceof View) {
                 ((View) tabLabels[i].getParent()).setContentDescription(
                         tabLabels[i].getText() + (i == tab ? "，已选中" : ""));
@@ -2077,6 +2137,9 @@ public class MainActivity extends Activity {
                         label(nasStatusShort(),
                                 14, SECONDARY, false),
                         v -> nasSyncMenu()),
+                meCell(R.drawable.ic_group, TAB_ACTIVE, "从叠号导入",
+                        label(".maam", 14, SECONDARY, false),
+                        v -> promptMaamImport()),
         }));
         View bottomPad = new View(this); // same 24dp tail as 我 page
         col.addView(bottomPad, new LinearLayout.LayoutParams(
@@ -2549,7 +2612,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         dialog()
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.9.4：修复安卓打开账号时屏幕闪烁（去掉 WebView 容器动画、打开时不再重复套用深色主题/清缓存/重算边距）；Muse 页面底部自带导航栏隐藏（应用内已有导航，不再遮挡输入区）。\n\n1.9.3：安卓底部不再被手势条遮挡（多通道导航栏 inset+兜底间隙）、点按不再抖动（键盘动画 deferring、唤醒不再合成 resize/transform、聊天中不重建隐藏列表）；额度按叠号源码对齐（已知订阅 action 优先、完整请求头、登录校验、多域名 Cookie、无限/用尽/附加额度解析），桌面同步；修复桌面设置备份密码无法输入（弹窗打开时键盘焦点交还界面、快捷键不再抢输入框）。\n\n1.9.2：修复叠号导入——「导入配置 JSON」选到 .maam 会自动识别并增量合并（不再报缺少 accounts 数组），嵌套包装/snake_case/账号对象表/字符串化 JSON/信封变体均可导入，安卓加密备份入口同样自动识别；修复启动崩溃——崩溃日志落盘、上次启动异常时进入安全模式（跳过恢复/保活/自动同步，不再反复闪退），保活服务先进入前台避免系统强杀。\n\n1.9.1：额度原生直连——用账号自己的 Cookie 直连 Muse 订阅接口/Hark 账单汇总（桌面另含 ChatGPT backend-api），不再只靠页面探针，诊断显示来源与已试接口；Hark 登录推荐从真实浏览器导入 Cookie（引导入口）或邮箱密码。\n\n1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.9.5：图标统一 Lucide 描边风格，修复搜索/加号/发现等图标被裁切（圆弧中心写错超视口），底栏选中只变色无点击动画；发现页新增「从叠号导入」入口；额度后台全账号自动检测（不用逐个打开），原生请求改桌面 Chrome UA 与 client hints 对齐，健康账号显示额度充足。\n\n1.9.4：修复安卓打开账号时屏幕闪烁（去掉 WebView 容器动画、打开时不再重复套用深色主题/清缓存/重算边距）；Muse 页面底部自带导航栏隐藏（应用内已有导航，不再遮挡输入区）。\n\n1.9.3：安卓底部不再被手势条遮挡（多通道导航栏 inset+兜底间隙）、点按不再抖动（键盘动画 deferring、唤醒不再合成 resize/transform、聊天中不重建隐藏列表）；额度按叠号源码对齐（已知订阅 action 优先、完整请求头、登录校验、多域名 Cookie、无限/用尽/附加额度解析），桌面同步；修复桌面设置备份密码无法输入（弹窗打开时键盘焦点交还界面、快捷键不再抢输入框）。\n\n1.9.2：修复叠号导入——「导入配置 JSON」选到 .maam 会自动识别并增量合并（不再报缺少 accounts 数组），嵌套包装/snake_case/账号对象表/字符串化 JSON/信封变体均可导入，安卓加密备份入口同样自动识别；修复启动崩溃——崩溃日志落盘、上次启动异常时进入安全模式（跳过恢复/保活/自动同步，不再反复闪退），保活服务先进入前台避免系统强杀。\n\n1.9.1：额度原生直连——用账号自己的 Cookie 直连 Muse 订阅接口/Hark 账单汇总（桌面另含 ChatGPT backend-api），不再只靠页面探针，诊断显示来源与已试接口；Hark 登录推荐从真实浏览器导入 Cookie（引导入口）或邮箱密码。\n\n1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -4882,7 +4945,8 @@ public class MainActivity extends Activity {
                 && (label.matches(".*\\d.*")
                         || label.contains("无限额度")
                         || label.contains("已用尽")
-                        || label.contains("额度偏低"));
+                        || label.contains("额度偏低")
+                        || label.contains("额度充足"));
         a.quotaCheckedAt = System.currentTimeMillis();
         if (found) {
             // Success earns the full 15-minute throttle; failures
@@ -5674,8 +5738,7 @@ public class MainActivity extends Activity {
     private void nasSyncAdvancedMenu() {
         showBottomSheet("高级 · " + nasStatusText(),
                 new String[]{"测试连接", "手动上传到 NAS", "手动从 NAS 下载",
-                        "导出加密备份文件", "导入加密备份文件",
-                        "从叠号导入（.maam）"},
+                        "导出加密备份文件", "导入加密备份文件"},
                 -1,
                 new Runnable[]{
                         this::nasTest,
@@ -5683,7 +5746,6 @@ public class MainActivity extends Activity {
                         () -> nasDownload(),
                         () -> promptBackupPassword(true),
                         () -> promptBackupPassword(false),
-                        this::promptMaamImport,
                 });
     }
 

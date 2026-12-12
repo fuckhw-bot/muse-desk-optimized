@@ -65,6 +65,18 @@ final class NativeQuota {
             "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
     private static volatile String discoveredActionId;
 
+    /**
+     * Protocol UA, identical to 叠号 CHROME_UA. The WebView's mobile
+     * UA must NOT be used here: museHeaders() claim macOS Chrome 136
+     * in sec-ch-ua, and a mobile-Android UA contradicting the client
+     * hints is exactly what WAF bot checks reject (403 on
+     * /api/auth/check, then "页面未提供额度数据" forever).
+     */
+    static final String CHROME_UA =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) "
+            + "Chrome/136.0.0.0 Safari/537.36";
+
     static boolean supports(String platform) {
         return "muse".equals(platform) || "hark".equals(platform);
     }
@@ -368,6 +380,10 @@ final class NativeQuota {
         }
         if ("DEPLETED".equals(quotaStatus)) return "已用尽";
         if ("LOW".equals(quotaStatus)) return "额度偏低";
+        // 叠号 map_muse_subscription_value: a usage object with a
+        // state but no percent/label still means quota is fine;
+        // returning "" here showed 额度未知 for healthy accounts.
+        if (state.reset().find()) return "额度充足";
         return topup != null && !topup.trim().isEmpty()
                 ? trimLabel("附加额度 " + topup.trim(), 64) : "";
     }
@@ -631,15 +647,18 @@ final class NativeQuota {
             out.detail = "原生接口无 Cookie（未登录）";
             return out;
         }
+        // Ignore the caller's WebView UA (see CHROME_UA).
         try {
             if ("hark".equals(platform)) {
-                fetchHark(out, cookieHeader, userAgent);
+                fetchHark(out, cookieHeader, CHROME_UA);
             } else {
-                fetchMuse(out, cookieHeader, userAgent);
+                fetchMuse(out, cookieHeader, CHROME_UA);
             }
         } catch (Exception e) {
             if (out.label.isEmpty()) out.detail = "原生接口请求失败";
         }
+        out.detail = out.detail + " · Cookie "
+                + cookieCount(cookieHeader) + " 个";
         return out;
     }
 

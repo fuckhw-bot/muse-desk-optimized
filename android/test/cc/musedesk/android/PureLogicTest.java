@@ -576,6 +576,25 @@ public class PureLogicTest {
         check("native muse topup numeric",
                 topupLabel.startsWith("剩余 58%")
                         && topupLabel.contains("附加 剩余 30/100"), true);
+        // 1.9.5: healthy usage state, diehao meters shape, desktop UA
+        check("native muse active no percent",
+                NativeQuota.parseMuseSubscriptionRsc(
+                        "1:{\"subscription\":{\"usage\":"
+                                + "{\"state\":\"ACTIVE\","
+                                + "\"quotaStatus\":\"NORMAL\"}}}"),
+                "额度充足");
+        check("native hark meters shape",
+                NativeQuota.parseHarkBillingSummary(
+                        "{\"meters\":{\"harkTokens\":{\"dailyUsed\":25,"
+                                + "\"dailyLimit\":100,\"poolUsed\":100,"
+                                + "\"poolLimit\":1000,"
+                                + "\"dailyResetsAt\":\"2026-12-14T00:00:00Z\"}}}") 
+                        .startsWith("今日剩余 75%（已用 25/100）"),
+                true);
+        check("native chrome ua desktop",
+                NativeQuota.CHROME_UA.contains("Macintosh")
+                        && NativeQuota.CHROME_UA.contains("Chrome/136")
+                        && !NativeQuota.CHROME_UA.contains("Android"), true);
         check("native quota source label",
                 QuotaProbe.diagnosticsLine("剩余 40%", "",
                         QuotaProbe.OK, "native", "", ""),

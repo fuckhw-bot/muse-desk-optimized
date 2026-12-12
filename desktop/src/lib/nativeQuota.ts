@@ -53,6 +53,15 @@ export const NATIVE_QUOTA_ORIGIN: Record<NativeQuotaPlatform, string> = {
  * first 12 homepage chunks on every check, so a chunk-order change
  * silently broke quota.
  */
+/**
+ * Protocol UA identical to 叠号 CHROME_UA. Session UA (Windows
+ * Chrome 130 / Electron-derived) contradicted the hardcoded macOS
+ * Chrome 136 sec-ch-ua hints and WAF checks reject that mismatch.
+ */
+export const NATIVE_QUOTA_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
+  '(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+
 export const DEFAULT_MUSE_SUB_ACTION_ID =
   '40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
 let discoveredActionId: string | null = null;
@@ -323,6 +332,8 @@ export function parseMuseSubscriptionRsc(text: string): string | null {
     if (rowValue) return rowValue.slice(0, 72);
     if (usage.quotaStatus === 'DEPLETED') return '已用尽';
     if (usage.quotaStatus === 'LOW') return '额度偏低';
+    // 叠号: usage state present, no percent/label = quota fine.
+    if (usage.state) return '额度充足';
   }
   return parseQuotaPayload(text);
 }
@@ -447,7 +458,7 @@ async function request(
     const res = await ctx.fetchFn(url, {
       ...init,
       headers: {
-        ...(ctx.userAgent ? { 'User-Agent': ctx.userAgent } : {}),
+        'User-Agent': NATIVE_QUOTA_UA,
         ...(ctx.cookieHeader ? { Cookie: ctx.cookieHeader } : {}),
         ...(init.headers ?? {}),
       },

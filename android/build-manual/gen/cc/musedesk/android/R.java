@@ -113,18 +113,14 @@ public final class R {
     public static final int ic_search=0x7f04001a;
     public static final int ic_share=0x7f04001b;
     public static final int ic_storage=0x7f04001c;
-    public static final int ic_tab_contacts=0x7f04001d;
-    public static final int ic_tab_contacts_outline=0x7f04001e;
-    public static final int ic_tab_discover=0x7f04001f;
-    public static final int ic_tab_discover_outline=0x7f040020;
-    public static final int ic_tab_me=0x7f040021;
-    public static final int ic_tab_me_outline=0x7f040022;
-    public static final int ic_tab_message=0x7f040023;
-    public static final int ic_tab_message_outline=0x7f040024;
-    public static final int ic_tag=0x7f040025;
-    public static final int ic_template=0x7f040026;
-    public static final int ic_text_size=0x7f040027;
-    public static final int ic_update=0x7f040028;
+    public static final int ic_tab_contacts_outline=0x7f04001d;
+    public static final int ic_tab_discover_outline=0x7f04001e;
+    public static final int ic_tab_me_outline=0x7f04001f;
+    public static final int ic_tab_message_outline=0x7f040020;
+    public static final int ic_tag=0x7f040021;
+    public static final int ic_template=0x7f040022;
+    public static final int ic_text_size=0x7f040023;
+    public static final int ic_update=0x7f040024;
   }
   public static final class mipmap {
     public static final int ic_launcher=0x7f050000;
