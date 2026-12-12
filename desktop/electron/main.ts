@@ -62,6 +62,7 @@ import {
   type SyncStatusInfo,
 } from '../src/lib/syncPayload';
 import type { PromptTemplate } from '../src/lib/features';
+import { isSafeExternalUrl } from '../src/lib/googleBlock';
 import { ConfigStore } from './store';
 import {
   decryptMaamBundle,
@@ -1510,6 +1511,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('proxy:test', (_e, proxyUrl: string) => testProxy(proxyUrl));
   ipcMain.handle('account:check-login-status', () => viewManager.checkAllLoginStatus());
+  ipcMain.handle('account:refresh-quota', (_e, accountId: string) =>
+    viewManager.refreshQuota(accountId, true));
   ipcMain.handle('notes:add', (_e, draft: NoteDraft) => viewManager.addNote(draft));
   ipcMain.handle('notes:update', (_e, id: string, patch: Partial<NoteItem>) =>
     viewManager.updateNote(id, patch)
@@ -1894,8 +1897,10 @@ function registerIpcHandlers(): void {
       return false;
     }
   });
+  // Renderer-requested external open: https only, no embedded
+  // credentials, no custom schemes (see lib/googleBlock.ts).
   ipcMain.on('toolbox:open-external', (_e, url: string) => {
-    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    if (isSafeExternalUrl(url)) void shell.openExternal(url);
   });
   ipcMain.on('toolbox:clipboard-write', (_e, text: string) => clipboard.writeText(text ?? ''));
   const autoBackupDir = () => path.join(app.getPath('userData'), 'auto-backups');

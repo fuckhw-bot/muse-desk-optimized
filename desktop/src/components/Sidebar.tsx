@@ -44,6 +44,7 @@ import type {
   ThemeMode,
 } from '../types';
 import { AccountAvatar } from './AccountAvatar';
+import { quotaReasonLabel, quotaUnknownText } from '../lib/quota';
 import type { ToolboxTab } from './ToolboxModal';
 
 interface SidebarProps {
@@ -219,7 +220,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isSelected = isPrimary || isSecondary;
     const displayName = acct.note?.trim() ? acct.note : acct.name;
     const cooling = acct.cooldownUntil && acct.cooldownUntil > now;
-    const anomaly = rt?.profileSyncState === 'not_logged_in'
+    const anomaly = rt?.googleLoginBlocked
+      ? 'Google 登录被拦截，点开处理'
+      : rt?.profileSyncState === 'not_logged_in'
       ? '未登录'
       : rt?.needsLogin
       ? '待登录'
@@ -238,13 +241,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const quotaCheckedAt = rt?.quotaCheckedAt ?? acct.quotaCheckedAt;
     const quotaStale = Boolean(quotaLabel && quotaCheckedAt
       && now - quotaCheckedAt > 24 * 3600 * 1000);
+    const quotaDiag = rt?.quotaDiag;
+    const quotaReason = quotaDiag?.reason ?? acct.quotaUnknownReason;
+    // Precise unknown reason (额度未知·未登录 / ·探针无信号 / …) from
+    // the last probe diagnostics instead of a bare 额度未知.
     const quotaText = quotaLabel && !quotaStale
       ? quotaLabel
-      : quotaStale ? '额度未知 · 上次检测已过期，打开账号后更新'
-      : rt?.profileSyncState === 'synced' ? '额度未知' : null;
-    const subtitle = anomaly ?? (quotaText
-      ? `${statusText} · ${quotaText}`
-      : `${statusText} · ${preview}`);
+      : quotaStale ? '额度未知·上次检测已过期，打开账号后更新'
+      : quotaReason && quotaReason !== 'ok' ? quotaUnknownText(quotaReason)
+      : rt?.profileSyncState === 'synced' ? quotaUnknownText(undefined)
+      : null;
+    const subtitle = anomaly
+      ? (rt?.googleLoginBlocked || !quotaText || quotaText === quotaLabel
+          ? anomaly
+          : `${anomaly} · ${quotaText}`)
+      : quotaText
+        ? `${statusText} · ${quotaText}`
+        : `${statusText} · ${preview}`;
+    const quotaTooltip = quotaDiag
+      ? `额度探针：${quotaLabel && !quotaStale ? quotaLabel : quotaReasonLabel(quotaDiag.reason)}` +
+        (quotaDiag.at ? ` · ${new Date(quotaDiag.at).toLocaleString('zh-CN')}` : '') +
+        ` · payload ${quotaDiag.payloadCount} / 文本行 ${quotaDiag.lineCount}` +
+        (quotaDiag.endpointsTried.length
+          ? ` · 已试 ${quotaDiag.endpointsTried.slice(0, 4).join(', ')}`
+          : '')
+      : quotaLabel
+        ? `额度：${quotaLabel}`
+        : '';
     const statusColor =
       rt?.status === 'active' ? 'var(--wf-wechat)'
       : rt?.status === 'loading' ? 'var(--wf-warning)'
@@ -262,7 +285,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onDragEnd={() => { setDragId(null); setDragOverId(null); }}
           onClick={() => onSelectAccount(acct.id)}
           onContextMenu={(e) => { e.preventDefault(); window.museDesk.showAccountContextMenu(acct.id); }}
-          title={`${displayName}${index < 9 ? ` (Ctrl+${index + 1})` : ''} · 右键：备注 / 置顶 / 更多`}
+          title={`${displayName}${index < 9 ? ` (Ctrl+${index + 1})` : ''}${quotaTooltip ? `\n${quotaTooltip}` : ''} · 右键：备注 / 置顶 / 更多`}
           className={`group relative flex items-center gap-3 ${contactsStyle ? 'min-h-[60px] py-2' : 'min-h-[70px] py-2.5'} px-4 cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--wf-accent)] ${
             isSelected
               ? 'bg-[var(--wf-list-selected)]'

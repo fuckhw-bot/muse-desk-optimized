@@ -297,7 +297,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             {PLATFORM_REGISTRY.every((d) => !d.label.toLowerCase().includes(platformQuery.toLowerCase()) && !d.id.includes(platformQuery.toLowerCase())) && (
               <p className="text-[13px] text-[var(--wf-secondary)] py-3 text-center">没有匹配的平台，换个关键词或选「自定义站点」。</p>
             )}
-            {platform !== 'muse' && (
+            {platform === 'hark' ? (
+              <p className="wf-helper mt-2.5">
+                Hark 将优先打开邮箱登录页（hark.com/login）：Google 登录在内嵌窗口中会被
+                Google 拦截（「此浏览器或应用可能不安全」），请用邮箱/密码登录；
+                若账号只有 Google 登录，可在系统浏览器登录后粘贴 Cookie 登录（下方）。
+              </p>
+            ) : platform !== 'muse' && (
               <p className="wf-helper mt-2.5">
                 部分平台的 Google/Apple/微信扫码登录在内嵌窗口中可能被拦截，邮箱/手机号登录更可靠；也可粘贴 Cookie 登录。剧场、技能/MCP 同步仅支持 Muse，其他平台自动跳过。
               </p>

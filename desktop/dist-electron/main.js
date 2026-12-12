@@ -1357,6 +1357,105 @@ function friendlySyncError(input) {
   return "\u8FDE\u4E0D\u4E0A NAS\u3002\u600E\u4E48\u529E\uFF1A\u786E\u8BA4\u5730\u5740\u6CA1\u586B\u9519\u3001NAS \u5F00\u673A\u4E14 AI Pro \u540C\u6B65\u5E94\u7528\u5728\u8FD0\u884C\uFF0C\u672C\u673A\u4E0E NAS \u5728\u540C\u4E00\u7F51\u7EDC\uFF08\u5916\u7F51\u9700\u5148\u8FDE VPN \u6216 FN Connect\uFF09\uFF0C\u518D\u8BD5\u4E00\u6B21\u3002";
 }
 
+// src/lib/googleBlock.ts
+function isGoogleAccountsHost(hostname) {
+  return /^accounts\.google\.[a-z.]+$/i.test(hostname.trim());
+}
+function isGoogleBlockUrl(url) {
+  if (!url) return false;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (!isGoogleAccountsHost(u.hostname)) return false;
+  const hay = `${u.pathname}${u.search}${u.hash}`.toLowerCase();
+  return hay.includes("disallowed_useragent") || hay.includes("disallowed-useragent") || /\/(signin|v3\/signin)\/rejected\b/.test(u.pathname.toLowerCase());
+}
+var BLOCK_TEXT_PATTERNS = [
+  /此浏览器或应用可能不安全/,
+  /浏览器或应用可能不安全/,
+  /this browser or app may not be secure/i,
+  /browser or app may not be secure/i,
+  /disallowed_useragent/i,
+  // Google's heading on the same page (paired with the body text above
+  // in practice; kept specific so a normal sign-in page never matches).
+  /无法登录[。．.]?\s*此浏览器/,
+  /couldn'?t sign you in/i
+];
+function isGoogleBlockText(text) {
+  if (!text) return false;
+  const t = text.slice(0, 8e3);
+  return BLOCK_TEXT_PATTERNS.some((re) => re.test(t));
+}
+function detectGoogleBlock(url, pageText) {
+  if (isGoogleBlockUrl(url)) return true;
+  let host = "";
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return false;
+  }
+  return isGoogleAccountsHost(host) && isGoogleBlockText(pageText ?? "");
+}
+var GOOGLE_BLOCK_PROBE_SCRIPT = `(() => {
+  try {
+    const body = document.body ? document.body.innerText : '';
+    return ((document.title || '') + '\\n' + body).slice(0, 4000);
+  } catch (e) { return ''; }
+})()`;
+var PLATFORM_LOGIN_URL = {
+  hark: "https://hark.com/login",
+  chatgpt: "https://chatgpt.com/auth/login",
+  claude: "https://claude.ai/login",
+  grok: "https://grok.com/sign-in",
+  poe: "https://poe.com/login",
+  perplexity: "https://www.perplexity.ai/login",
+  deepseek: "https://chat.deepseek.com/sign_in",
+  kimi: "https://kimi.moonshot.cn/login",
+  chatglm: "https://chatglm.cn/login",
+  hailuo: "https://hailuoai.com/login"
+};
+function platformLoginUrl(platform, accountUrl) {
+  const known = PLATFORM_LOGIN_URL[platform];
+  if (known) return known;
+  if (platform === "custom" && accountUrl) {
+    try {
+      const u = new URL(accountUrl);
+      if (u.protocol === "https:" && !isGoogleAccountsHost(u.hostname)) {
+        return u.origin + "/";
+      }
+    } catch {
+    }
+  }
+  return PLATFORM_HOME_URL[platform];
+}
+function preferredInitialUrl(platform, accountUrl, opts) {
+  if (platform !== "hark") return accountUrl;
+  const home = PLATFORM_HOME_URL.hark;
+  const normalized = accountUrl.replace(/\/+$/, "");
+  if (normalized === home || normalized === `${home}/login`) {
+    return opts.identityComplete ? home : PLATFORM_LOGIN_URL.hark;
+  }
+  return accountUrl;
+}
+function isSafeExternalUrl(url) {
+  if (typeof url !== "string" || url.length === 0 || url.length > 2048) {
+    return false;
+  }
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:") return false;
+  if (u.username || u.password) return false;
+  if (!u.hostname.includes(".")) return false;
+  return true;
+}
+
 // electron/store.ts
 var import_electron4 = require("electron");
 var import_node_crypto3 = __toESM(require("node:crypto"));
@@ -3742,6 +3841,17 @@ function fmtReset(raw) {
   const mm = String(d.getMinutes()).padStart(2, "0");
   return `${d.getMonth() + 1}\u6708${d.getDate()}\u65E5 ${wd} ${hh}:${mm} \u91CD\u7F6E`;
 }
+function fmtResetAfter(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} \u5206\u949F\u540E\u91CD\u7F6E`;
+  if (seconds < 48 * 3600) {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.round(seconds % 3600 / 60);
+    return m > 0 ? `${h} \u5C0F\u65F6 ${m} \u5206\u949F\u540E\u91CD\u7F6E` : `${h} \u5C0F\u65F6\u540E\u91CD\u7F6E`;
+  }
+  return `${Math.round(seconds / 86400)} \u5929\u540E\u91CD\u7F6E`;
+}
+var RESET_RAW_RE = /"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt|reset_time)"\s*[:=]\s*"?([^",}\]]+)/i;
 function parseQuotaPayload(text) {
   if (!text) return null;
   const num2 = (re) => {
@@ -3750,24 +3860,95 @@ function parseQuotaPayload(text) {
     const v = Number(m[1]);
     return Number.isFinite(v) ? v : null;
   };
+  const resetRaw = text.match(RESET_RAW_RE)?.[1] ?? null;
+  const resetSuffix = () => {
+    const r = resetRaw ? fmtReset(resetRaw.trim()) : null;
+    if (r) return ` \xB7 ${r}`;
+    const after = num2(/"(?:reset_after|resetAfter|resets_in|reset_in_seconds)"\s*[:=]\s*"?([\d.]+)/i);
+    const d = after != null ? fmtResetAfter(after) : null;
+    return d ? ` \xB7 ${d}` : "";
+  };
   let used = num2(/"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)"\s*[:=]\s*"?([\d.]+)/i);
-  const remaining = num2(/"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)"\s*[:=]\s*"?([\d.]+)/i);
-  if (used == null && remaining != null) used = 100 - remaining;
+  const remainingPct = num2(/"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)"\s*[:=]\s*"?([\d.]+)/i);
+  if (used == null && remainingPct != null) used = 100 - remainingPct;
   if (used == null) {
     const frac = num2(/"(?:usedRatio|usageRatio|usedFraction)"\s*[:=]\s*"?([\d.]+)/i);
     if (frac != null && frac >= 0 && frac <= 1) used = frac * 100;
   }
-  const resetRaw = text.match(/"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt)"\s*[:=]\s*"?([^",}\]]+)/i)?.[1] ?? null;
   const topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{2,60})"/i)?.[1] ?? null;
-  if (used == null || used < 0 || used > 100) {
-    return topup ? `\u9644\u52A0\u989D\u5EA6 ${topup}`.slice(0, 64) : null;
+  if (used != null && used >= 0 && used <= 100) {
+    const left = Math.max(0, Math.min(100, Math.round(100 - used)));
+    let label = `\u5269\u4F59 ${left}%\uFF08\u5DF2\u7528 ${Math.round(used)}%\uFF09${resetSuffix()}`;
+    if (topup) label += ` \xB7 \u9644\u52A0 ${topup}`;
+    return label.slice(0, 72);
   }
-  const left = Math.max(0, Math.min(100, Math.round(100 - used)));
-  let label = `\u5269\u4F59 ${left}%\uFF08\u5DF2\u7528 ${Math.round(used)}%\uFF09`;
-  const reset = resetRaw ? fmtReset(resetRaw.trim()) : null;
-  if (reset) label += ` \xB7 ${reset}`;
-  if (topup) label += ` \xB7 \u9644\u52A0 ${topup}`;
-  return label.slice(0, 72);
+  const utilPairs = [
+    ...text.matchAll(
+      /"utilization"\s*[:=]\s*"?([\d.]+)"?(?:[^}]{0,160}?"resets_at"\s*[:=]\s*"?([^",}]+))?/gi
+    )
+  ];
+  if (utilPairs.length > 0) {
+    let best = null;
+    for (const m of utilPairs) {
+      let v = Number(m[1]);
+      if (!Number.isFinite(v) || v < 0) continue;
+      if (v <= 1) v *= 100;
+      if (v > 100) continue;
+      if (!best || v > best.usedPct) best = { usedPct: v, reset: m[2] ?? null };
+    }
+    if (best) {
+      const left = Math.max(0, Math.min(100, Math.round(100 - best.usedPct)));
+      const r = best.reset ? fmtReset(best.reset.trim()) : null;
+      return `\u5269\u4F59 ${left}%\uFF08\u5DF2\u7528 ${Math.round(best.usedPct)}%\uFF09${r ? ` \xB7 ${r}` : resetSuffix()}`.slice(0, 72);
+    }
+  }
+  const limitsBlock = text.match(/"limits_progress"\s*[:=]\s*\[([^\]]{0,4000})\]/i)?.[1];
+  if (limitsBlock) {
+    const entries = [
+      ...limitsBlock.matchAll(
+        /"remaining"\s*[:=]\s*"?(\d+)"?(?:[^}]{0,160}?"reset_after"\s*[:=]\s*"?([\d.]+))?/gi
+      )
+    ];
+    if (entries.length > 0) {
+      let tightest = null;
+      for (const m of entries) {
+        const remaining = Number(m[1]);
+        if (!Number.isFinite(remaining)) continue;
+        if (!tightest || remaining < tightest.remaining) {
+          tightest = { remaining, resetAfter: m[2] ? Number(m[2]) : null };
+        }
+      }
+      if (tightest) {
+        const d = tightest.resetAfter != null ? fmtResetAfter(tightest.resetAfter) : null;
+        return `\u5269\u4F59 ${tightest.remaining} \u6761${d ? ` \xB7 ${d}` : resetSuffix()}`.slice(0, 72);
+      }
+    }
+  }
+  const counter = text.match(
+    /"(remainingQueries|queriesRemaining|remaining_queries|remainingCredits|creditsRemaining|remaining_credits|remainingTokens|tokensRemaining|remaining_tokens|remainingMessages|messagesRemaining)"\s*[:=]\s*"?(\d[\d,]*)/i
+  );
+  if (counter) {
+    const n = Number(counter[2].replace(/,/g, ""));
+    const unit = /credit/i.test(counter[1]) ? "credits" : /token/i.test(counter[1]) ? "tokens" : "\u6761";
+    if (Number.isFinite(n)) return `\u5269\u4F59 ${n} ${unit}${resetSuffix()}`.slice(0, 72);
+  }
+  const pair = text.match(
+    /"(?:used|usage|consumed|usedCount|used_count)"\s*[:=]\s*"?([\d.]+)"?[^}]{0,100}?"(?:limit|total|quota|cap|allowance)"\s*[:=]\s*"?([\d.]+)/i
+  ) ?? (() => {
+    const m = text.match(
+      /"(?:limit|total|quota|cap|allowance)"\s*[:=]\s*"?([\d.]+)"?[^}]{0,100}?"(?:used|usage|consumed|usedCount|used_count)"\s*[:=]\s*"?([\d.]+)/i
+    );
+    return m ? [m[0], m[2], m[1]] : null;
+  })();
+  if (pair) {
+    const usedN = Number(pair[1]);
+    const limitN = Number(pair[2]);
+    if (Number.isFinite(usedN) && Number.isFinite(limitN) && limitN > 0 && usedN >= 0 && usedN <= limitN * 1.5) {
+      const leftPct = Math.max(0, Math.min(100, Math.round((1 - usedN / limitN) * 100)));
+      return `\u5269\u4F59 ${leftPct}%\uFF08\u5DF2\u7528 ${usedN}/${limitN}\uFF09${resetSuffix()}`.slice(0, 72);
+    }
+  }
+  return topup ? `\u9644\u52A0\u989D\u5EA6 ${topup}`.slice(0, 64) : null;
 }
 function parseQuotaProbe(r) {
   if (!r) return null;
@@ -3777,52 +3958,128 @@ function parseQuotaProbe(r) {
   }
   return parseQuotaLabel(r.lines ?? []);
 }
+function diagnoseQuotaProbe(probe, label, ctx) {
+  const endpointsTried = (probe?.diag?.endpoints ?? []).slice(0, 20);
+  const base = {
+    at: ctx.at,
+    payloadCount: probe?.payloads?.length ?? 0,
+    lineCount: probe?.lines?.length ?? 0,
+    endpointsTried,
+    actionFound: probe?.diag?.actionFound
+  };
+  if (label) return { ...base, reason: "ok" };
+  if (ctx.error) {
+    return { ...base, reason: "probe_error", detail: ctx.error.slice(0, 120) };
+  }
+  if (ctx.loggedIn === false) return { ...base, reason: "not_logged_in" };
+  if (!probe) return { ...base, reason: "page_not_ready" };
+  return {
+    ...base,
+    reason: "no_signal",
+    detail: probe.diag?.retried ? "\u91CD\u8BD5\u540E\u4ECD\u65E0\u989D\u5EA6\u4FE1\u53F7" : void 0
+  };
+}
+var QUOTA_PLATFORM_ENDPOINTS = {
+  "chatgpt.com": [
+    "/backend-api/me",
+    "/backend-api/accounts/check/v4-2023-04-27",
+    "/backend-api/subscriptions",
+    "/backend-api/usage",
+    "/backend-api/accounts/usage"
+  ],
+  "grok.com": [
+    "/rest/user",
+    "/rest/subscriptions",
+    "/rest/rate-limits",
+    "/rest/usage",
+    "/api/user/usage"
+  ],
+  "claude.ai": ["/api/organizations", "/api/account"],
+  "muse.ai": []
+};
+var QUOTA_GENERIC_ENDPOINTS = [
+  "/api/usage",
+  "/api/account/usage",
+  "/api/subscription",
+  "/api/me/usage",
+  "/api/user/usage",
+  "/api/billing/usage",
+  "/api/quota",
+  "/api/entitlements"
+];
 var QUOTA_PROBE_SCRIPT = `(async () => {
-  const out = { lines: [], payloads: [] };
+  const PLATFORM_ENDPOINTS = ${JSON.stringify(QUOTA_PLATFORM_ENDPOINTS)};
+  const GENERIC_ENDPOINTS = ${JSON.stringify(QUOTA_GENERIC_ENDPOINTS)};
+  const out = { lines: [], payloads: [], diag: {
+    host: location.hostname, endpoints: [], actionFound: false,
+    actionCandidates: 0, retried: false } };
   const seen = new Set();
+  const payloadSeen = new Set();
   const pushLine = (t) => {
     t = String(t || '').replace(/\\s+/g, ' ').trim();
     if (t.length < 4 || t.length > 90 || seen.has(t)) return;
     if (!/\\d/.test(t)) return;
-    if (!/(\u5269\u4F59|\u989D\u5EA6|\u7528\u91CF|\u914D\u989D|\u9650\u989D|\u53EF\u7528|\u5DF2\u7528|quota|usage|remaining|limit|resets?|\u91CD\u7F6E|\u6062\u590D|weekly|additional tokens|tokens? left)/i.test(t)) return;
+    if (!/(\u5269\u4F59|\u989D\u5EA6|\u7528\u91CF|\u914D\u989D|\u9650\u989D|\u53EF\u7528|\u5DF2\u7528|quota|usage|remaining|limit|resets?|\u91CD\u7F6E|\u6062\u590D|weekly|additional tokens|tokens? left|utilization)/i.test(t)) return;
     seen.add(t); if (out.lines.length < 80) out.lines.push(t);
   };
-  try {
-    const raw = (document.body ? document.body.innerText : '').split(/\\n+/)
-      .map((x) => x.replace(/\\s+/g, ' ').trim()).filter(Boolean);
-    raw.forEach(pushLine);
-    for (let i = 0; i + 1 < raw.length; i++) pushLine(raw[i] + ' ' + raw[i + 1]);
-    document.querySelectorAll('[role=progressbar],[aria-valuenow]').forEach((el) => {
-      const now = el.getAttribute('aria-valuenow');
-      const lab = el.getAttribute('aria-label') || '';
-      if (now != null) pushLine((lab || 'usage') + ' ' + now + '%');
-    });
-  } catch (e) {}
+  const collectLines = () => {
+    try {
+      const raw = (document.body ? document.body.innerText : '').split(/\\n+/)
+        .map((x) => x.replace(/\\s+/g, ' ').trim()).filter(Boolean);
+      raw.forEach(pushLine);
+      for (let i = 0; i + 1 < raw.length; i++) pushLine(raw[i] + ' ' + raw[i + 1]);
+      document.querySelectorAll('[role=progressbar],[aria-valuenow]').forEach((el) => {
+        const now = el.getAttribute('aria-valuenow');
+        const lab = el.getAttribute('aria-label') || '';
+        if (now != null) pushLine((lab || 'usage') + ' ' + now + '%');
+      });
+    } catch (e) {}
+  };
+  collectLines();
+  const PAYLOAD_KEY = /(percentUsed|usedPercent|remainingPercent|resetsAt|topupLabel|quota|usage|utilization|limits_progress|message_cap|remainingQueries|remainingCredits|remaining_credits|rate_?limit|plan_type|entitlement)/i;
   const scanJson = (s) => {
-    if (!s || s.length > 200000) return;
-    if (/(percentUsed|usedPercent|remainingPercent|resetsAt|topupLabel|quota|usage)/i.test(s)) {
-      out.payloads.push(s.slice(0, 20000));
-    }
+    if (!s || s.length > 400000 || out.payloads.length >= 6) return false;
+    if (!PAYLOAD_KEY.test(s)) return false;
+    const key = s.slice(0, 200);
+    if (payloadSeen.has(key)) return false;
+    payloadSeen.add(key);
+    out.payloads.push(s.slice(0, 40000));
+    return true;
   };
   try {
     for (const store of [localStorage, sessionStorage]) {
       for (let i = 0; i < store.length && i < 200; i++) {
         const k = store.key(i);
-        if (k && /(usage|quota|subscription|billing|entitlement|plan)/i.test(k)) scanJson(store.getItem(k));
+        if (k && /(usage|quota|subscription|billing|entitlement|plan|limit)/i.test(k)) scanJson(store.getItem(k));
       }
     }
   } catch (e) {}
-  const fetchText = async (url, init) => {
+  const pathOnly = (url) => {
+    try { return new URL(url, location.origin).pathname; }
+    catch (e) { return String(url).split('?')[0].slice(0, 80); }
+  };
+  const fetchText = async (url, init, diagLabel) => {
     try {
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), 5000);
       const r = await fetch(url, Object.assign({ credentials: 'include', signal: ctl.signal }, init || {}));
       clearTimeout(t);
+      out.diag.endpoints.push((diagLabel || pathOnly(url)) + ':' + r.status);
       if (!r.ok) return '';
       const ct = r.headers.get('content-type') || '';
       if (!/(json|text|flight|x-component)/i.test(ct)) return '';
-      return (await r.text()).slice(0, 60000);
-    } catch (e) { return ''; }
+      return (await r.text()).slice(0, 80000);
+    } catch (e) {
+      out.diag.endpoints.push((diagLabel || pathOnly(url)) + ':err');
+      return '';
+    }
+  };
+  const fetchBatch = async (urls) => {
+    for (let i = 0; i < urls.length; i += 6) {
+      const texts = await Promise.all(urls.slice(i, i + 6).map((u) => fetchText(u)));
+      texts.forEach((t) => scanJson(t));
+      if (out.payloads.length >= 6) break;
+    }
   };
   try {
     const urls = new Set();
@@ -3830,55 +4087,126 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
       try {
         const u = new URL(e.name);
         if (u.origin === location.origin &&
-            /(usage|subscription|quota|billing|entitlement)/i.test(u.pathname)) urls.add(u.pathname + u.search);
+            /(usage|subscription|quota|billing|entitlement|rate-?limit|limits|organizations|backend-api\\/(me|accounts))/i.test(u.pathname)) {
+          urls.add(u.pathname + u.search);
+        }
       } catch (err) {}
     });
-    ['/api/usage', '/api/account/usage', '/api/subscription', '/api/me/usage',
-     '/api/user/usage', '/api/billing/usage', '/api/quota', '/api/entitlements']
-      .forEach((p) => urls.add(p));
-    for (const u of Array.from(urls).slice(0, 10)) {
-      scanJson(await fetchText(u));
-      if (out.payloads.length >= 4) break;
+    const hostKey = Object.keys(PLATFORM_ENDPOINTS).find(
+      (h) => location.hostname === h || location.hostname.endsWith('.' + h));
+    const platformPaths = hostKey ? PLATFORM_ENDPOINTS[hostKey] : [];
+    // Platform candidates first (most likely to carry the signal),
+    // then observed resource URLs, then generic REST guesses.
+    const ordered = [];
+    const add = (u) => { if (!ordered.includes(u)) ordered.push(u); };
+    platformPaths.forEach(add);
+    Array.from(urls).forEach(add);
+    GENERIC_ENDPOINTS.forEach(add);
+    await fetchBatch(ordered.slice(0, 14));
+    // Claude: derive /api/organizations/{id}/usage from the org list.
+    if (/(^|\\.)claude\\.ai$/i.test(location.hostname)) {
+      const orgText = await fetchText('/api/organizations');
+      const uuid = orgText && orgText.match(
+        /"uuid"\\s*:\\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i);
+      if (uuid) {
+        scanJson(await fetchText('/api/organizations/' + uuid[1] + '/usage'));
+        if (out.payloads.length === 0) {
+          scanJson(await fetchText('/api/organizations/' + uuid[1] + '/subscription_details'));
+        }
+      }
+    }
+    // ChatGPT: conversation init carries limits_progress/message_cap;
+    // it is the same call the page itself makes on load.
+    if (/(^|\\.)chatgpt\\.com$/i.test(location.hostname) && out.payloads.length === 0) {
+      scanJson(await fetchText('/backend-api/conversation/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }));
     }
   } catch (e) {}
   // muse.ai: quota lives behind fetchSubscriptionAction (Settings>Usage).
+  const tryMuseActions = async (ids) => {
+    for (const id of ids.slice(0, 3)) {
+      const body = await fetchText(location.pathname, {
+        method: 'POST',
+        headers: { 'Next-Action': id, 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: '[]',
+      }, 'next-action');
+      if (scanJson(body)) return true;
+    }
+    return false;
+  };
   try {
     if (/(^|\\.)muse\\.ai$/i.test(location.hostname) && out.payloads.length === 0) {
-      const chunkUrls = new Set();
-      performance.getEntriesByType('resource').forEach((e) => {
-        if (/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name);
-      });
-      document.querySelectorAll('script[src]').forEach((s) => {
-        if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
-      });
-      // Cache the discovered action id on the page: rescanning up to
-      // 48 JS chunks (fetch + regex over ~400KB each) on every probe
-      // was the probe's dominant CPU/network cost.
-      let actionId = window.__aiproQuotaActionId || '';
-      const chunks = actionId ? [] : Array.from(chunkUrls).slice(0, 24);
-      for (let i = 0; i < chunks.length && !actionId; i += 8) {
-        const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
-          try { const r = await fetch(u); return r.ok ? (await r.text()).slice(0, 262144) : ''; }
-          catch (e) { return ''; }
-        }));
-        for (const txt of texts) {
-          if (!txt.includes('fetchSubscriptionAction')) continue;
-          const m = txt.match(/fetchSubscriptionAction[^a-zA-Z0-9]{0,120}?([a-f0-9]{40,64})/) ||
-                    txt.match(/([a-f0-9]{40,64})[^a-zA-Z0-9]{0,120}?fetchSubscriptionAction/);
-          if (m) { actionId = m[1]; break; }
+      let ids = Array.isArray(window.__aiproQuotaActionIds)
+        ? window.__aiproQuotaActionIds : [];
+      if (ids.length === 0 && window.__aiproQuotaActionId) {
+        ids = [window.__aiproQuotaActionId];
+      }
+      if (ids.length === 0) {
+        const chunkUrls = new Set();
+        performance.getEntriesByType('resource').forEach((e) => {
+          if (/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name);
+        });
+        document.querySelectorAll('script[src]').forEach((s) => {
+          if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
+        });
+        // More chunks than before (48) and more action-name patterns:
+        // the subscription action may live in a lazily-named chunk or
+        // be referenced as getSubscription/usageAction. Candidates are
+        // hex ids in a window around a keyword, best keyword first.
+        const KEYWORDS = ['fetchSubscriptionAction', 'getSubscription',
+          'subscriptionAction', 'fetchUsageAction', 'getUsage', 'usageAction',
+          'fetchSubscription', 'subscription'];
+        const ranked = new Map();
+        const chunks = Array.from(chunkUrls).slice(0, 48);
+        for (let i = 0; i < chunks.length && ranked.size < 6; i += 8) {
+          const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
+            try { const r = await fetch(u); return r.ok ? (await r.text()).slice(0, 400000) : ''; }
+            catch (e) { return ''; }
+          }));
+          for (const txt of texts) {
+            for (let k = 0; k < KEYWORDS.length; k++) {
+              let idx = txt.indexOf(KEYWORDS[k]);
+              let guard = 0;
+              while (idx !== -1 && guard < 8) {
+                guard++;
+                const win = txt.slice(Math.max(0, idx - 200), idx + 240);
+                const hexes = win.match(/[a-f0-9]{40,64}/g) || [];
+                for (const hex of hexes) {
+                  if (!ranked.has(hex) || ranked.get(hex) > k) ranked.set(hex, k);
+                }
+                idx = txt.indexOf(KEYWORDS[k], idx + KEYWORDS[k].length);
+              }
+            }
+          }
+        }
+        ids = Array.from(ranked.entries())
+          .sort((a, b) => a[1] - b[1]).map((e) => e[0]).slice(0, 3);
+        if (ids.length > 0) {
+          window.__aiproQuotaActionIds = ids;
+          window.__aiproQuotaActionId = ids[0];
         }
       }
-      if (actionId) {
-        window.__aiproQuotaActionId = actionId;
-        const body = await fetchText(location.pathname, {
-          method: 'POST',
-          headers: { 'Next-Action': actionId, 'Content-Type': 'text/plain;charset=UTF-8' },
-          body: '[]',
-        });
-        scanJson(body);
-      }
+      out.diag.actionCandidates = ids.length;
+      out.diag.actionFound = ids.length > 0;
+      if (ids.length > 0) await tryMuseActions(ids);
     }
   } catch (e) {}
+  // Wait/retry once: SPA usage data often lands after first paint.
+  if (out.payloads.length === 0) {
+    try {
+      out.diag.retried = true;
+      await new Promise((r) => setTimeout(r, 1500));
+      collectLines();
+      if (/(^|\\.)muse\\.ai$/i.test(location.hostname) &&
+          Array.isArray(window.__aiproQuotaActionIds) &&
+          window.__aiproQuotaActionIds.length > 0) {
+        await tryMuseActions(window.__aiproQuotaActionIds);
+      }
+    } catch (e) {}
+  }
   return out;
 })()`;
 
@@ -5417,6 +5745,10 @@ var ViewManager = class {
   lastNotifyAt = /* @__PURE__ */ new Map();
   lastActivityCountAt = /* @__PURE__ */ new Map();
   lastQuotaAt = /* @__PURE__ */ new Map();
+  quotaInFlight = /* @__PURE__ */ new Set();
+  quotaRetryTimers = /* @__PURE__ */ new Map();
+  /** Last Google-block URL probed per webContents (dedupe text probes). */
+  googleBlockProbed = /* @__PURE__ */ new Map();
   lastCacheClearAt = /* @__PURE__ */ new Map();
   /** Login-state sync: debounce cookie-change checks per account. */
   sessionCheckTimers = /* @__PURE__ */ new Map();
@@ -5595,7 +5927,14 @@ var ViewManager = class {
       profileSyncState: "unknown",
       profileSyncing: false,
       quotaLabel: account.quotaLabel,
-      quotaCheckedAt: account.quotaCheckedAt
+      quotaCheckedAt: account.quotaCheckedAt,
+      quotaDiag: account.quotaUnknownReason ? {
+        at: account.quotaCheckedAt ?? 0,
+        reason: account.quotaUnknownReason,
+        payloadCount: 0,
+        lineCount: 0,
+        endpointsTried: []
+      } : void 0
     };
   }
   getPartition(accountId) {
@@ -5906,35 +6245,173 @@ var ViewManager = class {
       }
     }
   }
-  /** Quota/reset label from explicit in-page text; absent = unknown. */
-  async refreshQuota(accountId, force = false) {
+  /**
+   * Quota/reset label from explicit in-page signals; absent = unknown
+   * with recorded diagnostics (reason/counts/endpoints) so the UI can
+   * show 额度未知·未登录/探针无信号/… and settings can debug it.
+   * `force` = manual 重新检测 (settings) or the one scheduled retry.
+   */
+  async refreshQuota(accountId, force = false, isRetry = false) {
     if (!force && !this.isAccountVisible(accountId)) return;
     const now = Date.now();
     if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 9e5) return;
+    if (this.quotaInFlight.has(accountId)) return;
+    const account = this.store.getAccount(accountId);
+    const rt = this.runtime.get(accountId);
+    if (!account || !rt) return;
+    const platform = accountPlatform(account);
     const tab = this.getActiveTab(accountId);
-    if (!tab || tab.loading || tab.view.webContents.isDestroyed()) return;
+    const record = (diag, label) => {
+      rt.quotaDiag = diag;
+      rt.quotaCheckedAt = diag.at;
+      if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
+      const patch = {};
+      if (label && accountQuotaChanged(this.store.getAccount(accountId), label)) {
+        patch.quotaLabel = label;
+      }
+      if (label) {
+        if (account.quotaUnknownReason) patch.quotaUnknownReason = void 0;
+        if (Object.keys(patch).length > 0) patch.quotaCheckedAt = diag.at;
+      } else if (account.quotaUnknownReason !== diag.reason) {
+        patch.quotaUnknownReason = diag.reason;
+        patch.quotaCheckedAt = diag.at;
+      }
+      if (Object.keys(patch).length > 0) {
+        this.store.updateAccount(accountId, patch, { touch: false });
+      }
+      this.emitSnapshot();
+    };
+    const currentUrl = tab && !tab.view.webContents.isDestroyed() ? tab.view.webContents.getURL() : rt.currentUrl;
+    if (rt.profileSyncState === "not_logged_in" || rt.needsLogin || isLoginUrl(platform, currentUrl)) {
+      this.lastQuotaAt.set(accountId, now);
+      record(diagnoseQuotaProbe(null, null, { at: now, loggedIn: false }), null);
+      return;
+    }
+    if (!tab || tab.loading || tab.view.webContents.isDestroyed()) {
+      record(diagnoseQuotaProbe(null, null, { at: now }), null);
+      if (!isRetry) this.scheduleQuotaRetry(accountId);
+      return;
+    }
     this.lastQuotaAt.set(accountId, now);
+    this.quotaInFlight.add(accountId);
     try {
       const probe = await tab.view.webContents.executeJavaScript(
         QUOTA_PROBE_SCRIPT,
         true
       );
       const label = parseQuotaProbe(probe);
-      const rt = this.runtime.get(accountId);
-      if (rt) {
-        rt.quotaCheckedAt = now;
-        if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
-        if (label && accountQuotaChanged(this.store.getAccount(accountId), label)) {
-          this.store.updateAccount(
-            accountId,
-            { quotaLabel: label, quotaCheckedAt: now },
-            { touch: false }
-          );
-        }
-        this.emitSnapshot();
+      const loggedIn = rt.profileSyncState === "synced" || rt.profileSyncState === "logged_in_syncing" ? true : null;
+      record(
+        diagnoseQuotaProbe(probe, label, { at: Date.now(), loggedIn }),
+        label
+      );
+    } catch (err) {
+      record(
+        diagnoseQuotaProbe(null, null, {
+          at: Date.now(),
+          error: err instanceof Error ? err.message : String(err)
+        }),
+        null
+      );
+      if (!isRetry) this.scheduleQuotaRetry(accountId);
+    } finally {
+      this.quotaInFlight.delete(accountId);
+    }
+  }
+  /** One delayed retry after page-not-ready / probe error. */
+  scheduleQuotaRetry(accountId) {
+    if (this.quotaRetryTimers.has(accountId)) return;
+    const timer = setTimeout(() => {
+      this.quotaRetryTimers.delete(accountId);
+      if (this.mainWindow.isDestroyed()) return;
+      if (this.isAccountVisible(accountId) || this.overlayVisible) {
+        void this.refreshQuota(accountId, true, true);
+      }
+    }, 6e3);
+    timer.unref?.();
+    this.quotaRetryTimers.set(accountId, timer);
+  }
+  /**
+   * After a login verdict, a pre-login diagnostic （未登录/页面未就绪）
+   * must not suppress probing for 15 minutes: force one fresh probe.
+   */
+  refreshQuotaAfterLoginCheck(accountId) {
+    const reason = this.runtime.get(accountId)?.quotaDiag?.reason;
+    void this.refreshQuota(
+      accountId,
+      reason === "not_logged_in" || reason === "page_not_ready"
+    );
+  }
+  // ------------------------------------------ Google sign-in block
+  /**
+   * Google refused OAuth in the embedded view
+   * ("此浏览器或应用可能不安全"). Flag the account so the renderer
+   * shows the alternatives banner （邮箱密码登录 / 系统浏览器登录 /
+   * Cookie导入）; cleared when the view navigates off the block page.
+   */
+  noteGoogleLoginBlocked(accountId) {
+    const account = this.store.getAccount(accountId);
+    const rt = this.runtime.get(accountId);
+    if (!account || !rt) return;
+    const loginUrl = platformLoginUrl(accountPlatform(account), account.url);
+    if (rt.googleLoginBlocked?.loginUrl === loginUrl) return;
+    rt.googleLoginBlocked = { at: Date.now(), loginUrl };
+    rt.needsLogin = true;
+    this.applyNotLoggedIn(accountId);
+    if (!this.mainWindow.isDestroyed()) {
+      this.mainWindow.webContents.send("auth:google-blocked", {
+        accountId,
+        platform: accountPlatform(account),
+        loginUrl,
+        at: rt.googleLoginBlocked.at
+      });
+    }
+    this.emitSnapshot();
+  }
+  clearGoogleLoginBlocked(accountId) {
+    const rt = this.runtime.get(accountId);
+    if (rt?.googleLoginBlocked) {
+      rt.googleLoginBlocked = void 0;
+      this.emitSnapshot();
+    }
+  }
+  /**
+   * Check one webContents (account tab or auth popup) for the Google
+   * block: URL marker first (no page access), then — only on
+   * accounts.google.* — a visible-text probe, deduped per URL.
+   * Returns true when blocked. Popups are closed by the caller so the
+   * main-window banner is what the user sees.
+   */
+  async checkGoogleBlock(accountId, wc) {
+    if (wc.isDestroyed()) return false;
+    const url = wc.getURL();
+    if (isGoogleBlockUrl(url)) {
+      this.noteGoogleLoginBlocked(accountId);
+      return true;
+    }
+    let host = "";
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      return false;
+    }
+    if (!isGoogleAccountsHost(host)) return false;
+    if (this.googleBlockProbed.get(wc.id) === url) {
+      return Boolean(this.runtime.get(accountId)?.googleLoginBlocked);
+    }
+    this.googleBlockProbed.set(wc.id, url);
+    try {
+      const text = await wc.executeJavaScript(
+        GOOGLE_BLOCK_PROBE_SCRIPT,
+        true
+      );
+      if (!wc.isDestroyed() && detectGoogleBlock(wc.getURL(), text)) {
+        this.noteGoogleLoginBlocked(accountId);
+        return true;
       }
     } catch {
     }
+    return false;
   }
   async applyProxyForAccount(account) {
     const partition = this.getPartition(account.id);
@@ -6130,6 +6607,13 @@ var ViewManager = class {
       this.popoutWindows.add(popupWindow);
       popupWindow.on("closed", () => this.popoutWindows.delete(popupWindow));
       this.configurePopupRouting(popWc, partition, popupWindow, accountId);
+      const checkPopupBlock = () => {
+        void this.checkGoogleBlock(accountId, popWc).then((blocked) => {
+          if (blocked && !popupWindow.isDestroyed()) popupWindow.close();
+        });
+      };
+      popWc.on("did-navigate", checkPopupBlock);
+      popWc.on("did-stop-loading", checkPopupBlock);
     });
   }
   async spawnTabView(account, targetUrl) {
@@ -6200,6 +6684,18 @@ var ViewManager = class {
       if (currentUrl === tab.url && tab.navSynced) return;
       tab.navSynced = true;
       tab.url = currentUrl;
+      if (isGoogleBlockUrl(currentUrl)) {
+        this.noteGoogleLoginBlocked(account.id);
+      } else {
+        let navHost = "";
+        try {
+          navHost = new URL(currentUrl).hostname;
+        } catch {
+        }
+        if (navHost && !isGoogleAccountsHost(navHost)) {
+          this.clearGoogleLoginBlocked(account.id);
+        }
+      }
       const rt = this.runtime.get(account.id);
       if (!rt) return;
       if (currentUrl.startsWith("http") && isActiveTab()) {
@@ -6243,6 +6739,7 @@ var ViewManager = class {
       }
       wc.setZoomFactor(this.store.getAccount(account.id)?.zoomFactor || 1);
       syncNav();
+      void this.checkGoogleBlock(account.id, wc);
     });
     wc.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return;
@@ -6320,7 +6817,9 @@ var ViewManager = class {
     const savedUrls = (saved?.urls ?? []).filter(
       (u) => !isLoginUrl(accountPlatform(account), u)
     );
-    const urls = savedUrls.length > 0 ? savedUrls : [account.url];
+    const urls = savedUrls.length > 0 ? savedUrls : [preferredInitialUrl(accountPlatform(account), account.url, {
+      identityComplete: this.identityComplete(account)
+    })];
     const tabs = [];
     for (const url of urls) {
       tabs.push(await this.spawnTabView(account, url));
@@ -6387,6 +6886,24 @@ var ViewManager = class {
     if (rt) {
       rt.needsLogin = true;
       if (tab?.hadAuthenticatedPage) rt.authExpired = true;
+      if (!rt.quotaLabel && rt.quotaDiag?.reason !== "not_logged_in") {
+        rt.quotaDiag = {
+          at: Date.now(),
+          reason: "not_logged_in",
+          payloadCount: rt.quotaDiag?.payloadCount ?? 0,
+          lineCount: rt.quotaDiag?.lineCount ?? 0,
+          endpointsTried: rt.quotaDiag?.endpointsTried ?? [],
+          actionFound: rt.quotaDiag?.actionFound
+        };
+        const acct = this.store.getAccount(accountId);
+        if (acct && acct.quotaUnknownReason !== "not_logged_in") {
+          this.store.updateAccount(
+            accountId,
+            { quotaUnknownReason: "not_logged_in", quotaCheckedAt: rt.quotaDiag.at },
+            { touch: false }
+          );
+        }
+      }
     }
     this.setProfileSyncState(accountId, "not_logged_in");
     const active = tab ?? this.getActiveTab(accountId);
@@ -6413,7 +6930,7 @@ var ViewManager = class {
           rt.profileSyncState = "synced";
         }
       }
-      void this.refreshQuota(accountId);
+      this.refreshQuotaAfterLoginCheck(accountId);
       return;
     }
     this.clearProfileSyncTimers(accountId);
@@ -6429,7 +6946,7 @@ var ViewManager = class {
       const acct = this.store.getAccount(id);
       if (!acct || accountPlatform(acct) === "custom") continue;
       if (this.identityComplete(acct)) {
-        void this.refreshQuota(id);
+        this.refreshQuotaAfterLoginCheck(id);
         continue;
       }
       const rt = this.runtime.get(id);
@@ -6491,7 +7008,7 @@ var ViewManager = class {
       }
       this.setProfileSyncState(accountId, "login_detected");
       if (!canFetchProfile(rt?.profileSyncState ?? "unknown")) return null;
-      void this.refreshQuota(accountId);
+      this.refreshQuotaAfterLoginCheck(accountId);
       if (!force && this.identityComplete(account)) {
         this.profileSyncAttempts.delete(accountId);
         if (!account.profileSyncedAt) {
@@ -7054,6 +7571,11 @@ var ViewManager = class {
       this.popoutWindows.delete(win);
       this.popoutAccountByWindow.delete(win);
     });
+    wc.on("did-navigate", () => {
+      const url = wc.isDestroyed() ? "" : wc.getURL();
+      if (isGoogleBlockUrl(url)) this.noteGoogleLoginBlocked(account.id);
+    });
+    wc.on("did-stop-loading", () => void this.checkGoogleBlock(account.id, wc));
     void win.loadURL(normalizeUrl(targetUrl)).catch(() => {
     });
   }
@@ -9276,6 +9798,7 @@ function registerIpcHandlers() {
   );
   import_electron9.ipcMain.handle("proxy:test", (_e, proxyUrl2) => testProxy(proxyUrl2));
   import_electron9.ipcMain.handle("account:check-login-status", () => viewManager.checkAllLoginStatus());
+  import_electron9.ipcMain.handle("account:refresh-quota", (_e, accountId) => viewManager.refreshQuota(accountId, true));
   import_electron9.ipcMain.handle("notes:add", (_e, draft) => viewManager.addNote(draft));
   import_electron9.ipcMain.handle(
     "notes:update",
@@ -9658,7 +10181,7 @@ function registerIpcHandlers() {
     }
   });
   import_electron9.ipcMain.on("toolbox:open-external", (_e, url) => {
-    if (/^https?:\/\//i.test(url)) void import_electron9.shell.openExternal(url);
+    if (isSafeExternalUrl(url)) void import_electron9.shell.openExternal(url);
   });
   import_electron9.ipcMain.on("toolbox:clipboard-write", (_e, text) => import_electron9.clipboard.writeText(text ?? ""));
   const autoBackupDir = () => import_node_path4.default.join(import_electron9.app.getPath("userData"), "auto-backups");

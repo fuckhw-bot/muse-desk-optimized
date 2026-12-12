@@ -53,7 +53,21 @@ import {
   type ProfileSyncEvent,
 } from '../src/lib/loginState';
 import { decideProfileUpdate } from '../src/lib/profileValidation';
-import { parseQuotaProbe, QUOTA_PROBE_SCRIPT, type QuotaProbeResult } from '../src/lib/quota';
+import {
+  diagnoseQuotaProbe,
+  parseQuotaProbe,
+  QUOTA_PROBE_SCRIPT,
+  type QuotaDiagnostics,
+  type QuotaProbeResult,
+} from '../src/lib/quota';
+import {
+  detectGoogleBlock,
+  GOOGLE_BLOCK_PROBE_SCRIPT,
+  isGoogleAccountsHost,
+  isGoogleBlockUrl,
+  platformLoginUrl,
+  preferredInitialUrl,
+} from '../src/lib/googleBlock';
 import {
   normalizeKeepAliveLevel,
   shouldAutoHibernate,
@@ -144,6 +158,10 @@ export class ViewManager {
   private lastNotifyAt = new Map<string, number>();
   private lastActivityCountAt = new Map<string, number>();
   private lastQuotaAt = new Map<string, number>();
+  private quotaInFlight = new Set<string>();
+  private quotaRetryTimers = new Map<string, NodeJS.Timeout>();
+  /** Last Google-block URL probed per webContents (dedupe text probes). */
+  private googleBlockProbed = new Map<number, string>();
   private lastCacheClearAt = new Map<string, number>();
   /** Login-state sync: debounce cookie-change checks per account. */
   private sessionCheckTimers = new Map<string, NodeJS.Timeout>();
@@ -365,6 +383,15 @@ export class ViewManager {
       profileSyncing: false,
       quotaLabel: account.quotaLabel,
       quotaCheckedAt: account.quotaCheckedAt,
+      quotaDiag: account.quotaUnknownReason
+        ? {
+            at: account.quotaCheckedAt ?? 0,
+            reason: account.quotaUnknownReason,
+            payloadCount: 0,
+            lineCount: 0,
+            endpointsTried: [],
+          }
+        : undefined,
     };
   }
 
@@ -714,37 +741,194 @@ export class ViewManager {
     }
   }
 
-  /** Quota/reset label from explicit in-page text; absent = unknown. */
-  public async refreshQuota(accountId: string, force = false): Promise<void> {
+  /**
+   * Quota/reset label from explicit in-page signals; absent = unknown
+   * with recorded diagnostics (reason/counts/endpoints) so the UI can
+   * show 额度未知·未登录/探针无信号/… and settings can debug it.
+   * `force` = manual 重新检测 (settings) or the one scheduled retry.
+   */
+  public async refreshQuota(
+    accountId: string,
+    force = false,
+    isRetry = false
+  ): Promise<void> {
     // The probe is heavy in-page (innerText layout + endpoint fetches
     // + Muse chunk scan): never run it for hidden/restored accounts,
-    // and at most every 15 minutes per account.
+    // and at most every 15 minutes per account unless forced.
     if (!force && !this.isAccountVisible(accountId)) return;
     const now = Date.now();
     if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 900_000) return;
+    if (this.quotaInFlight.has(accountId)) return;
+    const account = this.store.getAccount(accountId);
+    const rt = this.runtime.get(accountId);
+    if (!account || !rt) return;
+    const platform = accountPlatform(account);
     const tab = this.getActiveTab(accountId);
-    if (!tab || tab.loading || tab.view.webContents.isDestroyed()) return;
+    const record = (diag: QuotaDiagnostics, label: string | null) => {
+      rt.quotaDiag = diag;
+      rt.quotaCheckedAt = diag.at;
+      // Keep last good reading if this probe found nothing (page may
+      // not expose quota until Settings>Usage data loads).
+      if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
+      const patch: Partial<Account> = {};
+      if (label && accountQuotaChanged(this.store.getAccount(accountId), label)) {
+        patch.quotaLabel = label;
+      }
+      if (label) {
+        if (account.quotaUnknownReason) patch.quotaUnknownReason = undefined;
+        if (Object.keys(patch).length > 0) patch.quotaCheckedAt = diag.at;
+      } else if (account.quotaUnknownReason !== diag.reason) {
+        patch.quotaUnknownReason = diag.reason;
+        patch.quotaCheckedAt = diag.at;
+      }
+      if (Object.keys(patch).length > 0) {
+        // Local-only display fields: never mark sync data dirty.
+        this.store.updateAccount(accountId, patch, { touch: false });
+      }
+      this.emitSnapshot();
+    };
+    // Known not-logged-in: probing would only collect guest-page noise;
+    // record the precise reason instead of a bare 额度未知.
+    const currentUrl = tab && !tab.view.webContents.isDestroyed()
+      ? tab.view.webContents.getURL()
+      : rt.currentUrl;
+    if (
+      rt.profileSyncState === 'not_logged_in' ||
+      rt.needsLogin ||
+      isLoginUrl(platform, currentUrl)
+    ) {
+      this.lastQuotaAt.set(accountId, now);
+      record(diagnoseQuotaProbe(null, null, { at: now, loggedIn: false }), null);
+      return;
+    }
+    if (!tab || tab.loading || tab.view.webContents.isDestroyed()) {
+      record(diagnoseQuotaProbe(null, null, { at: now }), null);
+      if (!isRetry) this.scheduleQuotaRetry(accountId);
+      return;
+    }
     this.lastQuotaAt.set(accountId, now);
+    this.quotaInFlight.add(accountId);
     try {
       const probe = (await tab.view.webContents.executeJavaScript(
         QUOTA_PROBE_SCRIPT, true
       )) as QuotaProbeResult;
       const label = parseQuotaProbe(probe);
-      const rt = this.runtime.get(accountId);
-      if (rt) {
-        rt.quotaCheckedAt = now;
-        // Keep last good reading if this probe found nothing (page may
-        // not expose quota until Settings>Usage data loads).
-        if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
-        if (label && accountQuotaChanged(this.store.getAccount(accountId), label)) {
-          // Local-only display field: never mark sync data dirty.
-          this.store.updateAccount(
-            accountId, { quotaLabel: label, quotaCheckedAt: now }, { touch: false }
-          );
-        }
-        this.emitSnapshot();
+      const loggedIn = rt.profileSyncState === 'synced' ||
+        rt.profileSyncState === 'logged_in_syncing' ? true : null;
+      record(
+        diagnoseQuotaProbe(probe, label, { at: Date.now(), loggedIn }),
+        label
+      );
+    } catch (err) {
+      record(
+        diagnoseQuotaProbe(null, null, {
+          at: Date.now(),
+          error: err instanceof Error ? err.message : String(err),
+        }),
+        null
+      );
+      if (!isRetry) this.scheduleQuotaRetry(accountId);
+    } finally {
+      this.quotaInFlight.delete(accountId);
+    }
+  }
+
+  /** One delayed retry after page-not-ready / probe error. */
+  private scheduleQuotaRetry(accountId: string): void {
+    if (this.quotaRetryTimers.has(accountId)) return;
+    const timer = setTimeout(() => {
+      this.quotaRetryTimers.delete(accountId);
+      if (this.mainWindow.isDestroyed()) return;
+      if (this.isAccountVisible(accountId) || this.overlayVisible) {
+        void this.refreshQuota(accountId, true, true);
       }
-    } catch { /* page not ready: keep cached quota */ }
+    }, 6_000);
+    timer.unref?.();
+    this.quotaRetryTimers.set(accountId, timer);
+  }
+
+  /**
+   * After a login verdict, a pre-login diagnostic （未登录/页面未就绪）
+   * must not suppress probing for 15 minutes: force one fresh probe.
+   */
+  private refreshQuotaAfterLoginCheck(accountId: string): void {
+    const reason = this.runtime.get(accountId)?.quotaDiag?.reason;
+    void this.refreshQuota(
+      accountId,
+      reason === 'not_logged_in' || reason === 'page_not_ready'
+    );
+  }
+
+  // ------------------------------------------ Google sign-in block
+
+  /**
+   * Google refused OAuth in the embedded view
+   * ("此浏览器或应用可能不安全"). Flag the account so the renderer
+   * shows the alternatives banner （邮箱密码登录 / 系统浏览器登录 /
+   * Cookie导入）; cleared when the view navigates off the block page.
+   */
+  private noteGoogleLoginBlocked(accountId: string): void {
+    const account = this.store.getAccount(accountId);
+    const rt = this.runtime.get(accountId);
+    if (!account || !rt) return;
+    const loginUrl = platformLoginUrl(accountPlatform(account), account.url);
+    if (rt.googleLoginBlocked?.loginUrl === loginUrl) return;
+    rt.googleLoginBlocked = { at: Date.now(), loginUrl };
+    rt.needsLogin = true;
+    this.applyNotLoggedIn(accountId);
+    if (!this.mainWindow.isDestroyed()) {
+      this.mainWindow.webContents.send('auth:google-blocked', {
+        accountId,
+        platform: accountPlatform(account),
+        loginUrl,
+        at: rt.googleLoginBlocked.at,
+      });
+    }
+    this.emitSnapshot();
+  }
+
+  private clearGoogleLoginBlocked(accountId: string): void {
+    const rt = this.runtime.get(accountId);
+    if (rt?.googleLoginBlocked) {
+      rt.googleLoginBlocked = undefined;
+      this.emitSnapshot();
+    }
+  }
+
+  /**
+   * Check one webContents (account tab or auth popup) for the Google
+   * block: URL marker first (no page access), then — only on
+   * accounts.google.* — a visible-text probe, deduped per URL.
+   * Returns true when blocked. Popups are closed by the caller so the
+   * main-window banner is what the user sees.
+   */
+  private async checkGoogleBlock(
+    accountId: string,
+    wc: Electron.WebContents
+  ): Promise<boolean> {
+    if (wc.isDestroyed()) return false;
+    const url = wc.getURL();
+    if (isGoogleBlockUrl(url)) {
+      this.noteGoogleLoginBlocked(accountId);
+      return true;
+    }
+    let host = '';
+    try { host = new URL(url).hostname; } catch { return false; }
+    if (!isGoogleAccountsHost(host)) return false;
+    if (this.googleBlockProbed.get(wc.id) === url) {
+      return Boolean(this.runtime.get(accountId)?.googleLoginBlocked);
+    }
+    this.googleBlockProbed.set(wc.id, url);
+    try {
+      const text = (await wc.executeJavaScript(
+        GOOGLE_BLOCK_PROBE_SCRIPT, true
+      )) as string;
+      if (!wc.isDestroyed() && detectGoogleBlock(wc.getURL(), text)) {
+        this.noteGoogleLoginBlocked(accountId);
+        return true;
+      }
+    } catch { /* page navigating; next nav re-checks */ }
+    return false;
   }
 
   private async applyProxyForAccount(account: Account): Promise<void> {
@@ -991,6 +1175,16 @@ export class ViewManager {
       this.popoutWindows.add(popupWindow);
       popupWindow.on('closed', () => this.popoutWindows.delete(popupWindow));
       this.configurePopupRouting(popWc, partition, popupWindow, accountId);
+      // Google OAuth often runs in this popup; when Google blocks the
+      // embedded browser, close the dead-end popup and surface the
+      // alternatives banner in the main window instead.
+      const checkPopupBlock = () => {
+        void this.checkGoogleBlock(accountId, popWc).then((blocked) => {
+          if (blocked && !popupWindow.isDestroyed()) popupWindow.close();
+        });
+      };
+      popWc.on('did-navigate', checkPopupBlock);
+      popWc.on('did-stop-loading', checkPopupBlock);
     });
   }
 
@@ -1078,6 +1272,17 @@ export class ViewManager {
       if (currentUrl === tab.url && tab.navSynced) return;
       tab.navSynced = true;
       tab.url = currentUrl;
+      // Google sign-in block: flag for the alternatives banner; any
+      // navigation off Google accounts clears it (email login, home…).
+      if (isGoogleBlockUrl(currentUrl)) {
+        this.noteGoogleLoginBlocked(account.id);
+      } else {
+        let navHost = '';
+        try { navHost = new URL(currentUrl).hostname; } catch { /* about:blank */ }
+        if (navHost && !isGoogleAccountsHost(navHost)) {
+          this.clearGoogleLoginBlocked(account.id);
+        }
+      }
 
       const rt = this.runtime.get(account.id);
       if (!rt) return;
@@ -1131,6 +1336,7 @@ export class ViewManager {
       }
       wc.setZoomFactor(this.store.getAccount(account.id)?.zoomFactor || 1);
       syncNav(); // schedules the login check; fetch is login-gated
+      void this.checkGoogleBlock(account.id, wc);
     });
 
     wc.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -1228,7 +1434,11 @@ export class ViewManager {
     const savedUrls = (saved?.urls ?? []).filter(
       (u) => !isLoginUrl(accountPlatform(account), u)
     );
-    const urls = savedUrls.length > 0 ? savedUrls : [account.url];
+    const urls = savedUrls.length > 0
+      ? savedUrls
+      : [preferredInitialUrl(accountPlatform(account), account.url, {
+          identityComplete: this.identityComplete(account),
+        })];
     const tabs: TabInstance[] = [];
     for (const url of urls) {
       tabs.push(await this.spawnTabView(account, url));
@@ -1305,6 +1515,26 @@ export class ViewManager {
     if (rt) {
       rt.needsLogin = true;
       if (tab?.hadAuthenticatedPage) rt.authExpired = true;
+      // Subtitle precision: unknown quota while logged out is 未登录，
+      // not whatever an earlier guest-page probe concluded.
+      if (!rt.quotaLabel && rt.quotaDiag?.reason !== 'not_logged_in') {
+        rt.quotaDiag = {
+          at: Date.now(),
+          reason: 'not_logged_in',
+          payloadCount: rt.quotaDiag?.payloadCount ?? 0,
+          lineCount: rt.quotaDiag?.lineCount ?? 0,
+          endpointsTried: rt.quotaDiag?.endpointsTried ?? [],
+          actionFound: rt.quotaDiag?.actionFound,
+        };
+        const acct = this.store.getAccount(accountId);
+        if (acct && acct.quotaUnknownReason !== 'not_logged_in') {
+          this.store.updateAccount(
+            accountId,
+            { quotaUnknownReason: 'not_logged_in', quotaCheckedAt: rt.quotaDiag.at },
+            { touch: false }
+          );
+        }
+      }
     }
     this.setProfileSyncState(accountId, 'not_logged_in');
     const active = tab ?? this.getActiveTab(accountId);
@@ -1335,7 +1565,7 @@ export class ViewManager {
           rt.profileSyncState = 'synced';
         }
       }
-      void this.refreshQuota(accountId);
+      this.refreshQuotaAfterLoginCheck(accountId);
       return;
     }
     this.clearProfileSyncTimers(accountId);
@@ -1351,7 +1581,7 @@ export class ViewManager {
     for (const id of this.getVisibleIds()) {
       const acct = this.store.getAccount(id);
       if (!acct || accountPlatform(acct) === 'custom') continue;
-      if (this.identityComplete(acct)) { void this.refreshQuota(id); continue; }
+      if (this.identityComplete(acct)) { this.refreshQuotaAfterLoginCheck(id); continue; }
       const rt = this.runtime.get(id);
       const state = rt?.profileSyncState ?? 'unknown';
       // Not logged in: no fetch, no retry loop. The login transition
@@ -1439,7 +1669,7 @@ export class ViewManager {
       this.setProfileSyncState(accountId, 'login_detected');
       if (!canFetchProfile(rt?.profileSyncState ?? 'unknown')) return null;
 
-      void this.refreshQuota(accountId);
+      this.refreshQuotaAfterLoginCheck(accountId);
       // Identity once after first login: a complete identity (or full
       // custom override) is never auto re-fetched; manual refresh only.
       if (!force && this.identityComplete(account)) {
@@ -2092,6 +2322,11 @@ export class ViewManager {
       this.popoutWindows.delete(win);
       this.popoutAccountByWindow.delete(win);
     });
+    wc.on('did-navigate', () => {
+      const url = wc.isDestroyed() ? '' : wc.getURL();
+      if (isGoogleBlockUrl(url)) this.noteGoogleLoginBlocked(account.id);
+    });
+    wc.on('did-stop-loading', () => void this.checkGoogleBlock(account.id, wc));
     void win.loadURL(normalizeUrl(targetUrl)).catch(() => { /* error UI in window */ });
   }
 

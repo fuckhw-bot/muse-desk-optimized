@@ -7,6 +7,7 @@ import type {
   AppSettings,
   AppSnapshot,
   ContextActionEvent,
+  GoogleBlockEvent,
   DownloadItem,
   MuseDeskAPI,
   NoteDraft,
@@ -41,6 +42,8 @@ const api: MuseDeskAPI = {
   importAccountCookies: (accountId: string, cookieText: string) =>
     ipcRenderer.invoke('account:import-cookies', accountId, cookieText),
   checkAllLoginStatus: () => ipcRenderer.invoke('account:check-login-status'),
+  refreshQuota: (accountId: string) =>
+    ipcRenderer.invoke('account:refresh-quota', accountId),
   addNote: (draft: NoteDraft) => ipcRenderer.invoke('notes:add', draft),
   updateNote: (id: string, patch: Partial<NoteItem>) =>
     ipcRenderer.invoke('notes:update', id, patch),
@@ -184,6 +187,8 @@ const api: MuseDeskAPI = {
     subscribe<{ activeMatchOrdinal: number; matches: number }>('find:result', cb),
   onUpdateState: (cb: (state: UpdateState) => void) =>
     subscribe<UpdateState>('update:state', cb),
+  onGoogleLoginBlocked: (cb: (evt: GoogleBlockEvent) => void) =>
+    subscribe<GoogleBlockEvent>('auth:google-blocked', cb),
 };
 
 contextBridge.exposeInMainWorld('museDesk', api);

@@ -23,7 +23,8 @@ import {
 import { assignProxiesRoundRobin, parseProxyList } from '../lib/parsers';
 import { parseSyncStatus } from '../lib/syncPayload';
 import { useModalA11y } from '../lib/useModalA11y';
-import { accountPlatform } from '../types';
+import { accountPlatform, PLATFORM_LABEL } from '../types';
+import { quotaReasonLabel } from '../lib/quota';
 import type { Account, AccountRuntimeState, AppSettings, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
 
 interface SettingsModalProps {
@@ -113,6 +114,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [poolBusy, setPoolBusy] = useState('');
   const [poolResults, setPoolResults] = useState<Record<string, ProxyTestResult>>({});
   const [onlyEmptyProxy, setOnlyEmptyProxy] = useState(true);
+  const [quotaRefreshing, setQuotaRefreshing] = useState<Record<string, boolean>>({});
   useEffect(() => {
     if (open) {
       setShortcutDraft(settings.globalShortcut);
@@ -1514,6 +1516,62 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="wf-press h-10 px-4 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5">
               <ExternalLink className="w-3.5 h-3.5" /> 意见反馈
             </button>
+          </section>
+          <section data-section="quota-diag" className={`${section === 'update' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5`}>
+            <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">额度探针诊断</h3>
+            <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+              额度只来自账号已登录页面内的真实信号（页面文本 / 平台用量接口），绝不编造。
+              未知时这里显示上次探针的时间、原因、收集到的 payload 数与试过的接口路径；
+              先打开账号确认已登录，再点「重新检测」。
+            </p>
+            {accounts.length === 0 ? (
+              <p className="text-[13px] text-[var(--wf-secondary)] py-2">暂无账号。</p>
+            ) : accounts.map((acct) => {
+              const rt = runtime[acct.id];
+              const diag = rt?.quotaDiag;
+              const label = rt?.quotaLabel ?? acct.quotaLabel;
+              const reason = diag?.reason ?? acct.quotaUnknownReason;
+              const at = diag?.at || acct.quotaCheckedAt;
+              return (
+                <div key={acct.id} className="flex items-start justify-between gap-4 py-2.5 border-t border-[var(--wf-hairline)] first:border-t-0">
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-medium text-[var(--wf-ink)] truncate">
+                      {acct.note?.trim() || acct.name}
+                      <span className="ml-2 text-[12px] font-normal text-[var(--wf-tertiary)]">
+                        {PLATFORM_LABEL[accountPlatform(acct)]}
+                      </span>
+                    </div>
+                    <p className="text-[12px] leading-relaxed text-[var(--wf-secondary)] mt-0.5 break-all">
+                      {label
+                        ? label
+                        : `额度未知·${quotaReasonLabel(reason)}`}
+                      {at ? ` · 上次探针 ${new Date(at).toLocaleString('zh-CN')}` : ' · 尚未探针'}
+                      {diag ? ` · payload ${diag.payloadCount} / 文本行 ${diag.lineCount}` : ''}
+                      {diag?.actionFound != null && accountPlatform(acct) === 'muse'
+                        ? ` · 订阅 action ${diag.actionFound ? '已找到' : '未找到'}`
+                        : ''}
+                      {diag?.detail ? ` · ${diag.detail}` : ''}
+                    </p>
+                    {diag && diag.endpointsTried.length > 0 && (
+                      <p className="text-[11px] leading-relaxed text-[var(--wf-tertiary)] mt-0.5 break-all font-mono">
+                        已试：{diag.endpointsTried.join('  ')}
+                      </p>
+                    )}
+                  </div>
+                  <button type="button"
+                    disabled={Boolean(quotaRefreshing[acct.id])}
+                    onClick={() => {
+                      setQuotaRefreshing((m) => ({ ...m, [acct.id]: true }));
+                      void window.museDesk.refreshQuota(acct.id)
+                        .catch(() => undefined)
+                        .finally(() => setQuotaRefreshing((m) => ({ ...m, [acct.id]: false })));
+                    }}
+                    className="wf-press h-9 px-3.5 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                    {quotaRefreshing[acct.id] ? '检测中…' : '重新检测'}
+                  </button>
+                </div>
+              );
+            })}
           </section>
         </div>
         </div>

@@ -7,6 +7,7 @@ const AccountModal = React.lazy(() =>
 const CommandPalette = React.lazy(() =>
   import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 import { DownloadBar } from './components/DownloadBar';
+import { GoogleBlockBanner } from './components/GoogleBlockBanner';
 import { FindBar } from './components/FindBar';
 import { LockScreen } from './components/LockScreen';
 const SettingsModal = React.lazy(() =>
@@ -78,6 +79,7 @@ export const App: React.FC = () => {
   const [toolboxOpen, setToolboxOpen] = useState(false);
   const [toolboxTab, setToolboxTab] = useState<ToolboxTab>('prompts');
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [dismissedGoogleBlockKey, setDismissedGoogleBlockKey] = useState<string | null>(null);
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -276,6 +278,15 @@ export const App: React.FC = () => {
       }
     });
     const unsubFind = window.museDesk.onFindResult((res) => setFindMatchInfo(res));
+    const unsubGoogleBlock = window.museDesk.onGoogleLoginBlocked((evt) => {
+      // Fresh block: un-dismiss so the alternatives banner shows.
+      setDismissedGoogleBlockKey(null);
+      const snap = snapshotRef.current;
+      const acct = snap?.accounts.find((a) => a.id === evt.accountId);
+      if (acct && snap && snap.activeAccountId !== evt.accountId && !snap.isLocked) {
+        showToast(`「${acct.note?.trim() || acct.name}」Google 登录被拦截，打开该账号查看处理方式`);
+      }
+    });
 
     return () => {
       unsubSnapshot();
@@ -284,6 +295,7 @@ export const App: React.FC = () => {
       unsubAccel();
       unsubContext();
       unsubFind();
+      unsubGoogleBlock();
     };
   }, [handleAccelerator, openModalWithBackdrop]);
 
@@ -415,6 +427,7 @@ export const App: React.FC = () => {
     snapshot?.isMiniMode,
     theaterOpen,
     snapshot?.runtime,
+    dismissedGoogleBlockKey,
   ]);
 
   const focusedAccount = useMemo(() => {
@@ -629,6 +642,36 @@ export const App: React.FC = () => {
             matchInfo={findMatchInfo}
             onClose={() => setFindOpen(false)}
           />
+
+          {focusedAccount && focusedRuntime?.googleLoginBlocked &&
+            dismissedGoogleBlockKey !==
+              `${focusedAccount.id}:${focusedRuntime.googleLoginBlocked.at}` && (
+            <GoogleBlockBanner
+              account={focusedAccount}
+              loginUrl={focusedRuntime.googleLoginBlocked.loginUrl}
+              onEmailLogin={() =>
+                window.museDesk.navigate(
+                  focusedRuntime.googleLoginBlocked!.loginUrl,
+                  focusedAccount.id
+                )
+              }
+              onSystemBrowserLogin={() => {
+                window.museDesk.openExternal(
+                  focusedRuntime.googleLoginBlocked!.loginUrl
+                );
+                showToast('已在系统浏览器打开登录页；登录后复制 Cookie，回到这里点「Cookie 导入」');
+              }}
+              onCookieImport={() => {
+                setEditingAccount(focusedAccount);
+                void openModalWithBackdrop(() => setAccountModalOpen(true));
+              }}
+              onDismiss={() =>
+                setDismissedGoogleBlockKey(
+                  `${focusedAccount.id}:${focusedRuntime.googleLoginBlocked!.at}`
+                )
+              }
+            />
+          )}
 
           <StagePlaceholder
             accounts={snapshot.accounts}

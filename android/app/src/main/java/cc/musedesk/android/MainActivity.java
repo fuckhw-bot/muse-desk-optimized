@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.8.9";
+    private static final String APP_VERSION = "1.9.0";
 
     static final class Account {
         String id;
@@ -190,6 +190,11 @@ public class MainActivity extends Activity {
         String quotaText = "";         // in-page quota signal, "" = unknown (never fabricated)
         String quotaResetText = "";
         long quotaCheckedAt;
+        // 1.9.0 quota diagnostics: why the last probe did/didn't find
+        // a label (QuotaProbe reason/source codes) + probe counts.
+        String quotaReason = "";
+        String quotaSource = "";
+        String quotaDetail = "";
         int unread;                    // new-reply count while not viewing this account
         // 1.8.7 login-state sync: per-account opt-in (flag syncs with the
         // account) + local last-synced time. Cookies themselves are never
@@ -288,6 +293,12 @@ public class MainActivity extends Activity {
     private boolean appForeground = true;
     private final Map<String, Long> lastReplyNotifyAt = new HashMap<>();
     private final Map<String, Long> lastQuotaCheckAt = new HashMap<>();
+    private final Map<String, Integer> quotaAttempts = new HashMap<>();
+    private final Map<String, Runnable> quotaRetryTasks = new HashMap<>();
+    // Google block dialog cooldown per account (page reloads / SPA
+    // history updates must not stack the same dialog).
+    private final Map<String, Long> lastGoogleBlockAt = new HashMap<>();
+    private final Map<String, Long> lastGoogleBlockProbeAt = new HashMap<>();
     private int liveCapOverride;          // group chat temporarily keeps more views live
     private String pendingCustomAvatarId;
     private static final int REQ_CUSTOM_AVATAR = 73;
@@ -2017,6 +2028,9 @@ public class MainActivity extends Activity {
                                 .setNegativeButton("取消", null).show()),
                 meCell(R.drawable.ic_folder, TEAL, "缓存与数据占用", storageVal, v ->
                         storageMenu(storageVal)),
+                meCell(R.drawable.ic_health, ACCENT, "额度检测诊断",
+                        label(quotaDiagnosticsSummary(), 14, SECONDARY, false),
+                        v -> showQuotaDiagnostics()),
         }));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_update, CORAL, "检查更新",
@@ -2298,7 +2312,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         dialog()
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -4244,27 +4258,31 @@ public class MainActivity extends Activity {
         try {
             if (WebViewFeature.isFeatureSupported(
                     WebViewFeature.USER_AGENT_METADATA)) {
-                String major = WebCompat.chromeMajor(defaultUa);
                 String full = WebCompat.chromeVersion(defaultUa);
                 List<UserAgentMetadata.BrandVersion> brands = new ArrayList<>();
-                brands.add(new UserAgentMetadata.BrandVersion.Builder()
-                        .setBrand("Not?A_Brand")
-                        .setMajorVersion("99").setFullVersion("99.0.0.0")
-                        .build());
-                brands.add(new UserAgentMetadata.BrandVersion.Builder()
-                        .setBrand("Chromium")
-                        .setMajorVersion(major).setFullVersion(full)
-                        .build());
+                for (String[] b : WebCompat.brands(defaultUa)) {
+                    brands.add(new UserAgentMetadata.BrandVersion.Builder()
+                            .setBrand(b[0])
+                            .setMajorVersion(b[1]).setFullVersion(b[2])
+                            .build());
+                }
                 UserAgentMetadata.Builder meta =
                         new UserAgentMetadata.Builder()
                                 .setBrandVersionList(brands)
-                                .setFullVersion(full);
+                                .setFullVersion(full)
+                                .setWow64(false);
                 if (account.desktopUa) {
+                    // Matches the X11; Linux x86_64 UA segment.
                     meta.setPlatform("Linux").setPlatformVersion("")
+                            .setArchitecture("x86").setBitness(64)
                             .setModel("").setMobile(false);
                 } else {
+                    // Real Chrome on Android: arch/bitness hints are
+                    // empty, platform version is "14.0.0"-shaped.
                     meta.setPlatform("Android")
-                            .setPlatformVersion(Build.VERSION.RELEASE)
+                            .setPlatformVersion(WebCompat.platformVersion(
+                                    Build.VERSION.RELEASE))
+                            .setArchitecture("").setBitness(0)
                             .setModel(Build.MODEL == null ? "" : Build.MODEL)
                             .setMobile(true);
                 }
@@ -4428,72 +4446,312 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ quota
 
     private String quotaSubtitle(Account a) {
-        if (a.quotaText != null && !a.quotaText.trim().isEmpty()) {
-            if (a.quotaCheckedAt > 0 && System.currentTimeMillis()
-                    - a.quotaCheckedAt > 24L * 3600 * 1000) {
-                return "额度未知 · 上次检测已过期，打开账号后更新";
-            }
-            String q = a.quotaText.trim();
-            if (a.quotaResetText != null && !a.quotaResetText.trim().isEmpty()
-                    && !q.contains(a.quotaResetText.trim())) {
-                q += " · " + a.quotaResetText.trim();
-            }
-            return q;
-        }
-        return "额度未知 · 打开账号后检测";
+        return QuotaProbe.subtitle(a.quotaText, a.quotaResetText,
+                a.quotaReason, a.quotaCheckedAt, System.currentTimeMillis());
     }
 
-    /**
-     * In-page quota extraction on account open: scan visible text lines
-     * for quota/usage/reset signals. Only stored when a real signal
-     * (with a number/time) is found — never fabricated.
-     */
-    /**
-     * Quota probe inside the account's logged-in page. Muse quota is
-     * NOT on the chat page — Settings>General>Usage via
-     * fetchSubscriptionAction (percentUsed/resetsAt/topupLabel); probe
-     * also scans visible text, storage, usage-like endpoints. Label
-     * only from explicit signals; cached with timestamp.
-     */
-    private static final String QUOTA_PROBE_JS = "(async () => {\n  const lines = [], payloads = [], seen = new Set();\n  const pushLine = (t) => { t = String(t||'').replace(/\\s+/g,' ').trim();\n    if (t.length<4||t.length>90||seen.has(t)||!/\\d/.test(t)) return;\n    if (!/(\u5269\u4f59|\u989d\u5ea6|\u7528\u91cf|\u914d\u989d|\u9650\u989d|\u53ef\u7528|\u5df2\u7528|quota|usage|remaining|limit|resets?|\u91cd\u7f6e|\u6062\u590d|weekly|additional tokens|tokens? left)/i.test(t)) return;\n    seen.add(t); if (lines.length<80) lines.push(t); };\n  try { const raw=(document.body?document.body.innerText:'').split(/\\n+/)\n      .map(x=>x.replace(/\\s+/g,' ').trim()).filter(Boolean);\n    raw.forEach(pushLine);\n    for(let i=0;i+1<raw.length;i++) pushLine(raw[i]+' '+raw[i+1]); } catch(e){}\n  const scan = (s) => { if (s && s.length<=200000 &&\n    /(percentUsed|usedPercent|remainingPercent|resetsAt|topupLabel|quota|usage)/i.test(s))\n    payloads.push(s.slice(0,20000)); };\n  try { for (const st of [localStorage,sessionStorage])\n    for (let i=0;i<st.length&&i<200;i++){ const k=st.key(i);\n      if(k&&/(usage|quota|subscription|billing|entitlement|plan)/i.test(k)) scan(st.getItem(k)); } } catch(e){}\n  const fetchText = async (url,init) => { try {\n      const ctl=new AbortController(); const t=setTimeout(()=>ctl.abort(),5000);\n      const r=await fetch(url,Object.assign({credentials:'include',signal:ctl.signal},init||{}));\n      clearTimeout(t); if(!r.ok) return '';\n      const ct=r.headers.get('content-type')||'';\n      if(!/(json|text|flight|x-component)/i.test(ct)) return '';\n      return (await r.text()).slice(0,60000); } catch(e){ return ''; } };\n  try { const urls=new Set();\n    performance.getEntriesByType('resource').forEach(e=>{ try{ const u=new URL(e.name);\n      if(u.origin===location.origin&&/(usage|subscription|quota|billing|entitlement)/i.test(u.pathname))\n        urls.add(u.pathname+u.search); }catch(err){} });\n    ['/api/usage','/api/account/usage','/api/subscription','/api/me/usage','/api/user/usage','/api/billing/usage','/api/quota','/api/entitlements'].forEach(p=>urls.add(p));\n    for (const u of Array.from(urls).slice(0,10)) { scan(await fetchText(u));\n      if (payloads.length>=4) break; } } catch(e){}\n  try { if (/(^|\\.)muse\\.ai$/i.test(location.hostname) && payloads.length===0) {\n      const chunkUrls=new Set();\n      performance.getEntriesByType('resource').forEach(e=>{\n        if(/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name); });\n      document.querySelectorAll('script[src]').forEach(s=>{\n        if(/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src); });\n      let actionId=window.__mhQuotaActionId||''; const chunks=actionId?[]:Array.from(chunkUrls).slice(0,24);\n      for(let i=0;i<chunks.length&&!actionId;i+=8){\n        const texts=await Promise.all(chunks.slice(i,i+8).map(async u=>{\n          try{const r=await fetch(u);return r.ok?(await r.text()).slice(0,262144):'';}catch(e){return '';} }));\n        for(const txt of texts){ if(!txt.includes('fetchSubscriptionAction')) continue;\n          const m=txt.match(/fetchSubscriptionAction[^a-zA-Z0-9]{0,120}?([a-f0-9]{40,64})/)||\n                  txt.match(/([a-f0-9]{40,64})[^a-zA-Z0-9]{0,120}?fetchSubscriptionAction/);\n          if(m){actionId=m[1];break;} } }\n      if(actionId){window.__mhQuotaActionId=actionId; scan(await fetchText(location.pathname,{method:'POST',\n        headers:{'Next-Action':actionId,'Content-Type':'text/plain;charset=UTF-8'},body:'[]'}));}\n  } } catch(e){}\n  // ---- compute label (mirror desktop parseQuotaPayload/Label) ----\n  const fmtReset=(raw)=>{ let d=null; const n=Number(raw);\n    if(isFinite(n)&&n>1e11)d=new Date(n); else if(isFinite(n)&&n>1e9)d=new Date(n*1000);\n    else { const t=Date.parse(raw); if(isFinite(t))d=new Date(t); }\n    if(!d||isNaN(d.getTime()))return '';\n    const wd=['\u5468\u65e5','\u5468\u4e00','\u5468\u4e8c','\u5468\u4e09','\u5468\u56db','\u5468\u4e94','\u5468\u516d'][d.getDay()];\n    const p=v=>String(v).padStart(2,'0');\n    return (d.getMonth()+1)+'\u6708'+d.getDate()+'\u65e5 '+wd+' '+p(d.getHours())+':'+p(d.getMinutes())+' \u91cd\u7f6e'; };\n  for (const text of payloads) {\n    const num=re=>{const m=text.match(re);return m&&isFinite(Number(m[1]))?Number(m[1]):null;};\n    let used=num(/\"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n    const rem=num(/\"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n    if(used==null&&rem!=null)used=100-rem;\n    const rm=text.match(/\"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt)\"\\s*[:=]\\s*\"?([^\",}\\]]+)/i);\n    const top=text.match(/\"topupLabel\"\\s*[:=]\\s*\"([^\"]{2,60})\"/i);\n    if(used!=null&&used>=0&&used<=100){\n      let label='\u5269\u4f59 '+Math.max(0,Math.min(100,Math.round(100-used)))+'%\uff08\u5df2\u7528 '+Math.round(used)+'%\uff09';\n      const rs=rm?fmtReset(rm[1].trim()):''; if(rs)label+=' \u00b7 '+rs;\n      if(top)label+=' \u00b7 \u9644\u52a0 '+top[1];\n      return label.slice(0,72); }\n    if(top) return ('\u9644\u52a0\u989d\u5ea6 '+top[1]).slice(0,64);\n  }\n  const cand=lines.filter(l=>!/(\u5347\u7ea7|\u5f00\u901a|\u8d2d\u4e70|pricing|upgrade to|subscribe now)/i.test(l));\n  if(!cand.length) return '';\n  const score=l=>(/(\u5269\u4f59|remaining|tokens? left)/i.test(l)?4:0)+\n    (/(\u7528\u91cf|\u989d\u5ea6|usage|quota|weekly|% used|\u5df2\u7528)/i.test(l)?3:0)+\n    (/(\u91cd\u7f6e|resets?)/i.test(l)?2:0)+(/%|tokens?|credits?/i.test(l)?1:0);\n  cand.sort((a,b)=>score(b)-score(a)||a.length-b.length);\n  let best=cand[0];\n  if(!/(\u91cd\u7f6e|resets?)/i.test(best)){ const r=cand.find(l=>l!==best&&/(\u91cd\u7f6e|resets?)/i.test(l));\n    if(r)best=(best+' \u00b7 '+r).slice(0,64); }\n  return best;\n})().then(label=>{try{AiProBridge.quotaResult(label||'');}catch(e){}})\n  .catch(()=>{try{AiProBridge.quotaResult('');}catch(e){}});\n";
+    /** Record a probe verdict; persists + refreshes only on change. */
+    private void recordQuotaReason(Account a, String reason) {
+        String r = QuotaProbe.sanitizeReason(reason);
+        if (r.equals(a.quotaReason)) return;
+        a.quotaReason = r;
+        saveAccounts();
+        refreshAll();
+    }
 
     private void extractQuota(Account a) {
-        WebView w = liveViews.get(a.id);
-        if (w == null || isLoginUrl(a, w.getUrl()) || !onAccountHost(a)) return;
-        // Heavy in-page probe: only for the account being viewed
-        // (background restore/page-finish used to trigger it too),
-        // at most every 15 minutes.
-        if (!inWebView || !a.id.equals(activeId)) return;
-        long now = System.currentTimeMillis();
-        Long last = lastQuotaCheckAt.get(a.id);
-        if (last != null && now - last < 900_000) return;
-        lastQuotaCheckAt.put(a.id, now);
-        w.evaluateJavascript(QUOTA_PROBE_JS, null);
+        extractQuotaAttempt(a, 0, false);
     }
 
-    private void onQuotaResult(String accountId, String label) {
+    /**
+     * Quota probe inside the account's logged-in page (QuotaProbe:
+     * desktop-parity signals + platform endpoints). Heavy probe: only
+     * for the account being viewed, at most every 15 minutes; a
+     * no-signal/error verdict retries twice (8s/20s) because SPA
+     * usage data often lands after first paint. Login/off-host pages
+     * record their precise reason instead of probing.
+     */
+    private void extractQuotaAttempt(Account a, int attempt, boolean force) {
+        WebView w = liveViews.get(a.id);
+        if (w == null || !inWebView || !a.id.equals(activeId)) return;
+        if (isLoginUrl(a, w.getUrl())) {
+            recordQuotaReason(a, QuotaProbe.NOT_LOGGED_IN);
+            return;
+        }
+        if (!onAccountHost(a)) {
+            recordQuotaReason(a, QuotaProbe.OFF_HOST);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!force && attempt == 0) {
+            Long last = lastQuotaCheckAt.get(a.id);
+            if (last != null && now - last < 900_000) return;
+            lastQuotaCheckAt.put(a.id, now);
+            quotaAttempts.put(a.id, 0);
+        }
+        quotaAttempts.put(a.id, attempt);
+        w.evaluateJavascript(QuotaProbe.probeScript(a.platform), null);
+    }
+
+    private void scheduleQuotaRetry(Account a, String reason) {
+        int attempt = quotaAttempts.getOrDefault(a.id, 0);
+        if (!QuotaProbe.shouldRetry(reason, attempt)) return;
+        Runnable old = quotaRetryTasks.remove(a.id);
+        if (old != null) uiHandler.removeCallbacks(old);
+        Runnable task = () -> {
+            quotaRetryTasks.remove(a.id);
+            // Still viewing this account? extractQuotaAttempt re-checks
+            // login/host; a background account never probes.
+            extractQuotaAttempt(a, attempt + 1, true);
+        };
+        quotaRetryTasks.put(a.id, task);
+        uiHandler.postDelayed(task, QuotaProbe.retryDelayMs(attempt));
+    }
+
+    private void onQuotaResult(String accountId, String payload) {
         Account a = findAccount(accountId);
         if (a == null || !onAccountHost(a)) return;
-        if (label != null && label.length() > 160) {
-            label = label.substring(0, 160);
+        String label = "";
+        String reason = QuotaProbe.NO_SIGNAL;
+        String source = "";
+        String detail = "";
+        try {
+            JSONObject o = payload != null && payload.trim().startsWith("{")
+                    ? new JSONObject(payload) : null;
+            if (o != null) {
+                label = o.optString("label", "");
+                reason = QuotaProbe.sanitizeReason(
+                        o.optString("reason", QuotaProbe.NO_SIGNAL));
+                source = o.optString("source", "");
+                int tried = Math.max(0, o.optInt("tried", 0));
+                int ok = Math.max(0, o.optInt("ok", 0));
+                int lines = Math.max(0, o.optInt("lines", 0));
+                int payloads = Math.max(0, o.optInt("payloads", 0));
+                detail = "尝试接口 " + tried + " 个，响应 " + ok
+                        + " 个，页面信号 " + lines + " 条，用量数据 "
+                        + payloads + " 份";
+            } else if (payload != null) {
+                label = payload; // legacy bare-label bridge payload
+                reason = label.trim().isEmpty()
+                        ? QuotaProbe.NO_SIGNAL : QuotaProbe.OK;
+            }
+        } catch (Exception e) {
+            reason = QuotaProbe.PROBE_ERROR;
         }
-        if (label != null) label = label.replaceAll("[\\r\\n\\t]+", " ");
+        if (label.length() > 160) label = label.substring(0, 160);
+        label = label.replaceAll("[\\r\\n\\t]+", " ").trim();
+        boolean found = !label.isEmpty() && label.matches(".*\\d.*");
         a.quotaCheckedAt = System.currentTimeMillis();
-        if (label != null && !label.trim().isEmpty()
-                && label.matches(".*\\d.*")) {
-            String q = label.trim();
+        a.quotaReason = found ? QuotaProbe.OK
+                : (QuotaProbe.OK.equals(reason)
+                                || QuotaProbe.NEVER.equals(reason)
+                        ? QuotaProbe.NO_SIGNAL : reason);
+        a.quotaSource = found ? source : "";
+        a.quotaDetail = detail;
+        if (found) {
             // Split reset tail for the detail view; subtitle rejoins.
-            int cut = q.indexOf(" · ");
-            if (cut > 0 && q.substring(cut).contains("重置")) {
-                a.quotaText = q.substring(0, cut);
-                a.quotaResetText = q.substring(cut + 3);
+            int cut = label.indexOf(" · ");
+            if (cut > 0 && label.substring(cut).contains("重置")) {
+                a.quotaText = label.substring(0, cut);
+                a.quotaResetText = label.substring(cut + 3);
             } else {
-                a.quotaText = q;
+                a.quotaText = label;
                 a.quotaResetText = "";
             }
+            Runnable pending = quotaRetryTasks.remove(a.id);
+            if (pending != null) uiHandler.removeCallbacks(pending);
         }
         saveAccounts();
         refreshAll();
+        if (!found) scheduleQuotaRetry(a, a.quotaReason);
+    }
+
+    /** 我页「额度检测诊断」cell value: coverage + freshest check. */
+    private String quotaDiagnosticsSummary() {
+        if (accounts.isEmpty()) return "暂无账号";
+        int found = 0;
+        long latest = 0;
+        for (Account a : accounts) {
+            if (a.quotaText != null && !a.quotaText.trim().isEmpty()
+                    && QuotaProbe.OK.equals(a.quotaReason)) found++;
+            latest = Math.max(latest, a.quotaCheckedAt);
+        }
+        String when = latest > 0
+                ? " · 最近 " + new SimpleDateFormat("MM-dd HH:mm",
+                        Locale.ROOT).format(new Date(latest))
+                : " · 尚未检测";
+        return found + "/" + accounts.size() + " 已检出" + when;
+    }
+
+    /** Per-account last probe result/reason; re-probe the open one. */
+    private void showQuotaDiagnostics() {
+        if (accounts.isEmpty()) {
+            emptyDialog("额度检测诊断", "还没有账号。添加账号并登录后，"
+                    + "打开对话会自动检测额度。", null, null);
+            return;
+        }
+        StringBuilder sb = new StringBuilder(
+                "额度只来自账号已登录页面里的真实信号（用量接口/页面文本），"
+                + "检不出时显示原因，绝不编造。\n");
+        for (Account a : accounts) {
+            String when = a.quotaCheckedAt > 0
+                    ? new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
+                            .format(new Date(a.quotaCheckedAt)) : "";
+            sb.append("\n· ").append(displayName(a))
+              .append("（").append(a.platformLabel()).append("）：")
+              .append(QuotaProbe.diagnosticsLine(a.quotaText,
+                      a.quotaResetText, a.quotaReason, a.quotaSource,
+                      a.quotaDetail, when))
+              .append("\n");
+        }
+        Account active = findAccount(activeId);
+        AlertDialog.Builder b = dialog().setTitle("额度检测诊断")
+                .setMessage(sb.toString())
+                .setNegativeButton("关闭", null);
+        if (active != null && inWebView && liveViews.containsKey(active.id)) {
+            b.setPositiveButton("重新检测当前账号", (d, w) -> {
+                lastQuotaCheckAt.remove(active.id);
+                extractQuotaAttempt(active, 0, true);
+                toast("正在重新检测「" + displayName(active) + "」额度…");
+            });
+        } else {
+            sb.append("\n打开某个账号的对话后会自动检测（每 15 分钟至多一次，"
+                    + "检不出会自动重试两次）。");
+            b.setMessage(sb.toString());
+        }
+        b.show();
+    }
+
+    // ------------------------------------------- Google 登录被拦截
+
+    /** JS -> Java: Google block-page probe (title/text only). */
+    private final class GoogleBlockBridge {
+        private final String accountId;
+        private final WebView view;
+        private final boolean popup;
+        GoogleBlockBridge(String accountId, WebView view, boolean popup) {
+            this.accountId = accountId;
+            this.view = view;
+            this.popup = popup;
+        }
+        @JavascriptInterface
+        public void googleBlockResult(String url, String title, String text) {
+            uiHandler.post(() -> onGoogleBlockProbe(
+                    accountId, view, popup, url, title, text));
+        }
+    }
+
+    /**
+     * After a page finishes on the Google auth host, probe for the
+     * disallowed_useragent block page. Normal Google sign-in pages
+     * never match (WebCompat.googleBlockReason needs a block phrase).
+     */
+    private void maybeGoogleBlockProbe(WebView view, String url,
+                                       Account account, boolean popup) {
+        if (view == null || account == null) return;
+        if (!WebCompat.isGoogleAuthHost(WebCompat.hostOf(url))
+                && (url == null
+                        || !url.toLowerCase(Locale.ROOT)
+                                .contains("disallowed_useragent"))) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Long lastProbe = lastGoogleBlockProbeAt.get(account.id);
+        if (lastProbe != null && now - lastProbe < 5_000) return;
+        lastGoogleBlockProbeAt.put(account.id, now);
+        view.evaluateJavascript(WebCompat.GOOGLE_BLOCK_PROBE_JS, null);
+    }
+
+    private void onGoogleBlockProbe(String accountId, WebView view,
+                                    boolean popup, String url,
+                                    String title, String text) {
+        Account a = findAccount(accountId);
+        if (a == null || !activityAlive() || !inWebView
+                || !accountId.equals(activeId)) return;
+        if (WebCompat.googleBlockReason(url, title, text) == null) return;
+        long now = System.currentTimeMillis();
+        Long last = lastGoogleBlockAt.get(accountId);
+        if (last != null && now - last < 60_000) return;
+        lastGoogleBlockAt.put(accountId, now);
+        showGoogleBlockDialog(a, view, popup);
+    }
+
+    /**
+     * Google refuses embedded-WebView sign-in (disallowed_useragent):
+     * offer the three working alternatives instead of leaving the
+     * user on Google's dead-end page.
+     */
+    private void showGoogleBlockDialog(Account a, WebView view,
+                                       boolean popup) {
+        boolean gemini = "gemini".equals(a.platform);
+        String message = "Google 不允许在应用内嵌窗口里完成 Google 登录"
+                + "（disallowed_useragent /「此浏览器或应用可能不安全」），"
+                + "这不是密码错误，重复尝试也不会通过。\n\n"
+                + (gemini
+                        ? "Gemini 只能用 Google 账号登录，没有邮箱密码入口，"
+                                + "请用系统浏览器登录后导入 Cookie。"
+                        : "改用「" + a.platformLabel()
+                                + "」的邮箱密码登录最省事；"
+                                + "或在系统浏览器登录后导入 Cookie。");
+        dialog().setTitle("Google 登录被拦截 · " + displayName(a))
+                .setMessage(message)
+                .setItems(new String[]{
+                        "邮箱密码登录" + (gemini ? "（Gemini 不支持）" : "（推荐）"),
+                        "系统浏览器登录",
+                        "Cookie 导入登录",
+                        "留在当前页"}, (d, which) -> {
+                    if (which == 3) return;
+                    if (popup && view != null) closePopupOverlay(view);
+                    if (which == 0) {
+                        if (gemini) {
+                            toast("Gemini 没有邮箱登录，请用系统浏览器 + Cookie 导入");
+                        }
+                        WebView main = liveViews.get(a.id);
+                        if (main != null) main.loadUrl(a.homeUrl());
+                        else showAccount(a.id);
+                    } else if (which == 1) {
+                        showSystemBrowserGuidance(a);
+                    } else {
+                        promptCookieImport(a);
+                    }
+                })
+                .show();
+    }
+
+    /**
+     * System-browser login does NOT transfer into the app by itself
+     * (per-account isolation): explain the Cookie-import bridge, then
+     * open the platform URL in the system browser.
+     */
+    private void showSystemBrowserGuidance(Account a) {
+        dialog().setTitle("系统浏览器登录 · " + a.platformLabel())
+                .setMessage("1. 点「打开系统浏览器」，在浏览器里登录「"
+                        + a.platformLabel() + "」。\n"
+                        + "2. 登录后复制该站点的 Cookie 请求头"
+                        + "（浏览器开发者工具 → 网络 → 任一请求 → "
+                        + "Cookie，或 Cookie 导出扩展）。\n"
+                        + "3. 回 AI Pro，长按该账号 →「导入 Cookie 登录」粘贴，"
+                        + "登录态只写入这个账号的隔离配置。\n\n"
+                        + "注意：只在系统浏览器登录不会自动同步到应用内，"
+                        + "必须完成第 2、3 步；Cookie 等同密码，只从你自己的"
+                        + "浏览器复制，不要发给任何人。")
+                .setPositiveButton("打开系统浏览器", (d, w) -> {
+                    String url = a.homeUrl();
+                    if (!url.startsWith("https://")
+                            && !url.startsWith("http://")) {
+                        toast("该账号网址无法在系统浏览器打开");
+                        return;
+                    }
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW,
+                                Uri.parse(url)));
+                    } catch (Exception e) {
+                        toast("没有可用的系统浏览器");
+                    }
+                })
+                .setNeutralButton("Cookie 导入", (d, w) -> promptCookieImport(a))
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     // ---------------------------------------------------------- 群聊
@@ -6795,6 +7053,9 @@ public class MainActivity extends Activity {
         // New-reply bridge: page script reports assistant-reply activity;
         // bound to THIS account, only bumps its unread count.
         w.addJavascriptInterface(new ReplyBridge(account.id), "AiProBridge");
+        w.addJavascriptInterface(
+                new GoogleBlockBridge(account.id, w, false),
+                "AiProBlockBridge");
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 ProfileStore.getInstance().getOrCreateProfile(profileName(account))
@@ -6829,6 +7090,7 @@ public class MainActivity extends Activity {
                 // fetch waits for a logged_in verdict (guest pages share
                 // the app URL, so URL alone never proves login).
                 view.evaluateJavascript(REPLY_WATCH_SCRIPT, null);
+                maybeGoogleBlockProbe(view, url, account, false);
                 if (isLoginUrl(account, url)) applyNotLoggedIn(account);
                 else {
                     scheduleProfileSync(account);
@@ -6842,6 +7104,7 @@ public class MainActivity extends Activity {
                     boolean isReload) {
                 super.doUpdateVisitedHistory(view, url, isReload);
                 injectDarkCss(view); // SPA route swaps can drop the style
+                maybeGoogleBlockProbe(view, url, account, false);
                 persistLiveSession();
                 // SPA login transition (login page -> app page, no reload).
                 if (isLoginUrl(account, url)) applyNotLoggedIn(account);
@@ -7067,6 +7330,9 @@ public class MainActivity extends Activity {
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(popup, true);
         } catch (Exception ignored) { }
+        popup.addJavascriptInterface(
+                new GoogleBlockBridge(account.id, popup, true),
+                "AiProBlockBridge");
         popup.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v,
@@ -7084,6 +7350,7 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView v, String url) {
                 super.onPageFinished(v, url);
                 injectDarkCss(v);
+                maybeGoogleBlockProbe(v, url, account, true);
                 try { cookieManagerFor(account).flush(); }
                 catch (Exception ignored) { }
             }
@@ -7644,11 +7911,14 @@ public class MainActivity extends Activity {
                 + "\n提醒：" + (a.reminderAt > System.currentTimeMillis()
                         ? new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
                                 .format(new Date(a.reminderAt)) : "无");
-        msg += "\n额度：" + quotaSubtitle(a)
-                + (a.quotaCheckedAt > 0
-                        ? "（检测于 " + new SimpleDateFormat("MM-dd HH:mm",
-                                Locale.ROOT).format(new Date(a.quotaCheckedAt)) + "）"
-                        : "")
+        msg += "\n额度：" + QuotaProbe.diagnosticsLine(a.quotaText,
+                        a.quotaResetText, a.quotaReason, a.quotaSource,
+                        a.quotaDetail,
+                        a.quotaCheckedAt > 0
+                                ? new SimpleDateFormat("MM-dd HH:mm",
+                                        Locale.ROOT).format(
+                                                new Date(a.quotaCheckedAt))
+                                : "")
                 + "\n自定义形象："
                 + ((a.customName != null && !a.customName.isEmpty())
                         || (a.customAvatarFile != null
@@ -7875,6 +8145,10 @@ public class MainActivity extends Activity {
         a.quotaText = o.optString("quotaText", "");
         a.quotaResetText = o.optString("quotaResetText", "");
         a.quotaCheckedAt = o.optLong("quotaCheckedAt", 0);
+        a.quotaReason = QuotaProbe.sanitizeReason(
+                o.optString("quotaReason", QuotaProbe.NEVER));
+        a.quotaSource = o.optString("quotaSource", "");
+        a.quotaDetail = o.optString("quotaDetail", "");
         a.unread = Math.max(0, o.optInt("unread", 0));
         a.syncLoginState = o.optBoolean("syncLoginState", false);
         a.sessionLastSyncedAt = o.optLong("sessionLastSyncedAt", 0);
@@ -8747,6 +9021,12 @@ public class MainActivity extends Activity {
                         .put("quotaResetText",
                                 a.quotaResetText == null ? "" : a.quotaResetText)
                         .put("quotaCheckedAt", a.quotaCheckedAt)
+                        .put("quotaReason",
+                                a.quotaReason == null ? "" : a.quotaReason)
+                        .put("quotaSource",
+                                a.quotaSource == null ? "" : a.quotaSource)
+                        .put("quotaDetail",
+                                a.quotaDetail == null ? "" : a.quotaDetail)
                         .put("unread", a.unread)
                         .put("syncLoginState", a.syncLoginState)
                         .put("sessionLastSyncedAt", a.sessionLastSyncedAt));

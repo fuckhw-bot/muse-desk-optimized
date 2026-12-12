@@ -386,6 +386,102 @@ public class PureLogicTest {
         check("verification host hark no",
                 WebCompat.isVerificationHost("hark.com"), false);
 
+        // ---- 1.9.0 clean-UA audit + Google block + quota probe ----
+        String oemUa = "Mozilla/5.0 (Linux; Android 13; SM-S918B Build/TP1A; wv; "
+                + "cc.musedesk.android) AppleWebKit/537.36 (KHTML, like Gecko) "
+                + "Version/4.0 Chrome/120.0.6099.43 Mobile Safari/537.36 "
+                + "AiPro/1.9.0";
+        check("oem ua rebuilt clean", WebCompat.mobileUa(oemUa, "13"),
+                "Mozilla/5.0 (Linux; Android 13; SM-S918B Build/TP1A) "
+                + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                + "Chrome/120.0.6099.43 Mobile Safari/537.36");
+        check("clean ua has no markers",
+                WebCompat.hasEmbeddedMarkers(WebCompat.mobileUa(oemUa, "13")),
+                false);
+        check("desktop ua has no markers",
+                WebCompat.hasEmbeddedMarkers(WebCompat.desktopUa(oemUa)), false);
+        check("wv ua flagged", WebCompat.hasEmbeddedMarkers(oemUa), true);
+        check("app token flagged", WebCompat.hasEmbeddedMarkers(
+                WebCompat.mobileUa(wvUa, "14") + " SomeApp/2.0"), true);
+        check("brands include google chrome",
+                WebCompat.brands(wvUa)[1][0], "Google Chrome");
+        check("brands version matches ua",
+                WebCompat.brands(wvUa)[1][2], "131.0.6778.39");
+        check("platform version shape", WebCompat.platformVersion("14"),
+                "14.0.0");
+        check("platform version dotted", WebCompat.platformVersion("14.1"),
+                "14.1.0");
+        check("google auth host",
+                WebCompat.isGoogleAuthHost("accounts.google.com"), true);
+        check("google auth host jp",
+                WebCompat.isGoogleAuthHost("accounts.google.co.jp"), true);
+        check("gemini host not auth",
+                WebCompat.isGoogleAuthHost("gemini.google.com"), false);
+        check("google block zh",
+                WebCompat.googleBlockReason(
+                        "https://accounts.google.com/v3/signin/identifier",
+                        "登录", "此浏览器或应用可能不安全，请尝试使用其他浏览器"),
+                "google_block_page");
+        check("google block disallowed url",
+                WebCompat.googleBlockReason(
+                        "https://accounts.google.com/signin/oauth/error"
+                                + "?authError=disallowed_useragent",
+                        "", ""),
+                "disallowed_useragent");
+        check("normal google login no block",
+                WebCompat.googleBlockReason(
+                        "https://accounts.google.com/v3/signin/identifier",
+                        "登录 - Google 账号", "使用您的 Google 账号登录 邮箱或电话号码"),
+                null);
+        check("block phrase off google host no block",
+                WebCompat.googleBlockReason("https://hark.com/login",
+                        "", "此浏览器或应用可能不安全"),
+                null);
+        check("quota subtitle never",
+                QuotaProbe.subtitle("", "", "", 0, 1000),
+                "额度未知 · 打开账号后检测");
+        check("quota subtitle not logged in",
+                QuotaProbe.subtitle("", "", QuotaProbe.NOT_LOGGED_IN, 5, 1000),
+                "额度未知 · 未登录，登录后检测");
+        check("quota subtitle no signal",
+                QuotaProbe.subtitle("", "", QuotaProbe.NO_SIGNAL, 5, 1000),
+                "额度未知 · 页面未提供额度数据");
+        check("quota subtitle probe error",
+                QuotaProbe.subtitle("", "", QuotaProbe.PROBE_ERROR, 5, 1000),
+                "额度未知 · 检测失败，打开账号后重试");
+        check("quota subtitle label+reset",
+                QuotaProbe.subtitle("剩余 40%", "1月1日 周四 09:00 重置",
+                        QuotaProbe.OK, 1000, 2000),
+                "剩余 40% · 1月1日 周四 09:00 重置");
+        check("quota subtitle stale",
+                QuotaProbe.subtitle("剩余 40%", "", QuotaProbe.OK,
+                        1, QuotaProbe.STALE_MS + 2).contains("已过期"), true);
+        check("quota retry no_signal", QuotaProbe.shouldRetry(
+                QuotaProbe.NO_SIGNAL, 0), true);
+        check("quota retry bounded", QuotaProbe.shouldRetry(
+                QuotaProbe.NO_SIGNAL, QuotaProbe.MAX_ATTEMPTS - 1), false);
+        check("quota no retry when ok",
+                QuotaProbe.shouldRetry(QuotaProbe.OK, 0), false);
+        check("quota endpoints chatgpt platform first",
+                QuotaProbe.endpointsFor("chatgpt")[0], "/backend-api/me");
+        check("quota endpoints include desktop generic",
+                java.util.Arrays.asList(QuotaProbe.endpointsFor("claude"))
+                        .contains("/api/usage"), true);
+        check("quota endpoints gemini none",
+                QuotaProbe.endpointsFor("gemini").length, 0);
+        check("quota script reports diag",
+                QuotaProbe.probeScript("muse").contains("AiProBridge.quotaResult")
+                        && QuotaProbe.probeScript("muse")
+                                .contains("fetchSubscriptionAction"), true);
+        check("quota diagnostics no signal",
+                QuotaProbe.diagnosticsLine("", "", QuotaProbe.NO_SIGNAL,
+                        "", "尝试接口 10 个", "12-13 03:00"),
+                "未检出（页面未提供额度数据） · 尝试接口 10 个 · 检测于 12-13 03:00");
+        check("quota diagnostics ok source",
+                QuotaProbe.diagnosticsLine("剩余 40%", "",
+                        QuotaProbe.OK, "subscription", "", ""),
+                "剩余 40%（来源：订阅用量接口）");
+
         // ---- 1.8.9 QA regressions ----
         check("zoom below range steps in", Features18.zoomStep(0, 1), 75);
         check("zoom below range down stays", Features18.zoomStep(60, -1), 75);

@@ -1,4 +1,7 @@
 import type { PromptTemplate } from './lib/features';
+import type { QuotaDiagnostics, QuotaReason } from './lib/quota';
+
+export type { QuotaDiagnostics, QuotaReason };
 
 export type AccentColorKey =
   | 'iris'
@@ -186,6 +189,8 @@ export interface Account {
   /** Cached quota label from logged-in page probe (never fabricated). */
   quotaLabel?: string;
   quotaCheckedAt?: number;
+  /** Local-only: why the last quota probe found nothing (subtitle). */
+  quotaUnknownReason?: QuotaReason;
   createdAt: number;
 }
 
@@ -220,6 +225,11 @@ export interface AccountRuntimeState {
   /** Quota/reset label from explicit in-page text; absent = unknown. */
   quotaLabel?: string;
   quotaCheckedAt?: number;
+  /** Last quota probe diagnostics (reason/counts/endpoints tried). */
+  quotaDiag?: QuotaDiagnostics;
+  /** Google sign-in block page detected in this account's view/popup;
+   *  renderer shows the alternatives banner until navigation away. */
+  googleLoginBlocked?: { at: number; loginUrl: string };
   lastActiveAt: number;
   tabs: AccountTab[];
   activeTabId: string | null;
@@ -454,6 +464,14 @@ export type AcceleratorCommand =
   | { type: 'lock-app' }
   | { type: 'toggle-mini' };
 
+/** Google sign-in block detected in an account view/popup. */
+export interface GoogleBlockEvent {
+  accountId: string;
+  platform: AccountPlatform;
+  loginUrl: string;
+  at: number;
+}
+
 export interface ContextActionEvent {
   action: 'edit' | 'new-account' | 'open-settings' | 'check-updates';
   accountId?: string;
@@ -472,6 +490,8 @@ export interface MuseDeskAPI {
   syncAccountProfile: (accountId: string, resetCustom?: boolean) => Promise<{ name?: string; avatarUrl?: string } | null>;
   importAccountCookies: (accountId: string, cookieText: string) => Promise<{ ok: boolean; count?: number; skipped?: number; error?: string }>;
   checkAllLoginStatus: () => Promise<LoginCheckResult>;
+  /** Force a quota probe now (settings diagnostics 重新检测). */
+  refreshQuota: (accountId: string) => Promise<void>;
 
   addNote: (draft: NoteDraft) => Promise<NoteItem>;
   updateNote: (id: string, patch: Partial<NoteItem>) => Promise<void>;
@@ -589,6 +609,7 @@ export interface MuseDeskAPI {
   onContextAction: (cb: (evt: ContextActionEvent) => void) => () => void;
   onFindResult: (cb: (res: { activeMatchOrdinal: number; matches: number }) => void) => () => void;
   onUpdateState: (cb: (state: UpdateState) => void) => () => void;
+  onGoogleLoginBlocked: (cb: (evt: GoogleBlockEvent) => void) => () => void;
 }
 
 declare global {

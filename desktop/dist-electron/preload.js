@@ -20,6 +20,7 @@ var api = {
   syncAccountProfile: (accountId, resetCustom) => import_electron.ipcRenderer.invoke("account:sync-profile", accountId, resetCustom),
   importAccountCookies: (accountId, cookieText) => import_electron.ipcRenderer.invoke("account:import-cookies", accountId, cookieText),
   checkAllLoginStatus: () => import_electron.ipcRenderer.invoke("account:check-login-status"),
+  refreshQuota: (accountId) => import_electron.ipcRenderer.invoke("account:refresh-quota", accountId),
   addNote: (draft) => import_electron.ipcRenderer.invoke("notes:add", draft),
   updateNote: (id, patch) => import_electron.ipcRenderer.invoke("notes:update", id, patch),
   deleteNote: (id) => import_electron.ipcRenderer.invoke("notes:delete", id),
@@ -105,7 +106,8 @@ var api = {
   onAccelerator: (cb) => subscribe("app:accelerator", cb),
   onContextAction: (cb) => subscribe("context:action", cb),
   onFindResult: (cb) => subscribe("find:result", cb),
-  onUpdateState: (cb) => subscribe("update:state", cb)
+  onUpdateState: (cb) => subscribe("update:state", cb),
+  onGoogleLoginBlocked: (cb) => subscribe("auth:google-blocked", cb)
 };
 import_electron.contextBridge.exposeInMainWorld("museDesk", api);
 //# sourceMappingURL=preload.js.map
