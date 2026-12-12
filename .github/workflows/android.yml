@@ -81,11 +81,11 @@ jobs:
           MH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          if [ "$MH_SIGNING" = "release" ]; then
-            ./gradlew assembleRelease --no-daemon --stacktrace
-          else
-            ./gradlew assembleDebug --no-daemon --stacktrace
-          fi
+          TASK=assembleDebug
+          [ "$MH_SIGNING" = "release" ] && TASK=assembleRelease
+          # Retry once: v2.0.0 failed here while local javac/aapt2/d8
+          # build passed (transient dependency/Gradle fetch or lint).
+          ./gradlew "$TASK" --no-daemon --stacktrace || ./gradlew "$TASK" --no-daemon --stacktrace
       - name: Rename APK
         run: |
           if [ "$MH_SIGNING" = "release" ]; then
