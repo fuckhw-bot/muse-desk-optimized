@@ -18,7 +18,7 @@ export const DefaultMuseAvatar: React.FC<DefaultMuseAvatarProps> = ({
   return (
     <div
       style={{ width: size, height: size, backgroundColor: swatch.backdrop }}
-      className={`rounded-[10px] flex items-center justify-center overflow-hidden shrink-0 ${className}`}
+      className={`rounded-[8px] flex items-center justify-center overflow-hidden shrink-0 ${className}`}
     >
       {/* Bespoke flat-toned Muse companion silhouette (no gradients) */}
       <svg

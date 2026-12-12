@@ -7,9 +7,14 @@ import {
   Download,
   ExternalLink,
   FolderArchive,
+  Gauge,
+  Info,
   Lock,
   MoonStar,
+  Network,
+  Palette,
   RefreshCw,
+  SlidersHorizontal,
   Upload,
   X,
 } from 'lucide-react';
@@ -104,14 +109,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [open, section]);
   useEffect(() => { if (open) setSection(initialSection); }, [open, initialSection]);
   const categories = [
-    { id: 'security', label: '账号与安全' },
-    { id: 'general', label: '通用' },
-    { id: 'proxy', label: '代理池' },
-    { id: 'appearance', label: '外观' },
-    { id: 'performance', label: '性能与存储' },
-    { id: 'update', label: '更新' },
-    { id: 'backup', label: '备份与迁移' },
-    { id: 'about', label: '关于' },
+    { id: 'security', label: '账号与安全', Icon: Lock },
+    { id: 'general', label: '通用', Icon: SlidersHorizontal },
+    { id: 'proxy', label: '代理池', Icon: Network },
+    { id: 'appearance', label: '外观', Icon: Palette },
+    { id: 'performance', label: '性能与存储', Icon: Gauge },
+    { id: 'update', label: '更新', Icon: RefreshCw },
+    { id: 'backup', label: '备份与迁移', Icon: Archive },
+    { id: 'about', label: '关于', Icon: Info },
   ];
 
   if (!open) return null;
@@ -178,24 +183,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[820px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-canvas)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
-        <div className="px-7 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
+      <div className="w-full max-w-[860px] h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-canvas)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
+        <div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div>
-            <h2 className="text-[20px] text-[var(--wf-ink)]">
+            <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">
               AI Pro 设置中心
             </h2>
-            <p className="text-[13px] text-[var(--wf-secondary)] mt-1">
+            <p className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">
               在线更新、外观材质、后台预热、代理测速与隐私安全
             </p>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={onClose} aria-label="关闭"
             className="wf-press w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
           >
             <X className="w-4 h-4" />
@@ -203,24 +208,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="flex min-h-0 flex-1">
-          <nav className="w-[168px] shrink-0 border-r border-[var(--wf-hairline)] px-3 py-5 space-y-1" aria-label="设置分类">
+          <nav className="w-[184px] shrink-0 border-r border-[var(--wf-hairline)] px-2 py-4 space-y-0.5" aria-label="设置分类">
             {categories.map((c) => (
               <button key={c.id} type="button" onClick={() => setSection(c.id)}
                 aria-current={section === c.id ? 'page' : undefined}
-                className={`w-full h-10 px-3 rounded-[10px] text-left text-[14px] transition-colors ${
+                className={`w-full h-11 px-3 rounded-[8px] flex items-center gap-2.5 text-left text-[14px] transition-colors ${
                   section === c.id
-                    ? 'bg-[var(--wf-well)] font-medium text-[var(--wf-ink)]'
+                    ? 'bg-[var(--wf-accent-soft)] font-medium text-[var(--wf-ink)]'
                     : 'text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]/60'
                 }`}>
+                <c.Icon className={`w-[18px] h-[18px] shrink-0 ${section === c.id ? 'text-[var(--wf-accent)]' : ''}`} />
                 {c.label}
               </button>
             ))}
           </nav>
-        <div className="flex-1 min-w-0 px-6 py-6 overflow-y-auto space-y-6">
+        <div className="wf-scroll flex-1 min-w-0 px-6 py-5 overflow-y-auto flex flex-col gap-6">
           {/* Software Updates */}
-          <section data-section="update" className={`${section === 'update' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
+          <section data-section="update" className={`${section === 'update' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
             <div className="flex items-center justify-between">
-              <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
+              <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
                 软件更新
               </h3>
               <span className="text-[11px] tabular-nums text-[var(--wf-tertiary)]">
@@ -383,8 +389,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Appearance */}
-          <section data-section="appearance" className={`${section === 'appearance' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
-            <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
+          <section data-section="appearance" className={`${section === 'appearance' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
+            <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
               外观与材质
             </h3>
 
@@ -501,10 +507,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Speed & Memory Optimization */}
-          <section data-section="performance" className={`${section === 'performance' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
+          <section data-section="performance" className={`${section === 'performance' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
+                <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
                   加载速度与内存休眠
                 </h3>
                 {totalMemoryMB > 0 && (
@@ -613,8 +619,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Desktop & Proxy */}
-          <section data-section="general" className={`${section === 'general' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
-            <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
+          <section data-section="general" className={`${section === 'general' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
+            <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
               桌面行为与全局代理
             </h3>
 
@@ -728,9 +734,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Privacy Lock */}
-          <section data-section="security" className={`${section === 'security' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
+          <section data-section="security" className={`${section === 'security' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
             <div className="flex items-center justify-between">
-              <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
+              <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
                 隐私锁保护 (PIN)
               </h3>
               {settings.pinHash && (
@@ -768,7 +774,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     await window.museDesk.clearPin();
                     setFeedback('隐私锁已关闭');
                   }}
-                  className="wf-press h-10 px-5 rounded-full text-[13px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-flag)]/12 hover:text-[var(--wf-flag)] text-[var(--wf-secondary)]"
+                  className="wf-press h-10 px-5 rounded-full text-[13px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-danger-solid)]/12 hover:text-[var(--wf-flag)] text-[var(--wf-secondary)]"
                 >
                   清除
                 </button>
@@ -797,8 +803,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Backup */}
-          <section data-section="backup" className={`${section === 'backup' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
-            <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">
+          <section data-section="backup" className={`${section === 'backup' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
+            <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">
               配置备份与整机迁移
             </h3>
             <input
@@ -965,8 +971,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Proxy pool */}
-          <section data-section="proxy" className={`${section === 'proxy' ? '' : 'hidden'} space-y-3 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
-            <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">代理池</h3>
+          <section data-section="proxy" className={`${section === 'proxy' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
+            <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">代理池</h3>
             <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
               粘贴多行代理（http/https/socks5，支持 host:port、user:pass@host:port、host:port:user:pass），
               或拉取 Clash 订阅。vmess/vless/ss/trojan 等协议桌面端无客户端，会被计为不支持并跳过——
@@ -1074,8 +1080,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               );
             })()}
           </section>
-          <section data-section="about" className={`${section === 'about' ? '' : 'hidden'} space-y-2 rounded-lg bg-[var(--wf-list)] px-5 py-4`}>
-            <h3 className="text-[12px] font-medium text-[var(--wf-secondary)] pb-1">关于 AI Pro</h3>
+          <section data-section="about" className={`${section === 'about' ? '' : 'hidden'} space-y-2 rounded-xl bg-[var(--wf-list)] px-5 py-4 flex-1`}>
+            <h3 className="text-[13px] font-medium text-[var(--wf-ink)] pb-1">关于 AI Pro</h3>
             <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)]">
               当前版本 v{appVersion}。20+ AI 平台多账号工作台，每位账号像好友一样独立隔离。
             </p>

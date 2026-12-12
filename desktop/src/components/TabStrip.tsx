@@ -24,7 +24,7 @@ export const TabStrip: React.FC<TabStripProps> = ({
   if (tabs.length <= 1) return null;
 
   return (
-    <div className="mb-2 h-8 px-1 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)] flex items-center gap-1 overflow-x-auto shrink-0">
+    <div className="mx-3 mt-2 mb-2 h-9 px-1 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)] flex items-center gap-1 overflow-x-auto shrink-0">
       {tabs.map((tab) => {
         const isActive = tab.id === activeTabId;
         return (
@@ -32,9 +32,9 @@ export const TabStrip: React.FC<TabStripProps> = ({
             key={tab.id}
             onClick={() => onSwitchTab(accountId, tab.id)}
             title={tab.url}
-            className={`group h-6.5 max-w-[200px] min-w-[110px] pl-2.5 pr-1.5 rounded-full flex items-center gap-1.5 cursor-pointer transition-colors duration-150 ease-out text-[12px] shrink-0 ${
+            className={`group h-7 max-w-[200px] min-w-[110px] pl-2.5 pr-1.5 rounded-full flex items-center gap-1.5 cursor-pointer transition-colors duration-150 ease-out text-[12px] shrink-0 ${
               isActive
-                ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-semibold shadow-xs'
+                ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-medium shadow-xs'
                 : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
             }`}
           >
@@ -57,7 +57,7 @@ export const TabStrip: React.FC<TabStripProps> = ({
                 onCloseTab(accountId, tab.id);
               }}
               title="关闭标签页 (Ctrl+W)"
-              className="w-4 h-4 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] transition-opacity"
+              className="w-5 h-5 -mr-0.5 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] transition-opacity" aria-label="关闭标签页"
             >
               <X className="w-3 h-3" />
             </button>

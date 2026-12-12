@@ -197,11 +197,11 @@ function createWindow(): void {
     // Windows/Linux keep the frameless custom chrome.
     frame: process.platform === 'darwin',
     ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } }
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 22 } }
       : {}),
     show: false,
     icon: appIcon,
-    backgroundColor: isDark ? '#150E07' : '#F5EFE1',
+    backgroundColor: isDark ? '#111111' : '#EDEDED',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

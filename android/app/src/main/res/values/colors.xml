@@ -13,6 +13,12 @@
     <color name="chip">#F7F7F7</color>
     <color name="pinned_bg">#F7F7F7</color>
     <color name="accent">#1677FF</color>
+    <!-- Filled-primary bg (white text AA 5.25:1) + accent-as-text on canvas -->
+    <color name="primary">#0F66E0</color>
+    <color name="accent_text">#0F66E0</color>
+    <color name="tab_bg">#F7F7F7</color>
+    <color name="search_bg">#FFFFFF</color>
+    <color name="badge_red">#FA5151</color>
     <color name="tab_active">#1677FF</color>
     <color name="muse_coral">#B85A42</color>
     <color name="muse_coral_soft">#F6E3DC</color>

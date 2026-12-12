@@ -4796,10 +4796,10 @@ function createWindow() {
     // macOS: keep native traffic lights inset into our title bar;
     // Windows/Linux keep the frameless custom chrome.
     frame: process.platform === "darwin",
-    ...process.platform === "darwin" ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 14 } } : {},
+    ...process.platform === "darwin" ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 16, y: 22 } } : {},
     show: false,
     icon: appIcon,
-    backgroundColor: isDark ? "#150E07" : "#F5EFE1",
+    backgroundColor: isDark ? "#111111" : "#EDEDED",
     webPreferences: {
       preload: import_node_path4.default.join(__dirname, "preload.js"),
       contextIsolation: true,

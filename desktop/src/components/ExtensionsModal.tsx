@@ -243,7 +243,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -256,7 +256,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
               <Blocks className="w-4 h-4 text-[var(--wf-accent)]" />
             </div>
             <div>
-              <h2 className="text-[19px] text-[var(--wf-ink)]">
+              <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">
                 技能 &amp; MCP <em className="italic text-[var(--wf-accent)]">共享中心</em>
               </h2>
               <p className="text-[12px] text-[var(--wf-secondary)]">
@@ -266,8 +266,8 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="wf-press w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
+            onClick={onClose} aria-label="关闭"
+            className="wf-press w-9 h-9 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
           >
             <X className="w-4 h-4" />
           </button>

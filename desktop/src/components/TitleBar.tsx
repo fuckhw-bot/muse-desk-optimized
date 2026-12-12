@@ -134,16 +134,18 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     }
   };
 
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+  const modKey = isMac ? '⌘' : 'Ctrl ';
   const iconBtn =
-    'wf-press h-8 w-8 shrink-0 rounded-[10px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] disabled:opacity-30 disabled:pointer-events-none';
+    'wf-press h-8 w-8 shrink-0 rounded-[8px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] disabled:opacity-30 disabled:pointer-events-none';
   const iconBtnActive =
-    'wf-press h-8 w-8 shrink-0 rounded-[10px] flex items-center justify-center text-[var(--wf-accent)] bg-[var(--wf-accent-soft)] disabled:opacity-30';
+    'wf-press h-8 w-8 shrink-0 rounded-[8px] flex items-center justify-center text-[var(--wf-accent)] bg-[var(--wf-accent-soft)] disabled:opacity-30';
   const menuItem =
-    'w-full h-9 px-3 rounded-[10px] flex items-center gap-2.5 text-[13px] text-[var(--wf-ink)] hover:bg-[var(--wf-well)] disabled:opacity-40 disabled:pointer-events-none text-left';
+    'w-full h-9 px-3 rounded-[8px] flex items-center gap-2.5 text-[13px] text-[var(--wf-ink)] hover:bg-[var(--wf-well)] active:bg-[var(--wf-well-hover)] disabled:opacity-40 disabled:pointer-events-none text-left [&>svg]:text-[var(--wf-secondary)]';
 
   if (isMiniMode) {
     return (
-      <header className="app-drag h-12 shrink-0 px-3 flex items-center justify-between gap-3">
+      <header className={`app-drag h-12 shrink-0 pr-3 ${isMac ? 'pl-[76px]' : 'pl-3'} flex items-center justify-between gap-3`}>
         <div className="app-no-drag flex items-center gap-2 overflow-x-auto">
           {accounts.map((acct) => {
             const active = acct.id === focusedAccount?.id;
@@ -179,24 +181,28 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <Maximize2 className="w-3.5 h-3.5" />
             <span>还原</span>
           </button>
-          <button type="button" onClick={() => window.museDesk.windowMinimize()} title="最小化" className={iconBtn}>
-            <Minus className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => window.museDesk.windowClose()}
-            title="关闭"
-            className="h-8 w-8 rounded-[10px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-flag)]"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!isMac && (
+            <>
+              <button type="button" onClick={() => window.museDesk.windowMinimize()} title="最小化" aria-label="最小化" className={iconBtn}>
+                <Minus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => window.museDesk.windowClose()}
+                title="关闭" aria-label="关闭"
+                className="h-8 w-8 rounded-[8px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-danger-solid)] transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </>
+          )}
         </div>
       </header>
     );
   }
 
   return (
-    <header className="app-drag h-14 shrink-0 px-4 flex items-center justify-between gap-3">
+    <header className={`app-drag relative h-14 shrink-0 pr-4 ${isMac ? 'pl-[84px]' : 'pl-4'} flex items-center justify-between gap-3`}>
       {/* Left navigation */}
       <div className="app-no-drag flex items-center gap-2">
         <button
@@ -237,7 +243,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       {/* Center: persistent current-account identity pill (anti mix-up) */}
-      <div className="flex-1 max-w-[480px] flex items-center justify-center px-2">
+      <div className="absolute left-1/2 -translate-x-1/2 w-[min(480px,38vw)] flex items-center justify-center px-2">
         {isEditingUrl ? (
           <form
             onSubmit={handleUrlSubmit}
@@ -287,10 +293,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onOpenCommandPalette(); }}
-              title="快速命令面板 (Ctrl+K)"
+              title={`快速命令面板 (${modKey}K)`}
               className="shrink-0 inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium text-[var(--wf-secondary)] bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] transition-colors"
             >
-              Ctrl K
+              {modKey}K
             </button>
             {isLoading && (
               <div className="absolute bottom-0 left-3 right-3 h-[2px] overflow-hidden bg-transparent">
@@ -350,7 +356,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <>
               <div className="fixed inset-0 z-40" onClick={() => setOverflowOpen(false)} />
               <div role="menu"
-                className="absolute right-0 top-10 z-50 w-56 p-1.5 rounded-lg bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)]">
+                className="wf-menu-pop absolute right-0 top-10 z-50 w-56 p-1.5 rounded-xl bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)]">
                 {focusedAccount && (
                   <button type="button" role="menuitem" className={menuItem}
                     onClick={() => { setOverflowOpen(false); window.museDesk.toggleMute(focusedAccount.id); }}>
@@ -387,19 +393,22 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           )}
         </div>
 
-        <div className="w-px h-5 bg-[var(--wf-hairline)] mx-1" />
-
-        <button type="button" onClick={() => window.museDesk.windowMinimize()} title="最小化" className={iconBtn}>
-          <Minus className="w-4 h-4" />
-        </button>
-        <button type="button" onClick={() => window.museDesk.windowToggleMaximize()}
-          title={isMaximized ? '还原' : '最大化'} className={iconBtn}>
-          {isMaximized ? <Copy className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
-        </button>
-        <button type="button" onClick={() => window.museDesk.windowClose()} title="关闭"
-          className="h-8 w-8 rounded-[10px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-flag)] transition-colors">
-          <X className="w-4 h-4" />
-        </button>
+        {!isMac && (
+          <>
+            <div className="w-px h-5 bg-[var(--wf-hairline)] mx-1" />
+            <button type="button" onClick={() => window.museDesk.windowMinimize()} title="最小化" aria-label="最小化" className={iconBtn}>
+              <Minus className="w-4 h-4" />
+            </button>
+            <button type="button" onClick={() => window.museDesk.windowToggleMaximize()}
+              title={isMaximized ? '还原' : '最大化'} aria-label={isMaximized ? '还原' : '最大化'} className={iconBtn}>
+              {isMaximized ? <Copy className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+            </button>
+            <button type="button" onClick={() => window.museDesk.windowClose()} title="关闭" aria-label="关闭"
+              className="h-8 w-8 rounded-[8px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-danger-solid)] transition-colors">
+              <X className="w-4 h-4" />
+            </button>
+          </>
+        )}
       </div>
     </header>
   );

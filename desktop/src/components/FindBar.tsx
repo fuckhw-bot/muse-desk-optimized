@@ -41,7 +41,7 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
   };
 
   return (
-    <div className="mb-2 h-9 px-3.5 rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-xs flex items-center justify-between gap-2 shrink-0">
+    <div className="mx-3 mt-2 mb-2 h-10 px-3.5 rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-xs flex items-center justify-between gap-2 shrink-0">
       <div className="flex items-center gap-2 flex-1 min-w-0">
         <Search className="w-3.5 h-3.5 text-[var(--wf-tertiary)] shrink-0" />
         {historyOpen && history.length > 0 ? (

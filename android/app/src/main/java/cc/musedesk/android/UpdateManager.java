@@ -52,8 +52,27 @@ final class UpdateManager {
         this.activity = activity;
     }
 
+    /** Dialogs follow the app theme pref, matching MainActivity.dialog(). */
+    private android.content.Context themedContext() {
+        String theme = activity.getSharedPreferences("mh_settings",
+                android.content.Context.MODE_PRIVATE).getString("theme", "system");
+        int night = activity.getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        boolean dark = "dark".equals(theme)
+                || ("system".equals(theme)
+                        && night == android.content.res.Configuration.UI_MODE_NIGHT_YES)
+                || ("timed".equals(theme) && Features18.isDarkByHour(
+                        java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)));
+        return new android.view.ContextThemeWrapper(activity,
+                dark ? R.style.DialogDark : R.style.DialogLight);
+    }
+
+    private AlertDialog.Builder dialog() {
+        return new AlertDialog.Builder(themedContext());
+    }
+
     void checkForUpdates() {
-        ProgressDialog progress = new ProgressDialog(activity);
+        ProgressDialog progress = new ProgressDialog(themedContext());
         progress.setMessage("正在检查 GitHub 更新…");
         progress.setCancelable(true);
         progress.show();
@@ -103,7 +122,7 @@ final class UpdateManager {
                 activity.runOnUiThread(() -> {
                     progress.dismiss();
                     if (compareVersions(latest, current) <= 0) {
-                        new AlertDialog.Builder(activity)
+                        dialog()
                                 .setTitle("已是最新版本")
                                 .setMessage("当前版本 v" + current
                                         + (latest.isEmpty() ? "" : "，GitHub 最新 v" + latest) + "。")
@@ -122,7 +141,7 @@ final class UpdateManager {
                     } else {
                         msg.append("该 Release 未提供 SHA-256 校验和，将依赖 Android 签名校验。");
                     }
-                    AlertDialog.Builder builder = new AlertDialog.Builder(activity)
+                    AlertDialog.Builder builder = dialog()
                             .setTitle("发现新版本 v" + latest)
                             .setMessage(msg.toString())
                             .setNegativeButton("稍后", null)
@@ -136,7 +155,7 @@ final class UpdateManager {
             } catch (Exception e) {
                 activity.runOnUiThread(() -> {
                     progress.dismiss();
-                    new AlertDialog.Builder(activity)
+                    dialog()
                             .setTitle("检查更新失败")
                             .setMessage("无法访问 GitHub Releases，请检查网络后重试。\n"
                                     + safeMessage(e))
@@ -149,7 +168,7 @@ final class UpdateManager {
     }
 
     private void downloadAndInstall(String apkUrl, String expectedSha) {
-        ProgressDialog progress = new ProgressDialog(activity);
+        ProgressDialog progress = new ProgressDialog(themedContext());
         progress.setTitle("下载更新");
         progress.setMessage("正在从 GitHub 下载 APK…");
         progress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
@@ -214,7 +233,7 @@ final class UpdateManager {
                 && !activity.getPackageManager().canRequestPackageInstalls()) {
             pendingInstall = apk;
             awaitingInstallPermission = true;
-            new AlertDialog.Builder(activity)
+            dialog()
                     .setTitle("需要允许安装未知应用")
                     .setMessage("Android 需要你允许 AI Pro安装更新包。点「去设置」开启后返回本应用，将自动继续安装。")
                     .setPositiveButton("去设置", (d, w) -> {
@@ -270,7 +289,7 @@ final class UpdateManager {
                     .getPackageInfo(activity.getPackageName(), 0);
             if (info.versionName != null) return normalizeVersion(info.versionName);
         } catch (Exception ignored) { }
-        return "1.8.0";
+        return "1.8.1";
     }
 
     private void openPage(String url) {

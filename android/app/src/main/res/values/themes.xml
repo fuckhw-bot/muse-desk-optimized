@@ -6,6 +6,21 @@
         <item name="android:navigationBarColor">#F7F7F7</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">#0F66E0</item>
+    </style>
+    <!-- Dialogs follow the app theme pref (MainActivity.dialog()), not the
+         system theme, so forced dark/light stays consistent. -->
+    <style name="DialogLight" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#0F66E0</item>
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:textColorPrimary">#1A1A1A</item>
+        <item name="android:textColorSecondary">#595959</item>
+    </style>
+    <style name="DialogDark" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#5EA8FF</item>
+        <item name="android:windowBackground">#232323</item>
+        <item name="android:textColorPrimary">#EDEDED</item>
+        <item name="android:textColorSecondary">#A6A6A6</item>
     </style>
     <style name="BottomSheetAnim">
         <item name="android:windowEnterAnimation">@anim/sheet_slide_up</item>

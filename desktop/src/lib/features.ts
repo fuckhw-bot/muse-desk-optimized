@@ -539,7 +539,7 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
 // --------------------------------------------------------------- changelog
 export const CHANGELOG_180: { version: string; items: string[] }[] = [
   {
-    version: '1.8.0',
+    version: '1.8.1',
     items: [
       '发现页新增工具箱：提示词库/快捷短语/剪贴板历史、收藏夹、导出与分享、账号工具、效率工具、系统工具',
       '对话导出 Markdown/TXT、聊天截图 PNG、分享卡片图、二维码分享与 aipro:// 深链',

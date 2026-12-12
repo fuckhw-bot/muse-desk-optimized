@@ -64,7 +64,7 @@ export const App: React.FC = () => {
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.8.0',
+    currentVersion: '1.8.1',
     canAutoInstall: false,
   });
 
@@ -636,7 +636,7 @@ export const App: React.FC = () => {
             }}
             onSetTheme={(mode) => void window.museDesk.updateSettings({ theme: mode })}
             onOpenSettings={(section) => {
-              if (section) setSettingsSection(section);
+              if (typeof section === 'string' && section) setSettingsSection(section);
               void openModalWithBackdrop(() => setSettingsModalOpen(true));
             }}
             onOpenTasks={() =>

@@ -232,7 +232,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
     <div className="px-3 py-2 bg-[var(--wf-list)] border-b border-[var(--wf-hairline)] space-y-2 shrink-0">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--wf-accent)]">
+          <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--wf-accent)]">
             <Sparkles className="w-3.5 h-3.5" />
             双 Muse 互动剧场
           </span>
@@ -353,7 +353,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
                 setAutoRunning(false);
                 setStatusText('已手动停止自动接力');
               }}
-              className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-flag)] text-white inline-flex items-center gap-1"
+              className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-danger-solid)] text-white inline-flex items-center gap-1"
             >
               <Square className="w-3 h-3" />
               停止

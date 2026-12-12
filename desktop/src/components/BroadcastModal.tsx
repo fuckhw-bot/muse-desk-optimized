@@ -131,7 +131,7 @@ done: '完成', timeout: '超时', failed: '失败',
 };
 
 return (
-<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+<div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
 onMouseDown={(e) => { if (e.target === e.currentTarget &&!running) onClose();}}>
 <div className="w-full max-w-[720px] max-h-[88vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
 <div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
@@ -196,7 +196,7 @@ mode === item.id
 <span className="flex-1" />
 {running? (
 <button type="button" onClick={() => { cancelRef.current = true;}}
-className="wf-press h-9 px-4 rounded-md bg-[var(--wf-flag)] text-white text-[13px] font-medium inline-flex items-center gap-1.5">
+className="wf-press h-9 px-4 rounded-md bg-[var(--wf-danger-solid)] text-white text-[13px] font-medium inline-flex items-center gap-1.5">
 <Square className="w-3.5 h-3.5" /> 停止
 </button>
 ): (

@@ -33,7 +33,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({ open, onUnlock }) => {
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-[var(--wf-canvas)]/92 backdrop-blur-xl">
-      <div className="w-full max-w-[360px] rounded-[22px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] p-6 text-center">
+      <div className="w-full max-w-[360px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] p-6 text-center">
         <div className="w-12 h-12 mx-auto mb-3.5 rounded-full bg-[var(--wf-accent)] flex items-center justify-center shadow-sm">
           <Lock className="w-5 h-5 text-[var(--wf-page)]" />
         </div>

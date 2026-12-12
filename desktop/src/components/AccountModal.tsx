@@ -199,7 +199,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -216,7 +216,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={onClose} aria-label="关闭"
             className="wf-press w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
           >
             <X className="w-4 h-4" />
@@ -228,7 +228,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">平台</label>
             <input type="text" value={platformQuery} onChange={(e) => setPlatformQuery(e.target.value)}
               placeholder="搜索平台（ChatGPT / 豆包 / Kimi…）" aria-label="搜索平台"
-              className="w-full h-9 px-3 mb-2 rounded-[10px] bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+              className="w-full h-9 px-3 mb-2 rounded-[8px] bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
             <div className="max-h-[220px] overflow-y-auto pr-1 space-y-2">
               {(['intl', 'cn', 'custom'] as const).map((region) => {
                 const defs = PLATFORM_REGISTRY.filter((d) => d.region === region

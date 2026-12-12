@@ -14,84 +14,132 @@ public final class R {
   }
   public static final class color {
     public static final int accent=0x7f020000;
-    public static final int canvas=0x7f020001;
-    public static final int chip=0x7f020002;
-    public static final int custom_soft=0x7f020003;
-    public static final int danger=0x7f020004;
-    public static final int hairline=0x7f020005;
-    public static final int hark_teal=0x7f020006;
-    public static final int hark_teal_soft=0x7f020007;
-    public static final int ic_launcher_background=0x7f020008;
-    public static final int ink=0x7f020009;
-    public static final int muse_coral=0x7f02000a;
-    public static final int muse_coral_soft=0x7f02000b;
-    public static final int page=0x7f02000c;
-    public static final int pinned_bg=0x7f02000d;
-    public static final int secondary=0x7f02000e;
-    public static final int tab_active=0x7f02000f;
-    public static final int tertiary=0x7f020010;
-    public static final int warn_bg=0x7f020011;
-    public static final int warn_ink=0x7f020012;
+    public static final int accent_text=0x7f020001;
+    public static final int badge_red=0x7f020002;
+    public static final int canvas=0x7f020003;
+    public static final int chip=0x7f020004;
+    public static final int custom_soft=0x7f020005;
+    public static final int danger=0x7f020006;
+    public static final int hairline=0x7f020007;
+    public static final int hark_teal=0x7f020008;
+    public static final int hark_teal_soft=0x7f020009;
+    public static final int ic_launcher_background=0x7f02000a;
+    public static final int ink=0x7f02000b;
+    public static final int muse_coral=0x7f02000c;
+    public static final int muse_coral_soft=0x7f02000d;
+    public static final int page=0x7f02000e;
+    public static final int pinned_bg=0x7f02000f;
+    /**
+     * Filled-primary bg (white text AA 5.25:1) + accent-as-text on canvas
+     */
+    public static final int primary=0x7f020010;
+    public static final int search_bg=0x7f020011;
+    public static final int secondary=0x7f020012;
+    public static final int tab_active=0x7f020013;
+    public static final int tab_bg=0x7f020014;
+    public static final int tertiary=0x7f020015;
+    public static final int warn_bg=0x7f020016;
+    public static final int warn_ink=0x7f020017;
   }
   public static final class dimen {
     public static final int avatar_radius=0x7f030000;
     public static final int avatar_size=0x7f030001;
     public static final int cell_height=0x7f030002;
     public static final int divider_inset=0x7f030003;
-    public static final int friend_row_height=0x7f030004;
-    public static final int page_margin=0x7f030005;
-    public static final int search_height=0x7f030006;
-    public static final int search_radius=0x7f030007;
-    public static final int sheet_top_radius=0x7f030008;
-    public static final int space_l=0x7f030009;
-    public static final int space_m=0x7f03000a;
-    public static final int space_s=0x7f03000b;
-    public static final int space_xl=0x7f03000c;
-    public static final int space_xs=0x7f03000d;
-    public static final int tab_bar_height=0x7f03000e;
-    public static final int text_badge=0x7f03000f;
-    public static final int text_name=0x7f030010;
-    public static final int text_subtitle=0x7f030011;
-    public static final int text_tab=0x7f030012;
-    public static final int text_title=0x7f030013;
-    public static final int touch_min=0x7f030014;
+    public static final int divider_inset_cell=0x7f030004;
+    public static final int divider_inset_contacts=0x7f030005;
+    public static final int friend_row_height=0x7f030006;
+    public static final int grid_tile=0x7f030007;
+    public static final int icon_cell=0x7f030008;
+    public static final int icon_tab=0x7f030009;
+    public static final int page_margin=0x7f03000a;
+    public static final int search_height=0x7f03000b;
+    public static final int search_radius=0x7f03000c;
+    public static final int sheet_top_radius=0x7f03000d;
+    public static final int space_l=0x7f03000e;
+    public static final int space_m=0x7f03000f;
+    public static final int space_s=0x7f030010;
+    public static final int space_xl=0x7f030011;
+    public static final int space_xs=0x7f030012;
+    public static final int tab_bar_height=0x7f030013;
+    public static final int text_badge=0x7f030014;
+    public static final int text_name=0x7f030015;
+    public static final int text_subtitle=0x7f030016;
+    public static final int text_tab=0x7f030017;
+    public static final int text_title=0x7f030018;
+    public static final int touch_min=0x7f030019;
   }
   public static final class drawable {
-    public static final int ic_camera=0x7f040000;
-    public static final int ic_file=0x7f040001;
-    public static final int ic_filter=0x7f040002;
-    public static final int ic_folder=0x7f040003;
-    public static final int ic_group=0x7f040004;
-    public static final int ic_image=0x7f040005;
-    public static final int ic_info=0x7f040006;
-    public static final int ic_launcher_foreground=0x7f040007;
-    public static final int ic_mic=0x7f040008;
-    public static final int ic_person=0x7f040009;
-    public static final int ic_person_add=0x7f04000a;
-    public static final int ic_plus_circle=0x7f04000b;
-    public static final int ic_puzzle=0x7f04000c;
-    public static final int ic_refresh=0x7f04000d;
-    public static final int ic_search=0x7f04000e;
-    public static final int ic_shield=0x7f04000f;
-    public static final int ic_smile=0x7f040010;
-    public static final int ic_tab_contacts=0x7f040011;
-    public static final int ic_tab_contacts_outline=0x7f040012;
-    public static final int ic_tab_discover=0x7f040013;
-    public static final int ic_tab_discover_outline=0x7f040014;
-    public static final int ic_tab_me=0x7f040015;
-    public static final int ic_tab_me_outline=0x7f040016;
-    public static final int ic_tab_message=0x7f040017;
-    public static final int ic_tab_message_outline=0x7f040018;
-    public static final int ic_tag=0x7f040019;
-    public static final int ic_theater=0x7f04001a;
-    public static final int ic_update=0x7f04001b;
+    public static final int ic_back=0x7f040000;
+    public static final int ic_bell=0x7f040001;
+    public static final int ic_book=0x7f040002;
+    public static final int ic_broadcast=0x7f040003;
+    public static final int ic_camera=0x7f040004;
+    public static final int ic_chart=0x7f040005;
+    public static final int ic_chevron_right=0x7f040006;
+    public static final int ic_clipboard=0x7f040007;
+    public static final int ic_file=0x7f040008;
+    public static final int ic_filter=0x7f040009;
+    public static final int ic_folder=0x7f04000a;
+    public static final int ic_gear=0x7f04000b;
+    public static final int ic_globe=0x7f04000c;
+    public static final int ic_group=0x7f04000d;
+    public static final int ic_health=0x7f04000e;
+    public static final int ic_history=0x7f04000f;
+    public static final int ic_image=0x7f040010;
+    public static final int ic_info=0x7f040011;
+    public static final int ic_launcher_foreground=0x7f040012;
+    public static final int ic_list=0x7f040013;
+    public static final int ic_mic=0x7f040014;
+    public static final int ic_minus_circle=0x7f040015;
+    public static final int ic_moon=0x7f040016;
+    public static final int ic_more=0x7f040017;
+    public static final int ic_note=0x7f040018;
+    public static final int ic_overview=0x7f040019;
+    public static final int ic_person=0x7f04001a;
+    public static final int ic_person_add=0x7f04001b;
+    public static final int ic_plus_circle=0x7f04001c;
+    public static final int ic_puzzle=0x7f04001d;
+    public static final int ic_refresh=0x7f04001e;
+    public static final int ic_route=0x7f04001f;
+    public static final int ic_screenshot=0x7f040020;
+    public static final int ic_search=0x7f040021;
+    public static final int ic_share=0x7f040022;
+    public static final int ic_shield=0x7f040023;
+    public static final int ic_smile=0x7f040024;
+    public static final int ic_star=0x7f040025;
+    public static final int ic_storage=0x7f040026;
+    public static final int ic_summary=0x7f040027;
+    public static final int ic_sun=0x7f040028;
+    public static final int ic_switch=0x7f040029;
+    public static final int ic_tab_contacts=0x7f04002a;
+    public static final int ic_tab_contacts_outline=0x7f04002b;
+    public static final int ic_tab_discover=0x7f04002c;
+    public static final int ic_tab_discover_outline=0x7f04002d;
+    public static final int ic_tab_me=0x7f04002e;
+    public static final int ic_tab_me_outline=0x7f04002f;
+    public static final int ic_tab_message=0x7f040030;
+    public static final int ic_tab_message_outline=0x7f040031;
+    public static final int ic_tag=0x7f040032;
+    public static final int ic_template=0x7f040033;
+    public static final int ic_text_size=0x7f040034;
+    public static final int ic_theater=0x7f040035;
+    public static final int ic_translate=0x7f040036;
+    public static final int ic_update=0x7f040037;
+    public static final int ic_wifi=0x7f040038;
   }
   public static final class mipmap {
     public static final int ic_launcher=0x7f050000;
   }
   public static final class style {
     public static final int BottomSheetAnim=0x7f060000;
-    public static final int Theme_MuseDesk=0x7f060001;
+    public static final int DialogDark=0x7f060001;
+    /**
+     * Dialogs follow the app theme pref (MainActivity.dialog()), not the
+     * system theme, so forced dark/light stays consistent.
+     */
+    public static final int DialogLight=0x7f060002;
+    public static final int Theme_MuseDesk=0x7f060003;
   }
   public static final class xml {
     public static final int file_paths=0x7f070000;

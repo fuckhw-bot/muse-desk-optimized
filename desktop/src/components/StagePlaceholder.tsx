@@ -86,7 +86,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
           <p className="text-[11px] font-medium uppercase tracking-[1.4px] text-[var(--wf-accent)] mb-1.5">
             AI PRO · 20+ AI 平台
           </p>
-          <h2 className="text-[24px] leading-tight text-[var(--wf-ink)] mb-2">
+          <h2 className="text-[20px] font-medium leading-tight text-[var(--wf-ink)] mb-2">
             欢迎来到 AI Pro
           </h2>
           <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)] mb-5">
@@ -95,7 +95,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
           <button
             type="button"
             onClick={onAddAccount}
-            className="wf-press inline-flex items-center gap-2 h-11 px-6 rounded-full text-[14px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] shadow-xs"
+            className="wf-press inline-flex items-center gap-2 h-11 px-6 rounded-[8px] text-[14px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] shadow-xs"
           >
             <Plus className="w-4 h-4" />
             添加第一位朋友
@@ -108,16 +108,16 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
           <div className="w-11 h-11 mx-auto mb-3.5 rounded-full bg-[var(--wf-flag)]/12 flex items-center justify-center">
             <AlertCircle className="w-5 h-5 text-[var(--wf-flag)]" />
           </div>
-          <h3 className="text-[20px] text-[var(--wf-ink)] mb-1">
+          <h3 className="text-[17px] font-medium text-[var(--wf-ink)] mb-1">
             「{activeAccount.name}」页面未能打开
           </h3>
-          <p className="text-[12px] text-[var(--wf-tertiary)] mb-5 break-all">
+          <p className="text-[13px] leading-relaxed text-[var(--wf-secondary)] mb-5 break-all">
             {activeRuntime?.errorMessage || '请检查网络连接或该账号的代理设置'}
           </p>
           <button
             type="button"
             onClick={() => onRetry(activeAccount.id)}
-            className="wf-press inline-flex items-center gap-2 h-10 px-5 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)]"
+            className="wf-press inline-flex items-center gap-2 h-10 px-5 rounded-[8px] text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)]"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             重新加载
@@ -148,12 +148,12 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
             )}
           </div>
           <div>
-            <p className="text-[17px] text-[var(--wf-ink)]">
+            <p className="text-[15px] font-medium text-[var(--wf-ink)]">
               {activeRuntime?.status === 'sleeping'
                 ? `正在唤醒「${activeAccount.name}」…`
                 : `正在打开「${activeAccount.name}」…`}
             </p>
-            <p className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">
+            <p className="text-[12px] text-[var(--wf-secondary)] mt-1 break-all">
               独立沙盒会话 · {activeAccount.url}
             </p>
           </div>
