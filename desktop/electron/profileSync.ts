@@ -1,5 +1,14 @@
 import { nativeImage } from 'electron';
-import type { ScheduledTask } from '../src/types';
+import type { AccountPlatform, ScheduledTask } from '../src/types';
+import {
+  classifyLogin,
+  EMPTY_LOGIN_SIGNALS,
+  isHookValueFresh,
+  isLoginUrl,
+  loginSpec,
+  type LoginClassification,
+  type LoginSignals,
+} from '../src/lib/loginState';
 
 interface AvatarRect {
   x: number;
@@ -14,6 +23,9 @@ interface RawProfileMatch {
   avatarSrc?: string;
   avatarRect?: AvatarRect;
   scheduledTasks?: ScheduledTask[];
+  hookName?: string;
+  hookAvatarSrc?: string;
+  hookCollectedAt?: number;
 }
 
 const EXTRACT_PROFILE_SCRIPT = `(() => {
@@ -31,6 +43,16 @@ const EXTRACT_PROFILE_SCRIPT = `(() => {
     if (/^\\d+$/.test(t)) return false;
     return true;
   };
+
+  // API-JSON hook (document-start preload) only COLLECTS identity; it is
+  // read here, and the caller applies it only after login is confirmed
+  // and the value is fresher than the last not-logged-in verdict.
+  const hook = {};
+  try {
+    if (window.__aiproAvatar) hook.hookAvatarSrc = window.__aiproAvatar;
+    if (window.__aiproName && isValidName(window.__aiproName)) hook.hookName = window.__aiproName;
+    if (window.__aiproIdentityAt) hook.hookCollectedAt = window.__aiproIdentityAt;
+  } catch {}
 
   const isVisibleEl = (el) => {
     if (!el) return false;
@@ -249,6 +271,7 @@ const EXTRACT_PROFILE_SCRIPT = `(() => {
             return {
               name: matchedName || undefined,
               scheduledTasks,
+              ...hook,
               ...(captured || {}),
             };
           }
@@ -304,14 +327,56 @@ const EXTRACT_PROFILE_SCRIPT = `(() => {
         return {
           name: bestName || undefined,
           scheduledTasks,
+          ...hook,
           ...(captured || {}),
         };
       }
     }
   }
 
-  if (scheduledTasks) {
-    return { scheduledTasks };
+  // Layout C (generic, non-Muse platforms): scored account avatar in
+  // header/nav/sidebar/button chrome. Runs only behind the login gate,
+  // so guest-page logos/testimonials are never harvested. Assistant
+  // avatars in the chat stream are excluded by the chrome/position rule.
+  try {
+    const generic = getMediaCandidates(document.body, 24, 160)
+      .map((m) => {
+        const el = m.el;
+        const sig = ((el.alt || '') + ' ' + (el.className || '') + ' ' +
+          (el.getAttribute('aria-label') || '') + ' ' +
+          (el.getAttribute('src') || '')).toLowerCase();
+        const chrome = el.closest('header, nav, aside, button, a, [role="button"]');
+        let score = 0;
+        if (m.circular) score += 40;
+        if (/avatar|profile|portrait|headshot|user[-_ ]?pic/.test(sig)) score += 50;
+        if (chrome) score += 30;
+        if (m.rect.top < 160) score += 20;
+        if (m.rect.left < 340) score += 10;
+        if (!chrome && m.rect.top >= 160) score -= 60;
+        if (/logo|favicon|brand|icon[-_ ]?\d|emoji/.test(sig)) score -= 80;
+        return { ...m, score, chrome, sig };
+      })
+      .filter((m) => m.score >= 70)
+      .sort((a, b) => b.score - a.score || b.area - a.area);
+    if (generic.length > 0) {
+      const best = generic[0];
+      const captured = captureMedia(best.el, best.rect);
+      let genericName = '';
+      const labelEl = best.chrome;
+      const label = labelEl
+        ? CLEAN(labelEl.getAttribute('aria-label') || labelEl.getAttribute('title') || '')
+        : '';
+      if (isValidName(label) && !/account|profile|settings|账号|个人|设置/i.test(label)) {
+        genericName = label;
+      }
+      if (captured.avatarDataUrl || captured.avatarSrc || genericName) {
+        return { name: genericName || undefined, scheduledTasks, ...hook, ...captured };
+      }
+    }
+  } catch {}
+
+  if (scheduledTasks || hook.hookAvatarSrc || hook.hookName) {
+    return { scheduledTasks, ...hook };
   }
 
   return null;
@@ -374,15 +439,144 @@ async function captureAvatarRegion(
   }
 }
 
+/**
+ * In-page login probe: collects visibility-checked DOM signals only.
+ * It never reads identity; classification happens in loginState.ts.
+ */
+export function buildLoginProbeScript(platform: AccountPlatform): string {
+  const spec = loginSpec(platform);
+  const loggedIn = JSON.stringify(spec.loggedInSelectors);
+  const composers = JSON.stringify(spec.composerSelectors);
+  return `(() => {
+    const out = {
+      hasPasswordField: false, hasLoginForm: false, hasLoginCta: false,
+      hasComposer: false, hasUserMenu: false, hasAccountAvatar: false,
+      hasPlatformSignal: false, hasConnectedStatus: false,
+    };
+    const vis = (el) => {
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const anyVis = (sel) => {
+      try { return Array.from(document.querySelectorAll(sel)).some(vis); }
+      catch { return false; }
+    };
+    try {
+      out.hasPasswordField = anyVis('input[type="password"]');
+      out.hasLoginForm = Array.from(document.querySelectorAll('form')).some((f) =>
+        vis(f) && (f.querySelector('input[type="password"]') ||
+          /login|signin|sign-in|passport/i.test(f.getAttribute('action') || '')));
+      // Login CTA: exact-ish visible button/link text (guest-mode tell).
+      const ctaRe = /^(登录|立即登录|登录\\/注册|注册\\/登录|免费登录|log\\s*in|sign\\s*in|sign\\s*up|continue with|使用.*登录)$/i;
+      out.hasLoginCta = Array.from(
+        document.querySelectorAll('button, a, [role="button"]')
+      ).some((el) => {
+        if (!vis(el)) return false;
+        const t = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (t.length > 24) return false;
+        if (ctaRe.test(t)) return true;
+        const href = el.getAttribute('href') || '';
+        return t.length <= 12 && /\\/(login|signin|sign-in|sign_in)\\b/i.test(href);
+      });
+      const composerSels = ${composers};
+      out.hasComposer = composerSels.some((sel) => anyVis(sel)) ||
+        Array.from(document.querySelectorAll(
+          'textarea, [contenteditable="true"], [role="textbox"]'
+        )).some((el) => {
+          if (!vis(el)) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < 120 || r.height < 20) return false;
+          const ph = ((el.getAttribute('placeholder') || '') + ' ' +
+            (el.getAttribute('aria-label') || '')).toLowerCase();
+          if (/search|搜索|password|密码|email|邮箱|phone|手机|验证码/.test(ph)) return false;
+          return true;
+        });
+      out.hasUserMenu = anyVis(
+        'button[aria-label*="account" i], button[aria-label*="profile" i],' +
+        '[aria-label*="user menu" i], [aria-label*="个人中心"],' +
+        '[aria-label*="我的账号"], [aria-label*="账号设置"],' +
+        '[data-testid*="user-menu" i], [data-testid*="profile-button" i],' +
+        '[data-testid*="accounts-profile" i]'
+      );
+      out.hasAccountAvatar = Array.from(document.querySelectorAll(
+        'img[alt*="avatar" i], img[alt*="profile" i], img[class*="avatar" i],' +
+        'img[src*="avatar" i]'
+      )).some((el) => {
+        if (!vis(el)) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 20 || r.width > 96 || r.height < 20 || r.height > 96) return false;
+        // Chrome only: header/nav/sidebar/button, or top strip. Chat-stream
+        // assistant avatars must not count as the account avatar.
+        return Boolean(el.closest('header, nav, aside, button, a')) || r.top < 100;
+      });
+      const platformSels = ${loggedIn};
+      out.hasPlatformSignal = platformSels.some((sel) => anyVis(sel));
+      const bodyText = document.body ? document.body.innerText || '' : '';
+      out.hasConnectedStatus = /(^|\\n)\\s*(已连接|Connected)\\s*(\\n|$)/.test(bodyText);
+    } catch {}
+    return out;
+  })()`;
+}
+
+export interface LoginProbeResult extends LoginClassification {
+  signals: LoginSignals;
+  url: string;
+}
+
+/** Probe the live page and classify. Never fetches identity. */
+export async function probeLoginState(
+  wc: Electron.WebContents,
+  platform: AccountPlatform
+): Promise<LoginProbeResult> {
+  const url = wc.isDestroyed() ? '' : wc.getURL();
+  let signals: LoginSignals = { ...EMPTY_LOGIN_SIGNALS };
+  if (!wc.isDestroyed() && /^https?:/i.test(url)) {
+    try {
+      const raw = (await wc.executeJavaScript(
+        buildLoginProbeScript(platform),
+        true
+      )) as Partial<LoginSignals> | null;
+      if (raw) signals = { ...EMPTY_LOGIN_SIGNALS, ...raw };
+    } catch {
+      // Page mid-navigation: URL-only classification below.
+    }
+  }
+  return { ...classifyLogin(platform, url, signals), signals, url };
+}
+
+/** Drop hook-collected identity (logout / account switch in same view). */
+export async function clearHookIdentity(wc: Electron.WebContents): Promise<void> {
+  if (wc.isDestroyed()) return;
+  try {
+    await wc.executeJavaScript(
+      'try{window.__aiproAvatar="";window.__aiproName="";window.__aiproIdentityAt=0;}catch(e){}',
+      true
+    );
+  } catch { /* page gone */ }
+}
+
+/**
+ * Extract avatar/name. CALLER MUST have confirmed login first
+ * (state === logged_in_syncing); this function additionally refuses
+ * login URLs and stale pre-login hook values. DOM strategies run
+ * first, then the API-JSON hook, then generic scored media (in-script).
+ */
 export async function extractAndSyncProfile(
   wc: Electron.WebContents,
-  ses: Electron.Session
+  ses: Electron.Session,
+  platform: AccountPlatform,
+  lastNotLoggedInAt = 0
 ): Promise<{
   name?: string;
   avatarUrl?: string;
   scheduledTasks?: ScheduledTask[];
 } | null> {
   if (wc.isDestroyed()) return null;
+  // Defense in depth: never extract on a login page, whoever calls.
+  if (isLoginUrl(platform, wc.getURL())) return null;
   try {
     const raw = (await wc.executeJavaScript(
       EXTRACT_PROFILE_SCRIPT,
@@ -390,20 +584,21 @@ export async function extractAndSyncProfile(
     )) as RawProfileMatch | null;
     if (!raw) return null;
 
+    const hookFresh = isHookValueFresh(raw.hookCollectedAt, lastNotLoggedInAt);
     let avatarUrl = raw.avatarDataUrl;
     if (!avatarUrl && raw.avatarSrc) {
       avatarUrl = await imageUrlToDataUrl(raw.avatarSrc, ses);
     }
+    if (!avatarUrl && hookFresh && raw.hookAvatarSrc) {
+      avatarUrl = await imageUrlToDataUrl(raw.hookAvatarSrc, ses);
+    }
     if (!avatarUrl && raw.avatarRect) {
       avatarUrl = await captureAvatarRegion(wc, raw.avatarRect);
     }
+    const name = raw.name || (hookFresh ? raw.hookName : undefined);
 
-    if (!raw.name && !avatarUrl && !raw.scheduledTasks) return null;
-    return {
-      name: raw.name,
-      avatarUrl,
-      scheduledTasks: raw.scheduledTasks,
-    };
+    if (!name && !avatarUrl && !raw.scheduledTasks) return null;
+    return { name, avatarUrl, scheduledTasks: raw.scheduledTasks };
   } catch {
     return null;
   }

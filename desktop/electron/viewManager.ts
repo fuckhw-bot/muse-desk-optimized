@@ -29,7 +29,15 @@ import type {
   StageBounds,
   StorageUsage,
 } from '../src/types';
-import { isLoginPageUrl, parseCookies, platformCookieDomains } from '../src/lib/parsers';
+import { parseCookies, platformCookieDomains } from '../src/lib/parsers';
+import {
+  canFetchProfile,
+  isLoginUrl,
+  nextProfileSyncState,
+  PROFILE_MAX_ATTEMPTS,
+  profileRetryDelayMs,
+  type ProfileSyncEvent,
+} from '../src/lib/loginState';
 import { extractAccentFromDataUrl } from './colorExtract';
 import {
   AUDIT_EXTENSIONS_PROMPT,
@@ -38,7 +46,7 @@ import {
   parseAuditReply,
 } from './extensions';
 import { showWebContextMenu } from './menu';
-import { extractAndSyncProfile } from './profileSync';
+import { clearHookIdentity, extractAndSyncProfile, probeLoginState } from './profileSync';
 import { ConfigStore } from './store';
 import {
   clickNewSideChat,
@@ -96,6 +104,12 @@ export class ViewManager {
   private appliedProxies = new Map<string, string>();
   private profileSyncTimers = new Map<string, NodeJS.Timeout[]>();
   private lastProfileSyncAt = new Map<string, number>();
+  /** Extraction attempts since login was confirmed (reset on success/logout). */
+  private profileSyncAttempts = new Map<string, number>();
+  /** Last not-logged-in verdict time; hook values older than this are stale. */
+  private lastNotLoggedInAt = new Map<string, number>();
+  private profileSyncInFlight = new Set<string>();
+  private lastProfileCheckAt = new Map<string, number>();
   private prewarmTimers: NodeJS.Timeout[] = [];
   private prewarmTriggered = false;
   private popoutWindows = new Set<BrowserWindow>();
@@ -162,6 +176,8 @@ export class ViewManager {
       tabs: [],
       activeTabId: null,
       authExpired: false,
+      profileSyncState: 'unknown',
+      profileSyncing: false,
     };
   }
 
@@ -405,6 +421,8 @@ export class ViewManager {
     this.ensureDownloadListener(account.id);
     await this.applyProxyForAccount(account);
 
+    // Document-start identity hook: collects only, applied after login.
+    const hookPreload = path.join(__dirname, 'profileHookPreload.js');
     const view = new WebContentsView({
       webPreferences: {
         partition,
@@ -412,6 +430,7 @@ export class ViewManager {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: true,
+        ...(fs.existsSync(hookPreload) ? { preload: hookPreload } : {}),
       },
     });
 
@@ -472,19 +491,16 @@ export class ViewManager {
       const rt = this.runtime.get(account.id);
       if (!rt) return;
 
-      if (currentUrl.startsWith('http')) {
-        if (isLoginPageUrl(currentUrl)) {
-          rt.needsLogin = true;
-          if (tab.hadAuthenticatedPage) {
-            rt.authExpired = true;
-          }
+      if (currentUrl.startsWith('http') && isActiveTab()) {
+        // A non-login URL is NOT proof of login (guest chat / marketing
+        // pages share the app URL). Navigation only schedules a login
+        // check; avatar/name fetch waits for a logged_in verdict, which
+        // is also how the login-page -> app-page transition is caught
+        // (did-navigate-in-page fires for SPA logins).
+        if (isLoginUrl(accountPlatform(account), currentUrl)) {
+          this.applyNotLoggedIn(account.id, tab);
         } else {
-          tab.hadAuthenticatedPage = true;
-          rt.authExpired = false;
-          rt.needsLogin = false;
-          if (isActiveTab()) {
-            this.scheduleProfileSync(account.id);
-          }
+          this.scheduleProfileCheck(account.id, 700);
         }
       }
 
@@ -516,10 +532,7 @@ export class ViewManager {
         rt.status = 'active';
       }
       wc.setZoomFactor(this.store.getAccount(account.id)?.zoomFactor || 1);
-      syncNav();
-      if (isActiveTab()) {
-        this.scheduleProfileSync(account.id);
-      }
+      syncNav(); // schedules the login check; fetch is login-gated
     });
 
     wc.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -642,16 +655,48 @@ export class ViewManager {
     }
   }
 
-  private scheduleProfileSync(accountId: string): void {
+  private setProfileSyncState(accountId: string, event: ProfileSyncEvent): void {
+    const rt = this.runtime.get(accountId);
+    if (!rt) return;
+    const prev = rt.profileSyncState ?? 'unknown';
+    const next = nextProfileSyncState(prev, event);
+    rt.profileSyncState = next;
+    rt.profileSyncing = next === 'logged_in_syncing';
+    if (next !== prev) this.emitSnapshot();
+  }
+
+  /**
+   * Verdict: not logged in. Show 未登录， cancel pending fetches, drop
+   * hook-collected identity, and PRESERVE cached avatar/name (never
+   * overwrite with placeholder, never mark sync failed).
+   */
+  private applyNotLoggedIn(accountId: string, tab?: TabInstance): void {
+    const rt = this.runtime.get(accountId);
+    this.clearProfileSyncTimers(accountId);
+    this.profileSyncAttempts.delete(accountId);
+    this.lastNotLoggedInAt.set(accountId, Date.now());
+    if (rt) {
+      rt.needsLogin = true;
+      if (tab?.hadAuthenticatedPage) rt.authExpired = true;
+    }
+    this.setProfileSyncState(accountId, 'not_logged_in');
+    const active = tab ?? this.getActiveTab(accountId);
+    if (active && !active.view.webContents.isDestroyed()) {
+      void clearHookIdentity(active.view.webContents);
+    }
+    this.emitSnapshot();
+  }
+
+  /** Debounced login check (navigation / open / SPA login transition). */
+  private scheduleProfileCheck(accountId: string, delayMs: number, force = false): void {
     const acct = this.store.getAccount(accountId);
-    // Muse + Hark: avatar/name auto-sync right after login lands on the
-    // main app page (syncNav calls this once the URL leaves login pages).
     if (!acct || accountPlatform(acct) === 'custom') return;
     this.clearProfileSyncTimers(accountId);
-    const timers = [1200, 3500, 8000, 16000].map((delay) =>
-      setTimeout(() => void this.syncAccountProfile(accountId, false), delay)
+    const timer = setTimeout(
+      () => void this.checkLoginAndSync(accountId, force),
+      delayMs
     );
-    this.profileSyncTimers.set(accountId, timers);
+    this.profileSyncTimers.set(accountId, [timer]);
   }
 
   private pollVisibleAccountProfiles(): void {
@@ -660,86 +705,176 @@ export class ViewManager {
       const acct = this.store.getAccount(id);
       if (!acct || accountPlatform(acct) === 'custom') continue;
       if (acct.customName && acct.customAvatar) continue;
-      // Already synced: refresh the avatar/name at most every 10 minutes
-      // while visible, so a changed Muse形象 propagates without polling hard.
-      const lastSync = this.lastProfileSyncAt.get(id) ?? 0;
-      if (!isPlaceholderAccountName(acct.name) && acct.avatarUrl &&
-          Date.now() - lastSync < 10 * 60_000) continue;
+      const rt = this.runtime.get(id);
+      const state = rt?.profileSyncState ?? 'unknown';
+      // Not logged in: no fetch, no retry loop. The login transition
+      // (navigation) re-triggers the check.
+      if (state === 'not_logged_in' || state === 'checking' ||
+          state === 'logged_in_syncing') continue;
       const tab = this.getActiveTab(acct.id);
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) continue;
-      void this.syncAccountProfile(acct.id, false);
+      // Periodic refresh only while (previously confirmed) logged in:
+      // synced accounts refresh at most every 10 minutes; sync_failed
+      // retries after the longest backoff. Unknown accounts get a check.
+      const lastSync = this.lastProfileSyncAt.get(id) ?? 0;
+      const lastCheck = this.lastProfileCheckAt.get(id) ?? 0;
+      if (state === 'synced' && Date.now() - lastSync < 10 * 60_000) continue;
+      if (state === 'sync_failed' &&
+          Date.now() - lastCheck < profileRetryDelayMs(PROFILE_MAX_ATTEMPTS)) continue;
+      void this.checkLoginAndSync(acct.id, false);
     }
   }
 
+  /**
+   * Login-gated sync entry point. Probes URL+DOM first; only a
+   * logged_in verdict enters logged_in_syncing and fetches identity.
+   * `force` (manual 同步形象） overrides custom name/avatar protection,
+   * never the login gate.
+   */
   public async syncAccountProfile(
     accountId: string,
     force = false
   ): Promise<{ name?: string; avatarUrl?: string } | null> {
+    return this.checkLoginAndSync(accountId, force);
+  }
+
+  private async checkLoginAndSync(
+    accountId: string,
+    force: boolean
+  ): Promise<{ name?: string; avatarUrl?: string } | null> {
     const account = this.store.getAccount(accountId);
     if (!account || accountPlatform(account) === 'custom') return null;
+    const platform = accountPlatform(account);
     const activeTab = this.getActiveTab(accountId);
     if (!activeTab || activeTab.view.webContents.isDestroyed()) return null;
-
-    const currentUrl = activeTab.view.webContents.getURL() || account.url;
-    if (!force && isLoginPageUrl(currentUrl)) return null;
-
-    const ses = session.fromPartition(this.getPartition(accountId));
-    const rt = this.runtime.get(accountId);
-    if (rt && !rt.profileSyncing) {
-      rt.profileSyncing = true;
-      this.emitSnapshot();
-    }
-    let profile: Awaited<ReturnType<typeof extractAndSyncProfile>>;
+    if (this.profileSyncInFlight.has(accountId)) return null;
+    this.profileSyncInFlight.add(accountId);
+    this.lastProfileCheckAt.set(accountId, Date.now());
     try {
-      profile = await extractAndSyncProfile(activeTab.view.webContents, ses);
-    } finally {
+      const rt = this.runtime.get(accountId);
+      const wasSynced = rt?.profileSyncState === 'synced';
+      this.setProfileSyncState(accountId, 'check_started');
+      const probe = await probeLoginState(activeTab.view.webContents, platform);
+      if (activeTab.view.webContents.isDestroyed()) return null;
+
+      if (probe.verdict === 'not_logged_in') {
+        this.applyNotLoggedIn(accountId, activeTab);
+        return null;
+      }
+      if (probe.verdict === 'unknown') {
+        // Page still rendering / ambiguous: retry the CHECK a few times
+        // with backoff, fetching nothing. Exhausted -> unknown (not
+        // failed, not 未登录）; next navigation/open/poll re-checks.
+        const attempts = (this.profileSyncAttempts.get(accountId) ?? 0) + 1;
+        this.profileSyncAttempts.set(accountId, attempts);
+        if (attempts < PROFILE_MAX_ATTEMPTS) {
+          this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force);
+        } else {
+          this.profileSyncAttempts.delete(accountId);
+          this.setProfileSyncState(accountId, 'verdict_unknown');
+        }
+        return null;
+      }
+
+      // Logged in (possibly the login -> app transition).
+      activeTab.hadAuthenticatedPage = true;
       if (rt) {
-        rt.profileSyncing = false;
+        rt.needsLogin = false;
+        rt.authExpired = false;
+      }
+      this.setProfileSyncState(accountId, 'login_detected');
+      if (!canFetchProfile(rt?.profileSyncState ?? 'unknown')) return null;
+
+      // Already synced and fresh: periodic/open checks stop here.
+      const lastSync = this.lastProfileSyncAt.get(accountId) ?? 0;
+      if (!force && wasSynced && account.avatarUrl &&
+          Date.now() - lastSync < 10 * 60_000) {
+        this.profileSyncAttempts.delete(accountId);
+        this.setProfileSyncState(accountId, 'sync_succeeded');
+        return { name: account.name, avatarUrl: account.avatarUrl };
+      }
+
+      const ses = session.fromPartition(this.getPartition(accountId));
+      const profile = await extractAndSyncProfile(
+        activeTab.view.webContents,
+        ses,
+        platform,
+        this.lastNotLoggedInAt.get(accountId) ?? 0
+      );
+
+      // Logout / navigation mid-fetch: re-probe and discard rather than
+      // applying identity to a logged-out (or different) session.
+      if (activeTab.view.webContents.isDestroyed()) return null;
+      const recheck = await probeLoginState(activeTab.view.webContents, platform);
+      if (recheck.verdict === 'not_logged_in') {
+        this.applyNotLoggedIn(accountId, activeTab);
+        return null;
+      }
+      if (recheck.verdict !== 'logged_in') {
+        this.setProfileSyncState(accountId, 'check_started');
+        this.scheduleProfileCheck(accountId, profileRetryDelayMs(0), force);
+        return null;
+      }
+
+      const fresh = this.store.getAccount(accountId) ?? account;
+      const patch: Partial<Account> = {};
+      if (
+        profile?.name &&
+        (force || !fresh.customName || isPlaceholderAccountName(fresh.name)) &&
+        profile.name !== fresh.name
+      ) {
+        patch.name = profile.name;
+        patch.avatarText = profile.name.slice(0, 1).toUpperCase();
+        if (force) patch.customName = false;
+      }
+      if (
+        profile?.avatarUrl &&
+        (force || !fresh.customAvatar) &&
+        profile.avatarUrl !== fresh.avatarUrl
+      ) {
+        patch.avatarUrl = profile.avatarUrl;
+        if (force) patch.customAvatar = false;
+        const extracted = extractAccentFromDataUrl(profile.avatarUrl);
+        if (extracted) {
+          patch.accentHexLight = extracted.lightHex;
+          patch.accentHexDark = extracted.darkHex;
+        }
+      }
+      if (profile?.scheduledTasks && platform === 'muse') {
+        if (JSON.stringify(fresh.scheduledTasks ?? []) !==
+            JSON.stringify(profile.scheduledTasks)) {
+          patch.scheduledTasks = profile.scheduledTasks;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        this.store.updateAccount(accountId, patch);
+      }
+
+      const haveAvatar = Boolean(profile?.avatarUrl || fresh.avatarUrl || fresh.customAvatar);
+      const haveName = Boolean(profile?.name || !isPlaceholderAccountName(fresh.name));
+      if (haveAvatar && haveName) {
+        this.lastProfileSyncAt.set(accountId, Date.now());
+        this.profileSyncAttempts.delete(accountId);
+        this.setProfileSyncState(accountId, 'sync_succeeded');
         this.emitSnapshot();
+        return profile;
       }
-    }
-    this.lastProfileSyncAt.set(accountId, Date.now());
-    if (!profile) return null;
-
-    const patch: Partial<Account> = {};
-    if (
-      profile.name &&
-      (force || !account.customName || isPlaceholderAccountName(account.name)) &&
-      profile.name !== account.name
-    ) {
-      patch.name = profile.name;
-      patch.avatarText = profile.name.slice(0, 1).toUpperCase();
-      if (force) patch.customName = false;
-    }
-
-    if (
-      profile.avatarUrl &&
-      (force || !account.customAvatar) &&
-      profile.avatarUrl !== account.avatarUrl
-    ) {
-      patch.avatarUrl = profile.avatarUrl;
-      if (force) patch.customAvatar = false;
-      const extracted = extractAccentFromDataUrl(profile.avatarUrl);
-      if (extracted) {
-        patch.accentHexLight = extracted.lightHex;
-        patch.accentHexDark = extracted.darkHex;
+      // Logged in but identity not rendered yet: backoff retry, still
+      // gated on a fresh logged_in verdict each attempt.
+      const attempts = (this.profileSyncAttempts.get(accountId) ?? 0) + 1;
+      this.profileSyncAttempts.set(accountId, attempts);
+      if (attempts < PROFILE_MAX_ATTEMPTS) {
+        this.setProfileSyncState(accountId, 'check_started');
+        this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force);
+      } else {
+        this.profileSyncAttempts.delete(accountId);
+        this.setProfileSyncState(accountId, 'sync_failed');
       }
-    }
-
-    if (profile.scheduledTasks && accountPlatform(account) === 'muse') {
-      const prevJson = JSON.stringify(account.scheduledTasks ?? []);
-      const nextJson = JSON.stringify(profile.scheduledTasks);
-      if (prevJson !== nextJson) {
-        patch.scheduledTasks = profile.scheduledTasks;
-      }
-    }
-
-    if (Object.keys(patch).length > 0) {
-      this.store.updateAccount(accountId, patch);
       this.emitSnapshot();
+      return profile;
+    } finally {
+      this.profileSyncInFlight.delete(accountId);
     }
-
-    return profile;
   }
 
   /** Live tab for automation, spawning (hidden) + waiting for load if needed. */
@@ -988,6 +1123,7 @@ export class ViewManager {
     this.syncTabListToRuntime(accountId);
     this.syncLayout();
     this.emitSnapshot();
+    this.scheduleProfileCheck(accountId, 700);
   }
 
   public async closeTab(accountId: string, tabId: string): Promise<void> {
@@ -1164,6 +1300,8 @@ export class ViewManager {
     await this.ensureAccountHasTab(account);
     this.syncLayout();
     this.emitSnapshot();
+    // Account open: confirm login, then sync if logged in.
+    this.scheduleProfileCheck(id, 900);
   }
 
   public async setSplitEnabled(enabled: boolean, secondaryId?: string | null): Promise<void> {
@@ -1250,7 +1388,11 @@ export class ViewManager {
       rt.activeTabId = null;
       rt.memoryMB = undefined;
       rt.errorMessage = undefined;
+      rt.profileSyncState = 'unknown';
+      rt.profileSyncing = false;
     }
+    this.clearProfileSyncTimers(id);
+    this.profileSyncAttempts.delete(id);
 
     const split = this.store.getSplit();
     if (split.enabled && (split.primaryId === id || split.secondaryId === id)) {
@@ -1375,8 +1517,17 @@ export class ViewManager {
     await ses.clearStorageData();
     await ses.clearCache();
     const rt = this.runtime.get(id);
-    if (rt) rt.authExpired = false;
-    // Avatar/name were synced from the old login; drop the local cache.
+    if (rt) {
+      rt.authExpired = false;
+      rt.needsLogin = true;
+      rt.profileSyncState = 'not_logged_in';
+      rt.profileSyncing = false;
+    }
+    this.clearProfileSyncTimers(id);
+    this.profileSyncAttempts.delete(id);
+    this.lastNotLoggedInAt.set(id, Date.now());
+    // Explicit user clear: avatar/name were synced from the old login;
+    // drop the local cache (mere logout detection never does this).
     this.lastProfileSyncAt.delete(id);
     if (account.avatarUrl && !account.customAvatar) {
       this.store.updateAccount(id, {
@@ -1453,27 +1604,40 @@ export class ViewManager {
     return { ok: true, count, skipped };
   }
 
-  /** Manual health check: live views sitting on a login page -> 待登录. */
-  public checkAllLoginStatus(): LoginCheckResult {
+  /**
+   * Manual health check: probe each live view's login state (URL+DOM),
+   * updating profile-sync state. Logged-in accounts also get a sync
+   * attempt; not-logged-in accounts fetch nothing. Sleeping accounts
+   * are not guessed.
+   */
+  public async checkAllLoginStatus(): Promise<LoginCheckResult> {
     let checked = 0;
     let needsLogin = 0;
     let sleeping = 0;
+    const jobs: Promise<void>[] = [];
     for (const acct of this.store.getAccounts()) {
       const tab = this.getActiveTab(acct.id);
-      const rt = this.runtime.get(acct.id);
       if (!tab || tab.view.webContents.isDestroyed()) {
         sleeping += 1;
         continue;
       }
       checked += 1;
-      const url = tab.view.webContents.getURL() || tab.url;
-      const onLogin = isLoginPageUrl(url);
-      if (rt) {
-        rt.needsLogin = onLogin;
-        if (onLogin && tab.hadAuthenticatedPage) rt.authExpired = true;
-      }
-      if (onLogin) needsLogin += 1;
+      jobs.push(
+        (async () => {
+          const probe = await probeLoginState(
+            tab.view.webContents,
+            accountPlatform(acct)
+          );
+          if (probe.verdict === 'not_logged_in') {
+            needsLogin += 1;
+            this.applyNotLoggedIn(acct.id, tab);
+          } else if (probe.verdict === 'logged_in') {
+            void this.checkLoginAndSync(acct.id, false);
+          }
+        })()
+      );
     }
+    await Promise.all(jobs);
     this.emitSnapshot();
     return { checked, needsLogin, sleeping };
   }

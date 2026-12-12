@@ -10,16 +10,16 @@
     <dimen name="touch_min">48dp</dimen>
     <dimen name="friend_row_height">72dp</dimen>
     <dimen name="cell_height">56dp</dimen>
-    <dimen name="tab_bar_height">56dp</dimen>
+    <dimen name="tab_bar_height">60dp</dimen>
     <dimen name="avatar_size">48dp</dimen>
     <dimen name="avatar_radius">6dp</dimen>
-    <dimen name="search_height">48dp</dimen>
-    <dimen name="search_radius">10dp</dimen>
-    <dimen name="sheet_top_radius">28dp</dimen>
+    <dimen name="search_height">40dp</dimen>
+    <dimen name="search_radius">6dp</dimen>
+    <dimen name="sheet_top_radius">12dp</dimen>
     <dimen name="divider_inset">76dp</dimen>
-    <dimen name="text_title">18sp</dimen>
-    <dimen name="text_name">16sp</dimen>
-    <dimen name="text_subtitle">13sp</dimen>
+    <dimen name="text_title">17sp</dimen>
+    <dimen name="text_name">17sp</dimen>
+    <dimen name="text_subtitle">14sp</dimen>
     <dimen name="text_badge">11sp</dimen>
-    <dimen name="text_tab">11sp</dimen>
+    <dimen name="text_tab">10sp</dimen>
 </resources>

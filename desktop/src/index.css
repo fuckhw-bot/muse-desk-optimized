@@ -22,8 +22,8 @@
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-6: 24px; --space-8: 32px;
   --text-xs: 12px; --text-sm: 13px; --text-base: 14px; --text-lg: 16px; --text-xl: 20px;
   --radius-sm: 6px; --radius-md: 8px; --radius-lg: 12px; --radius-pill: 999px;
-  --wf-list: #f7f7f7;
-  --wf-list-hover: #efefef;
+  --wf-list: #ffffff; /* WeChat desktop list surface */
+  --wf-list-hover: #f5f5f5;
   --wf-list-selected: #e6e6e6;
   --wf-rail: #e6e6e6;
   --wf-rail-ink: #111111;
@@ -34,7 +34,7 @@
   --wf-coral: #c2502e; --wf-coral-soft: #fbe9e0;
   --wf-teal: #0f766e; --wf-teal-soft: #dcf0ec;
   --wf-neutral-badge: #666666; --wf-neutral-soft: #ededed;
-  --wf-pinned: #f0f0f0;
+  --wf-pinned: #f7f7f7; /* one step darker than white cell */
 }
 
 [data-theme='dark'] {
@@ -43,7 +43,7 @@
   --wf-page: #191919;
   --wf-well: #2c2c2c;
   --wf-well-hover: #363636;
-  --wf-hairline: #2c2c2c;
+  --wf-hairline: #262626; /* white 5% on #191919 */
   --wf-border-strong: #454545;
   --wf-ink: #ededed;
   --wf-secondary: #a6a6a6;
@@ -57,7 +57,7 @@
   --wf-shadow-page: 0 12px 34px rgba(0, 0, 0, 0.5);
   --wf-shadow-card: 0 4px 14px rgba(0, 0, 0, 0.35);
   --wf-list: #191919;
-  --wf-list-hover: #232323;
+  --wf-list-hover: #242424;
   --wf-list-selected: #2a2a2a;
   --wf-rail: #1f1f1f;
   --wf-rail-ink: #ededed;
@@ -68,7 +68,7 @@
   --wf-coral: #f0a184; --wf-coral-soft: #4a2c20;
   --wf-teal: #5ec8bc; --wf-teal-soft: #1e3a36;
   --wf-neutral-badge: #a6a6a6; --wf-neutral-soft: #2c2c2c;
-  --wf-pinned: #202020;
+  --wf-pinned: #232323; /* pinned lighter than cell (dark) */
 }
 
 [data-mica='true'] {

@@ -28,6 +28,7 @@ final class TimeFormat {
         long diffDays = (startNow.getTimeInMillis() - startThen.getTimeInMillis()) / dayMs;
         if (diffDays <= 0) return new SimpleDateFormat("HH:mm", Locale.CHINA).format(new Date(ts));
         if (diffDays == 1) return "昨天";
+        if (diffDays == 2) return "前天";
         if (diffDays < 7) {
             String[] week = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
             return week[then.get(Calendar.DAY_OF_WEEK) - 1];

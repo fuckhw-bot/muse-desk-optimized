@@ -176,6 +176,15 @@ export interface AccountTab {
   loading: boolean;
 }
 
+/** Avatar/name sync lifecycle; fetching only happens in logged_in_syncing. */
+export type ProfileSyncState =
+  | 'unknown'
+  | 'checking'
+  | 'not_logged_in'
+  | 'logged_in_syncing'
+  | 'synced'
+  | 'sync_failed';
+
 export interface AccountRuntimeState {
   status: 'sleeping' | 'loading' | 'active' | 'error';
   currentUrl: string;
@@ -191,6 +200,8 @@ export interface AccountRuntimeState {
   /** Live view is sitting on a login page (manual health check / navigation). */
   needsLogin?: boolean;
   profileSyncing?: boolean;
+  /** Login-gated avatar/name sync state (see lib/loginState.ts). */
+  profileSyncState?: ProfileSyncState;
   errorMessage?: string;
 }
 

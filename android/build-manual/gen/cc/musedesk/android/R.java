@@ -75,12 +75,16 @@ public final class R {
     public static final int ic_shield=0x7f04000f;
     public static final int ic_smile=0x7f040010;
     public static final int ic_tab_contacts=0x7f040011;
-    public static final int ic_tab_discover=0x7f040012;
-    public static final int ic_tab_me=0x7f040013;
-    public static final int ic_tab_message=0x7f040014;
-    public static final int ic_tag=0x7f040015;
-    public static final int ic_theater=0x7f040016;
-    public static final int ic_update=0x7f040017;
+    public static final int ic_tab_contacts_outline=0x7f040012;
+    public static final int ic_tab_discover=0x7f040013;
+    public static final int ic_tab_discover_outline=0x7f040014;
+    public static final int ic_tab_me=0x7f040015;
+    public static final int ic_tab_me_outline=0x7f040016;
+    public static final int ic_tab_message=0x7f040017;
+    public static final int ic_tab_message_outline=0x7f040018;
+    public static final int ic_tag=0x7f040019;
+    public static final int ic_theater=0x7f04001a;
+    public static final int ic_update=0x7f04001b;
   }
   public static final class mipmap {
     public static final int ic_launcher=0x7f050000;

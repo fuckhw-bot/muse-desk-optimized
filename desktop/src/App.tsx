@@ -51,7 +51,7 @@ export const App: React.FC = () => {
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.7.2',
+    currentVersion: '1.7.3',
     canAutoInstall: false,
   });
 

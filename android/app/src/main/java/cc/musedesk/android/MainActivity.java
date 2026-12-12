@@ -135,9 +135,12 @@ public class MainActivity extends Activity {
     private static int TEAL_SOFT = Color.parseColor("#D9ECE9");
     private static int CUSTOM_SOFT = Color.parseColor("#DBEAFE");
     private static int DANGER = Color.parseColor("#E5484D");
+    private static int TAB_BG = Color.parseColor("#F7F7F7");    // WeChat BG-1 tab/input bar
+    private static int SEARCH_BG = Color.parseColor("#FFFFFF"); // search box on canvas
+    private static int BADGE_RED = Color.parseColor("#FA5151"); // WeChat badge red (dot, no text)
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.7.2";
+    private static final String APP_VERSION = "1.7.3";
 
     static final class Account {
         String id;
@@ -194,6 +197,13 @@ public class MainActivity extends Activity {
     private final Map<String, Bitmap> avatarCache = new HashMap<>();
     private final Set<String> profileSyncing = new HashSet<>();
     private final Map<String, String> lastSyncResult = new HashMap<>();
+    // Login-gated avatar sync (LoginState): fetch only in LOGGED_IN_SYNCING.
+    private final Map<String, LoginState.State> profileSyncStates = new HashMap<>();
+    private final Map<String, Integer> profileSyncAttempts = new HashMap<>();
+    private final Map<String, Long> lastNotLoggedInAt = new HashMap<>();
+    private final Map<String, Long> lastProfileCheckAt = new HashMap<>();
+    private final Map<String, Runnable> profileCheckTasks = new HashMap<>();
+    private final Set<String> profileCheckInFlight = new HashSet<>();
     private ValueCallback<Uri[]> filePathCallback;
     private Uri pendingCameraUri;
     private File pendingCameraFile;
@@ -238,6 +248,8 @@ public class MainActivity extends Activity {
         updateManager = new UpdateManager(this);
         buildUi();
         showTab(0);
+        // Periodic refresh while logged in (login-gated per account).
+        uiHandler.postDelayed(profilePollTask, 60_000);
     }
 
     /** WeChat-pattern surfaces, MH blue scheme; theme pref overrides system. */
@@ -256,6 +268,8 @@ public class MainActivity extends Activity {
             CORAL = Color.parseColor("#B85A42"); CORAL_SOFT = Color.parseColor("#F6E3DC");
             TEAL = Color.parseColor("#0F766E"); TEAL_SOFT = Color.parseColor("#D9ECE9");
             CUSTOM_SOFT = Color.parseColor("#DBEAFE"); DANGER = Color.parseColor("#E5484D");
+            TAB_BG = Color.parseColor("#F7F7F7"); SEARCH_BG = Color.parseColor("#FFFFFF");
+            BADGE_RED = Color.parseColor("#FA5151");
             WARN_BG = Color.parseColor("#FDF0E2"); WARN_INK = Color.parseColor("#9A5B13");
             return;
         }
@@ -266,15 +280,17 @@ public class MainActivity extends Activity {
         TERTIARY = Color.parseColor("#8A8A8A");
         ACCENT = Color.parseColor("#5EA8FF");
         TAB_ACTIVE = Color.parseColor("#5EA8FF");
-        HAIRLINE = Color.parseColor("#2E2E2E");
+        HAIRLINE = Color.parseColor("#262626"); // white 5% on #191919
         CHIP = Color.parseColor("#2C2C2C");
-        PINNED_BG = Color.parseColor("#1E1E1E");
+        PINNED_BG = Color.parseColor("#232323"); // pinned lighter than cell (dark)
         CORAL = Color.parseColor("#F0A184");
         CORAL_SOFT = Color.parseColor("#4A2C20");
         TEAL = Color.parseColor("#5EC8BC");
         TEAL_SOFT = Color.parseColor("#1E3A36");
         CUSTOM_SOFT = Color.parseColor("#17345C");
         DANGER = Color.parseColor("#FA5151");
+        TAB_BG = Color.parseColor("#1E1E1E"); SEARCH_BG = Color.parseColor("#2C2C2C");
+        BADGE_RED = Color.parseColor("#FA5151");
         WARN_BG = Color.parseColor("#33270F");
         WARN_INK = Color.parseColor("#E0A526");
     }
@@ -311,7 +327,7 @@ public class MainActivity extends Activity {
         t.setText(text);
         t.setTextSize(sizeSp * fontScale);
         t.setTextColor(color);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        if (bold) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); // WeChat 500, never 700
         t.setFontFeatureSettings("tnum"); // tabular digits: times/counts don't jitter
         return t;
     }
@@ -387,7 +403,7 @@ public class MainActivity extends Activity {
         FrameLayout bar = new FrameLayout(this);
         bar.setBackgroundColor(CANVAS);
         bar.setMinimumHeight(dp(56));
-        TextView t = label(title, 17, INK, true);
+        TextView t = label(title, 17, INK, false);
         t.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -396,11 +412,11 @@ public class MainActivity extends Activity {
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.HORIZONTAL);
         right.setGravity(Gravity.CENTER_VERTICAL);
-        right.setPadding(0, 0, dp(8), 0);
+        right.setPadding(0, 0, dp(4), 0);
         if (withSearch) {
             ImageView search = iconView(R.drawable.ic_search, 48, INK);
             search.setContentDescription("搜索朋友");
-            search.setPadding(dp(12), dp(12), dp(12), dp(12));
+            search.setPadding(dp(11), dp(11), dp(11), dp(11));
             search.setBackground(pressedBg(CANVAS, 12));
             search.setOnClickListener(v -> {
                 showTab(0);
@@ -412,7 +428,7 @@ public class MainActivity extends Activity {
         if (withPlus) {
             ImageView plus = iconView(R.drawable.ic_plus_circle, 48, INK);
             plus.setContentDescription("更多");
-            plus.setPadding(dp(12), dp(12), dp(12), dp(12));
+            plus.setPadding(dp(11), dp(11), dp(11), dp(11));
             plus.setBackground(pressedBg(CANVAS, 12));
             plus.setOnClickListener(v -> showPlusMenu(plus));
             right.addView(plus);
@@ -432,26 +448,54 @@ public class MainActivity extends Activity {
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setBackground(rounded(Color.parseColor("#3A3A3A"), 0, 8));
-        menu.setPadding(0, dp(6), 0, dp(6));
+        menu.setPadding(0, dp(4), 0, dp(4));
         String[] labels = {"添加 AI 朋友", "添加自定义站点"};
         int[] menuIcons = {R.drawable.ic_person_add, R.drawable.ic_folder};
         Runnable[] actions = {
                 () -> addFriendMenu(),
                 () -> promptAddAccount("custom"),
         };
-        PopupWindow popup = new PopupWindow(menu, dp(196),
+        // Triangle pointer aimed at the ⊕ (WeChat signature detail).
+        View triangle = new View(this);
+        triangle.setBackground(new android.graphics.drawable.Drawable() {
+            private final android.graphics.Paint paint = new android.graphics.Paint(
+                    android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override public void draw(android.graphics.Canvas canvas) {
+                paint.setColor(Color.parseColor("#3A3A3A"));
+                android.graphics.Path path = new android.graphics.Path();
+                path.moveTo(0, getBounds().height());
+                path.lineTo(getBounds().width() / 2f, 0);
+                path.lineTo(getBounds().width(), getBounds().height());
+                path.close();
+                canvas.drawPath(path, paint);
+            }
+            @Override public void setAlpha(int a) { }
+            @Override public void setColorFilter(android.graphics.ColorFilter cf) { }
+            @Override public int getOpacity() {
+                return android.graphics.PixelFormat.TRANSLUCENT;
+            }
+        });
+        LinearLayout triangleRow = new LinearLayout(this);
+        triangleRow.setGravity(Gravity.END);
+        triangleRow.setPadding(0, 0, dp(22), 0);
+        triangleRow.addView(triangle, new LinearLayout.LayoutParams(dp(14), dp(7)));
+        LinearLayout popupRoot = new LinearLayout(this);
+        popupRoot.setOrientation(LinearLayout.VERTICAL);
+        popupRoot.addView(triangleRow);
+        popupRoot.addView(menu);
+        PopupWindow popup = new PopupWindow(popupRoot, dp(196),
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setMinimumHeight(dp(52));
+            row.setMinimumHeight(dp(56));
             row.setPadding(dp(16), 0, dp(16), 0);
             row.setBackground(pressedBg(Color.parseColor("#3A3A3A"), 0));
-            row.addView(iconView(menuIcons[i], 22, Color.WHITE),
+            row.addView(iconView(menuIcons[i], 24, Color.WHITE),
                     new LinearLayout.LayoutParams(dp(28), dp(28)));
-            TextView text = label(labels[i], 15, Color.WHITE, false);
+            TextView text = label(labels[i], 16, Color.WHITE, false);
             text.setPadding(dp(12), 0, 0, 0);
             row.addView(text);
             row.setOnClickListener(v -> { popup.dismiss(); actions[idx].run(); });
@@ -467,7 +511,8 @@ public class MainActivity extends Activity {
             }
         }
         popup.setElevation(dp(8));
-        popup.showAsDropDown(anchor, -dp(150), dp(2));
+        popup.setAnimationStyle(android.R.style.Animation_Dialog); // 150-200ms fade, no fly-in
+        popup.showAsDropDown(anchor, -dp(150), -dp(4));
     }
 
     private EditText searchInput;
@@ -478,7 +523,7 @@ public class MainActivity extends Activity {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.HORIZONTAL);
         wrap.setGravity(Gravity.CENTER_VERTICAL);
-        wrap.setBackground(rounded(PAGE, 0, 10));
+        wrap.setBackground(rounded(SEARCH_BG, 0, 6));
         wrap.setPadding(dp(12), 0, dp(12), 0);
         wrap.addView(iconView(R.drawable.ic_search, 18, TERTIARY));
         searchInput = new EditText(this);
@@ -499,12 +544,15 @@ public class MainActivity extends Activity {
         });
         wrap.addView(searchInput, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        TextView clear = label("✕", 14, TERTIARY, false);
+        TextView clear = label("取消", 15, ACCENT, false);
         clear.setGravity(Gravity.CENTER);
-        clear.setContentDescription("清除搜索");
+        clear.setContentDescription("取消搜索");
         clear.setVisibility(View.GONE);
-        clear.setOnClickListener(v -> searchInput.setText(""));
-        wrap.addView(clear, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        clear.setPadding(dp(12), 0, dp(4), 0);
+        clear.setOnClickListener(v -> {
+            searchInput.setText("");
+            searchInput.clearFocus();
+        });
         searchInput.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
             public void onTextChanged(CharSequence c, int a, int b, int d) {
@@ -513,9 +561,13 @@ public class MainActivity extends Activity {
             public void afterTextChanged(Editable e) { }
         });
         LinearLayout outer = new LinearLayout(this);
-        outer.setPadding(dp(12), dp(4), dp(12), dp(10));
+        outer.setOrientation(LinearLayout.HORIZONTAL);
+        outer.setGravity(Gravity.CENTER_VERTICAL);
+        outer.setPadding(dp(12), dp(8), dp(12), dp(8));
         outer.addView(wrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+                0, dp(40), 1f));
+        outer.addView(clear, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
         return outer;
     }
 
@@ -564,14 +616,14 @@ public class MainActivity extends Activity {
     private LinearLayout buildTabBar() {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackgroundColor(PAGE);
+        wrap.setBackgroundColor(TAB_BG);
         View divider = new View(this);
         divider.setBackgroundColor(HAIRLINE);
         wrap.addView(divider, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setPadding(0, dp(4), 0, dp(6));
+        bar.setPadding(0, dp(4), 0, dp(4));
         String[] names = {"消息", "通讯录", "发现", "我"};
         int[] icons = {R.drawable.ic_tab_message, R.drawable.ic_tab_contacts,
                 R.drawable.ic_tab_discover, R.drawable.ic_tab_me};
@@ -583,8 +635,8 @@ public class MainActivity extends Activity {
             item.setContentDescription(names[i]);
             ImageView icon = new ImageView(this);
             icon.setImageResource(icons[i]);
-            item.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
-            TextView text = label(names[i], 11, SECONDARY, false);
+            item.addView(icon, new LinearLayout.LayoutParams(dp(28), dp(28)));
+            TextView text = label(names[i], 10, SECONDARY, false);
             text.setGravity(Gravity.CENTER);
             item.addView(text);
             tabIcons[i] = icon;
@@ -597,8 +649,8 @@ public class MainActivity extends Activity {
                 }
                 showTab(tab);
             });
-            item.setBackground(pressedBg(PAGE, 0));
-            bar.addView(item, new LinearLayout.LayoutParams(0, dp(56), 1f));
+            item.setBackground(pressedBg(TAB_BG, 0));
+            bar.addView(item, new LinearLayout.LayoutParams(0, dp(52), 1f));
         }
         wrap.addView(bar);
         return wrap;
@@ -627,6 +679,13 @@ public class MainActivity extends Activity {
                         .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
             }
             int color = i == tab ? TAB_ACTIVE : SECONDARY;
+            int[] filled = {R.drawable.ic_tab_message, R.drawable.ic_tab_contacts,
+                    R.drawable.ic_tab_discover, R.drawable.ic_tab_me};
+            int[] outline = {R.drawable.ic_tab_message_outline,
+                    R.drawable.ic_tab_contacts_outline,
+                    R.drawable.ic_tab_discover_outline,
+                    R.drawable.ic_tab_me_outline};
+            tabIcons[i].setImageResource(i == tab ? filled[i] : outline[i]);
             tabIcons[i].setColorFilter(color);
             tabLabels[i].setTextColor(color);
         }
@@ -709,15 +768,13 @@ public class MainActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.setPadding(dp(32), dp(64), dp(32), dp(32));
-        TextView icon = label("＋", 28, Color.WHITE, false);
-        icon.setGravity(Gravity.CENTER);
-        icon.setBackground(rounded(ACCENT, 0, 12));
-        col.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
-        TextView t = label(text, 15, SECONDARY, false);
+        ImageView icon = iconView(R.drawable.ic_tab_message_outline, 48, TERTIARY);
+        col.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView t = label(text, 14, SECONDARY, false);
         t.setPadding(0, dp(16), 0, dp(16));
         col.addView(t);
         Button b = chipButton(buttonText);
-        b.setBackground(pressedBg(ACCENT, 10));
+        b.setBackground(pressedBg(ACCENT, 8));
         b.setTextColor(Color.WHITE);
         b.setPadding(dp(24), 0, dp(24), 0);
         b.setOnClickListener(action);
@@ -725,12 +782,14 @@ public class MainActivity extends Activity {
         return col;
     }
 
-    private View insetDivider() {
+    private View insetDivider() { return insetDivider(76); }
+
+    private View insetDivider(int insetDp) {
         View d = new View(this);
         d.setBackgroundColor(HAIRLINE);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2));
-        lp.setMargins(dp(76), 0, 0, 0); // starts at text area (16+48+12)
+        lp.setMargins(dp(insetDp), 0, 0, 0); // starts at text area
         d.setLayoutParams(lp);
         LinearLayout holder = new LinearLayout(this); // transparent: pinned rows stay continuous
         holder.addView(d);
@@ -830,13 +889,13 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackground(pressedBg(a.pinned ? PINNED_BG : PAGE, 0));
         row.setPadding(dp(16), dp(12), dp(16), dp(12));
-        row.setMinimumHeight(dp(72));
-        FrameLayout avatarHolder = (FrameLayout) avatarView(a, 48);
+        row.setMinimumHeight(dp(contactsStyle ? 60 : 72));
+        FrameLayout avatarHolder = (FrameLayout) avatarView(a, contactsStyle ? 40 : 48);
         if (!contactsStyle && a.lastUsed <= 0) {
             View redDot = new View(this);
             GradientDrawable rd = new GradientDrawable();
             rd.setShape(GradientDrawable.OVAL);
-            rd.setColor(DANGER);
+            rd.setColor(BADGE_RED);
             redDot.setBackground(rd);
             FrameLayout.LayoutParams rdlp = new FrameLayout.LayoutParams(dp(10), dp(10));
             rdlp.gravity = Gravity.TOP | Gravity.END;
@@ -851,9 +910,9 @@ public class MainActivity extends Activity {
         LinearLayout nameRow = new LinearLayout(this);
         nameRow.setOrientation(LinearLayout.HORIZONTAL);
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView name = label(displayName(a), 16, INK, true);
+        TextView name = label(displayName(a), 17, INK, false);
         name.setSingleLine(true);
-        name.setMaxWidth(dp(190));
+        name.setMaxWidth(dp(200));
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         nameRow.addView(name, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -866,7 +925,12 @@ public class MainActivity extends Activity {
         nameRow.addView(badge, blp);
         texts.addView(nameRow);
         String subtitle;
-        if (profileSyncing.contains(a.id) && a.avatarFile == null) {
+        LoginState.State syncState = profileSyncStates.get(a.id);
+        if (syncState == LoginState.State.NOT_LOGGED_IN) {
+            subtitle = "未登录 · 登录后自动同步形象";
+        } else if (syncState == LoginState.State.SYNC_FAILED && a.avatarFile == null) {
+            subtitle = "形象同步失败，登录后自动重试";
+        } else if (profileSyncing.contains(a.id) && a.avatarFile == null) {
             subtitle = "正在同步形象…";
         } else if (contactsStyle) {
             // 个性签名-style status line
@@ -874,27 +938,31 @@ public class MainActivity extends Activity {
                     : liveViews.containsKey(a.id) ? "隔离生效 · 已打开" : "隔离生效 · 待打开")
                     + " · " + hostOf(a);
         } else if (a.lastUsed > 0) {
-            subtitle = a.platformLabel() + " · " + hostOf(a) + " · 最近使用";
+            subtitle = hostOf(a) + " · 最近使用"; // platform already in badge
         } else {
-            subtitle = a.platformLabel() + " · " + hostOf(a) + " · 未打开";
+            subtitle = hostOf(a) + " · 未打开";
         }
         if ("hark".equals(a.platform) && !contactsStyle) {
             subtitle += " · 建议邮箱登录";
         }
-        TextView sub = label(subtitle, 14, SECONDARY, false);
-        sub.setSingleLine(true);
-        sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        sub.setPadding(0, dp(4), 0, 0);
-        texts.addView(sub);
+        if (!contactsStyle) { // WeChat contacts row: name only, no preview
+            TextView sub = label(subtitle, 14, SECONDARY, false);
+            sub.setSingleLine(true);
+            sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            sub.setPadding(0, dp(4), 0, 0);
+            texts.addView(sub);
+        }
         row.addView(texts, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        LinearLayout right = new LinearLayout(this);
-        right.setOrientation(LinearLayout.VERTICAL);
-        right.setGravity(Gravity.END);
-        TextView time = label(timeLabel(a.lastUsed), 12, TERTIARY, false);
-        right.addView(time);
-        row.addView(right);
+        if (!contactsStyle) {
+            LinearLayout right = new LinearLayout(this);
+            right.setOrientation(LinearLayout.VERTICAL);
+            right.setGravity(Gravity.END);
+            TextView time = label(timeLabel(a.lastUsed), 12, TERTIARY, false);
+            right.addView(time);
+            row.addView(right);
+        }
 
         row.setOnClickListener(v -> showAccount(a.id));
         row.setOnLongClickListener(v -> { accountMenu(a); return true; });
@@ -906,7 +974,7 @@ public class MainActivity extends Activity {
     private View buildContactsPage() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.addView(topBar("通讯录", false, true));
+        page.addView(topBar("通讯录", true, true));
         if (!multiProfile) page.addView(isolationWarning());
         FrameLayout body = new FrameLayout(this);
         ScrollView scroll = new ScrollView(this);
@@ -932,9 +1000,9 @@ public class MainActivity extends Activity {
         }
         for (String[] item : indexList) {
             final String key = item[1];
-            TextView t = label(item[0], 11, TERTIARY, false);
+            TextView t = label(item[0], 10, TERTIARY, false);
             t.setGravity(Gravity.CENTER);
-            t.setPadding(dp(10), dp(5), dp(10), dp(5));
+            t.setPadding(dp(6), dp(3), dp(6), dp(3));
             t.setBackground(pressedBg(PAGE, 8));
             t.setOnClickListener(v -> {
                 View header = contactGroupHeaders.get(key);
@@ -976,6 +1044,7 @@ public class MainActivity extends Activity {
         contactGroupHeaders.clear();
         contactsList.addView(entryRow(R.drawable.ic_person_add, Color.parseColor("#F5A623"), "新的朋友",
                 () -> addFriendMenu()));
+        contactsList.addView(insetDivider(70));
         contactsList.addView(entryRow(R.drawable.ic_tag, Color.parseColor("#4C8DFF"), "标签 · 平台筛选",
                 () -> cyclePlatformFilter()));
         for (int g = 0; g < PLATFORM_IDS.length; g++) {
@@ -998,18 +1067,14 @@ public class MainActivity extends Activity {
             LinearLayout header = new LinearLayout(this);
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
-            header.setBackground(pressedBg(PAGE, 0));
+            header.setBackground(pressedBg(CANVAS, 0)); // WeChat group band
             header.setPadding(dp(16), 0, dp(16), 0);
-            header.setMinimumHeight(dp(52));
-            TextView chevron = label(collapsed ? "›" : "⌄", 18, SECONDARY, false);
-            chevron.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(48)));
-            chevron.setGravity(Gravity.CENTER);
-            header.addView(chevron);
-            TextView title = label(PLATFORM_LABELS[g] + " 好友", 15, INK, false);
+            header.setMinimumHeight(dp(32));
+            TextView title = label(PLATFORM_LABELS[g] + " 好友", 13, SECONDARY, false);
             header.addView(title, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            header.addView(label(online + "/" + members.size() + " 已打开",
-                    13, SECONDARY, false));
+            header.addView(label(online + "/" + members.size() + " 已打开"
+                    + (collapsed ? "  ›" : ""), 12, TERTIARY, false));
             header.setOnClickListener(v -> {
                 if (collapsed) collapsedGroups.remove(platform);
                 else collapsedGroups.add(platform);
@@ -1026,7 +1091,7 @@ public class MainActivity extends Activity {
                 }
                 for (int i = 0; i < members.size(); i++) {
                     contactsList.addView(friendRow(members.get(i), true));
-                    if (i < members.size() - 1) contactsList.addView(insetDivider());
+                    if (i < members.size() - 1) contactsList.addView(insetDivider(68));
                 }
             }
             View gap = new View(this);
@@ -1068,10 +1133,6 @@ public class MainActivity extends Activity {
                 meCell(R.drawable.ic_info, CORAL, "账号总览", null, v -> accountOverview()),
                 meCell(R.drawable.ic_shield, TAB_ACTIVE, "登录状态检查", null, v -> healthCheck()),
         }));
-        TextView note = label("发现页只放工具；添加朋友在通讯录，设置与更新在「我」。",
-                12, TERTIARY, false);
-        note.setPadding(dp(16), dp(16), dp(16), dp(16));
-        col.addView(note);
         return page;
     }
 
@@ -1084,7 +1145,7 @@ public class MainActivity extends Activity {
     private View buildMePage() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.addView(topBar("我", false, false));
+        // WeChat「我」has no top bar: profile header is the first thing.
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false); // WeChat: no persistent scrollbar
         LinearLayout col = new LinearLayout(this);
@@ -1097,7 +1158,7 @@ public class MainActivity extends Activity {
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.setBackgroundColor(PAGE);
-        head.setPadding(dp(20), dp(24), dp(20), dp(24));
+        head.setPadding(dp(20), dp(40), dp(16), dp(24));
         Account me = findAccount(activeId);
         if (me != null) {
             head.addView(avatarView(me, 64));
@@ -1113,7 +1174,7 @@ public class MainActivity extends Activity {
         headTexts.addView(label(me != null ? displayName(me) : "AI Pro", 20, INK, true));
         TextView sub = label(me != null
                 ? me.platformLabel() + " · " + hostOf(me)
-                : "20+ 主流 AI 多账号工作台", 13, SECONDARY, false);
+                : "20+ 主流 AI 多账号工作台", 14, SECONDARY, false);
         sub.setPadding(0, dp(4), 0, 0);
         headTexts.addView(sub);
         TextView pill = label(multiProfile ? "＋ 隔离生效" : "＋ 共享登录状态", 12, SECONDARY, false);
@@ -1127,19 +1188,21 @@ public class MainActivity extends Activity {
         headTexts.addView(pill);
         head.addView(headTexts, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView headChevron = label("›", 20, TERTIARY, false);
+        headChevron.setGravity(Gravity.CENTER);
+        head.addView(headChevron, new LinearLayout.LayoutParams(dp(24), dp(48)));
         if (me != null) head.setOnClickListener(v -> showAccountDetail(me));
         col.addView(head);
 
-        TextView themeVal = label(themeLabel(), 13, SECONDARY, false);
-        TextView fontVal = label(fontLabel(), 13, SECONDARY, false);
-        TextView keepVal = label(maxLiveWebViews + " 个", 13, SECONDARY, false);
-        TextView storageVal = label("计算中…", 13, SECONDARY, false);
+        TextView themeVal = label(themeLabel(), 14, SECONDARY, false);
+        TextView fontVal = label(fontLabel(), 14, SECONDARY, false);
+        TextView keepVal = label(maxLiveWebViews + " 个", 14, SECONDARY, false);
+        TextView storageVal = label("计算中…", 14, SECONDARY, false);
         new Thread(() -> {
             String v = storageSummary();
             uiHandler.post(() -> storageVal.setText(v));
         }).start();
 
-        col.addView(settingsGroupTitle("账号与安全"));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_person, ACCENT, "账号管理", null, v -> {
                     showTab(1);
@@ -1148,7 +1211,6 @@ public class MainActivity extends Activity {
                 meCell(R.drawable.ic_shield, TEAL, "账号隔离状态", null, v -> showIsolationInfo()),
                 meCell(R.drawable.ic_folder, CORAL, "加密备份与恢复", null, v -> backupMenu()),
         }));
-        col.addView(settingsGroupTitle("通用"));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_refresh, ACCENT, "后台保活上限", keepVal, v ->
                         choiceDialog("后台保活上限",
@@ -1180,7 +1242,6 @@ public class MainActivity extends Activity {
                                 + "需要分账号出口时请用系统 VPN/代理；桌面版支持每账号 HTTP/SOCKS5 代理。")
                         .setPositiveButton("知道了", null).show()),
         }));
-        col.addView(settingsGroupTitle("外观"));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_smile, ACCENT, "深色模式", themeVal, v ->
                         choiceDialog("深色模式",
@@ -1199,7 +1260,6 @@ public class MainActivity extends Activity {
                                     recreate();
                                 })),
         }));
-        col.addView(settingsGroupTitle("通知"));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_smile, CORAL, "同步完成提醒", null, v ->
                         choiceDialog("同步完成提醒",
@@ -1209,19 +1269,16 @@ public class MainActivity extends Activity {
                                     toast(idx == 0 ? "已开启同步提醒" : "已关闭同步提醒");
                                 })),
         }));
-        col.addView(settingsGroupTitle("存储"));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_folder, ACCENT, "缓存与数据占用", storageVal, v ->
                         storageMenu(storageVal)),
         }));
-        col.addView(settingsGroupTitle("更新"));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_update, CORAL, "检查更新",
-                        label("当前 " + APP_VERSION, 13, SECONDARY, false),
+                        label("当前 " + APP_VERSION, 14, SECONDARY, false),
                         v -> updateManager.checkForUpdates()),
                 meCell(R.drawable.ic_file, TEAL, "更新日志", null, v -> showChangelog()),
         }));
-        col.addView(settingsGroupTitle("关于"));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_info, SECONDARY, "关于 AI Pro", null, v -> showAbout()),
                 meCell(R.drawable.ic_file, SECONDARY, "开源许可", null, v -> new AlertDialog.Builder(this)
@@ -1245,11 +1302,6 @@ public class MainActivity extends Activity {
         return page;
     }
 
-    private View settingsGroupTitle(String title) {
-        TextView t = label(title, 13, SECONDARY, false);
-        t.setPadding(dp(16), dp(18), dp(16), dp(6));
-        return t;
-    }
 
     private String themeLabel() {
         String t = prefs.getString("theme", "system");
@@ -1341,7 +1393,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         new AlertDialog.Builder(this)
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -1499,7 +1551,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(12), 0, 0);
+        lp.setMargins(0, dp(8), 0, 0); // WeChat 8dp gray groove
         group.setLayoutParams(lp);
         for (int i = 0; i < cells.length; i++) {
             group.addView(cells[i]);
@@ -1526,8 +1578,8 @@ public class MainActivity extends Activity {
         cell.setPadding(dp(16), 0, dp(12), 0);
         cell.setMinimumHeight(dp(56));
         FrameLayout iconHolder = new FrameLayout(this);
-        ImageView icon = iconView(iconRes, 24, iconColor);
-        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(24), dp(24));
+        ImageView icon = iconView(iconRes, 26, iconColor);
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(26), dp(26));
         ilp.gravity = Gravity.CENTER;
         iconHolder.addView(icon, ilp);
         cell.addView(iconHolder, new LinearLayout.LayoutParams(dp(32), dp(32)));
@@ -1536,7 +1588,7 @@ public class MainActivity extends Activity {
         cell.addView(t, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (valueView != null) cell.addView(valueView);
-        TextView chevron = label("›", 18, SECONDARY, false);
+        TextView chevron = label("›", 18, TERTIARY, false);
         chevron.setPadding(dp(8), 0, 0, 0);
         cell.addView(chevron);
         cell.setOnClickListener(action);
@@ -1631,10 +1683,10 @@ public class MainActivity extends Activity {
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.CENTER_VERTICAL);
-        bottom.setBackgroundColor(CANVAS);
+        bottom.setBackgroundColor(TAB_BG);
         bottom.setPadding(dp(12), dp(8), dp(12), dp(8));
         TextView hint = label("在上方页面输入框中发消息，＋ 可上传图片/文件", 14, TERTIARY, false);
-        hint.setBackground(rounded(PAGE, 0, 8));
+        hint.setBackground(rounded(SEARCH_BG, 0, 6));
         hint.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -1643,7 +1695,7 @@ public class MainActivity extends Activity {
         ImageView gridBtn = iconView(R.drawable.ic_plus_circle, 48, SECONDARY);
         gridBtn.setContentDescription("更多功能：相册、拍摄、文件");
         gridBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
-        gridBtn.setBackground(pressedBg(CANVAS, 12));
+        gridBtn.setBackground(pressedBg(TAB_BG, 12));
         gridBtn.setOnClickListener(v -> showChatGridMenu());
         bottom.addView(gridBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         screen.addView(bottom);
@@ -1670,8 +1722,14 @@ public class MainActivity extends Activity {
 
     private void exitWebView() {
         inWebView = false;
-        webRoot.setVisibility(View.GONE);
         mainRoot.setVisibility(View.VISIBLE);
+        webRoot.animate().translationX(dp(56)).alpha(0.6f).setDuration(200)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                .withEndAction(() -> {
+                    webRoot.setVisibility(View.GONE);
+                    webRoot.setTranslationX(0);
+                    webRoot.setAlpha(1f);
+                }).start();
         WebView w = liveViews.get(activeId);
         if (w != null) w.onPause();
         refreshAll();
@@ -1691,7 +1749,7 @@ public class MainActivity extends Activity {
         Dialog dialog = new Dialog(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackgroundColor(CANVAS);
+        col.setBackgroundColor(TAB_BG);
         col.setPadding(dp(16), dp(20), dp(16), dp(24));
         String[] labels = {"相册", "拍摄", "文件", "刷新",
                 "同步形象", "账号详情", "账号管理", "返回列表"};
@@ -1719,7 +1777,7 @@ public class MainActivity extends Activity {
                 item.setOrientation(LinearLayout.VERTICAL);
                 item.setGravity(Gravity.CENTER);
                 FrameLayout tile = new FrameLayout(this);
-                tile.setBackground(rounded(PAGE, 0, 16));
+                tile.setBackground(rounded(SEARCH_BG, 0, 12));
                 ImageView icon = iconView(icons[idx], 30, SECONDARY);
                 FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(30), dp(30));
                 ilp.gravity = Gravity.CENTER;
@@ -1730,6 +1788,7 @@ public class MainActivity extends Activity {
                 text.setPadding(0, dp(8), 0, 0);
                 item.addView(text);
                 item.setContentDescription(labels[idx]);
+                item.setBackground(pressedBg(TAB_BG, 12));
                 item.setOnClickListener(v -> { dialog.dismiss(); actions[idx].run(); });
                 grid.addView(item, new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1902,13 +1961,101 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------- avatar/name auto-sync
 
-    private boolean isLoginUrl(String url) {
-        if (url == null) return true;
-        String u = url.toLowerCase(Locale.ROOT);
-        return u.contains("/login") || u.contains("/signin") || u.contains("/sign-in")
-                || u.contains("/auth") || u.contains("accounts.google")
-                || u.contains("appleid.apple");
+    private boolean isLoginUrl(Account a, String url) {
+        return LoginState.isLoginUrl(a == null ? "custom" : a.platform, url);
     }
+
+    private LoginState.State profileState(Account a) {
+        LoginState.State st = profileSyncStates.get(a.id);
+        return st == null ? LoginState.State.UNKNOWN : st;
+    }
+
+    private void setProfileState(Account a, LoginState.Event event) {
+        LoginState.State next = LoginState.next(profileState(a), event);
+        profileSyncStates.put(a.id, next);
+        if (next == LoginState.State.LOGGED_IN_SYNCING) profileSyncing.add(a.id);
+        else profileSyncing.remove(a.id);
+    }
+
+    /**
+     * Verdict: not logged in. Show 未登录， cancel pending fetches, drop
+     * hook-collected identity, PRESERVE cached avatar/name (never
+     * overwrite with placeholder, never mark sync failed).
+     */
+    private void applyNotLoggedIn(Account a) {
+        Runnable pending = profileCheckTasks.remove(a.id);
+        if (pending != null) uiHandler.removeCallbacks(pending);
+        profileSyncAttempts.remove(a.id);
+        lastNotLoggedInAt.put(a.id, System.currentTimeMillis());
+        lastSyncResult.put(a.id, "未登录，登录后自动同步形象");
+        setProfileState(a, LoginState.Event.NOT_LOGGED_IN);
+        WebView w = liveViews.get(a.id);
+        if (w != null) {
+            w.evaluateJavascript("try{window.__mhAvatar='';window.__mhName='';"
+                    + "window.__mhIdentityAt=0;}catch(e){}", null);
+        }
+        refreshAll();
+    }
+
+    private interface ProbeCallback { void onVerdict(LoginState.Verdict verdict); }
+
+    /** Probe URL+DOM signals; collects no identity. */
+    private void probeLogin(Account a, ProbeCallback cb) {
+        WebView w = liveViews.get(a.id);
+        if (w == null) { cb.onVerdict(LoginState.Verdict.UNKNOWN); return; }
+        String url = w.getUrl();
+        if (isLoginUrl(a, url)) { cb.onVerdict(LoginState.Verdict.NOT_LOGGED_IN); return; }
+        w.evaluateJavascript(LoginState.probeScript(a.platform), value -> {
+            LoginState.Signals sig = new LoginState.Signals();
+            try {
+                JSONObject o = parseJsJson(value);
+                if (o != null) {
+                    sig.hasPasswordField = o.optBoolean("hasPasswordField");
+                    sig.hasLoginForm = o.optBoolean("hasLoginForm");
+                    sig.hasLoginCta = o.optBoolean("hasLoginCta");
+                    sig.hasComposer = o.optBoolean("hasComposer");
+                    sig.hasUserMenu = o.optBoolean("hasUserMenu");
+                    sig.hasAccountAvatar = o.optBoolean("hasAccountAvatar");
+                    sig.hasPlatformSignal = o.optBoolean("hasPlatformSignal");
+                    sig.hasConnectedStatus = o.optBoolean("hasConnectedStatus");
+                }
+            } catch (Exception ignored) { }
+            cb.onVerdict(LoginState.classify(a.platform, url, sig));
+        });
+    }
+
+    private JSONObject parseJsJson(String value) {
+        if (value == null || "null".equals(value)) return null;
+        try {
+            return new JSONObject(new org.json.JSONTokener(value).nextValue().toString());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Periodic refresh: only accounts previously confirmed logged in. */
+    private final Runnable profilePollTask = new Runnable() {
+        @Override public void run() {
+            for (Account a : accounts) {
+                if ("custom".equals(a.platform) || !liveViews.containsKey(a.id)) continue;
+                LoginState.State st = profileState(a);
+                if (st == LoginState.State.NOT_LOGGED_IN
+                        || st == LoginState.State.CHECKING
+                        || st == LoginState.State.LOGGED_IN_SYNCING) continue;
+                long lastSync = lastProfileSyncAt.containsKey(a.id)
+                        ? lastProfileSyncAt.get(a.id) : 0;
+                long lastCheck = lastProfileCheckAt.containsKey(a.id)
+                        ? lastProfileCheckAt.get(a.id) : 0;
+                if (st == LoginState.State.SYNCED
+                        && System.currentTimeMillis() - lastSync < 10 * 60_000) continue;
+                if (st == LoginState.State.SYNC_FAILED
+                        && System.currentTimeMillis() - lastCheck
+                                < LoginState.retryDelayMs(LoginState.MAX_ATTEMPTS)) continue;
+                checkLoginAndSync(a, false);
+            }
+            uiHandler.postDelayed(this, 60_000);
+        }
+    };
 
     /**
      * Fetch/XHR hook injected at page start (approach verified in
@@ -1921,9 +2068,9 @@ public class MainActivity extends Activity {
             "(function(){try{if(window.__mhHooked)return;window.__mhHooked=true;"
             + "function scan(t){try{if(!t||t.length>600000)return;"
             + "var m=t.match(/\"(?:avatar_url|avatarUrl|profile_pic_url|profilePictureUrl|picture|avatar)\"\\s*:\\s*\"(https?:[^\"\\\\]+)\"/);"
-            + "if(m)window.__mhAvatar=m[1].replace(/\\\\\\//g,'/');"
+            + "if(m){window.__mhAvatar=m[1].replace(/\\\\\\//g,'/');window.__mhIdentityAt=Date.now();}"
             + "var n=t.match(/\"(?:display_name|displayName|full_name|fullName)\"\\s*:\\s*\"([^\"\\\\]{1,40})\"/);"
-            + "if(n)window.__mhName=n[1];}catch(e){}}"
+            + "if(n){window.__mhName=n[1];window.__mhIdentityAt=Date.now();}}catch(e){}}"
             + "var of=window.fetch;if(of){window.fetch=function(){var p=of.apply(this,arguments);"
             + "p.then(function(r){try{r.clone().text().then(scan).catch(function(){});}catch(e){}}).catch(function(){});"
             + "return p;};}"
@@ -1935,57 +2082,112 @@ public class MainActivity extends Activity {
             + "}catch(e){}})()";
 
     /**
-     * Triggered automatically after login and on every chat open until an
-     * avatar is cached; SPA avatars may render late, so retry over ~45s.
+     * Login check trigger (account open / page finished / SPA navigation
+     * = login transition / periodic). Schedules a CHECK, never a fetch:
+     * avatar/name extraction runs only after a logged_in verdict.
      */
     private void scheduleProfileSync(Account a) {
-        if (a == null || "custom".equals(a.platform)) return;
-        long last = lastProfileSyncAt.containsKey(a.id) ? lastProfileSyncAt.get(a.id) : 0;
-        boolean stale = System.currentTimeMillis() - last > 10 * 60_000;
-        if (a.avatarFile != null && !stale) return;
-        long[] delays = a.avatarFile == null
-                ? new long[]{1500, 4000, 9000, 20000, 45000}
-                : new long[]{1500, 6000};
-        for (long delay : delays) {
-            uiHandler.postDelayed(() -> syncProfile(a), delay);
-        }
+        scheduleProfileCheck(a, 900, false);
     }
 
-    /** Manual retry from long-press menu, with visible result. */
+    private void scheduleProfileCheck(Account a, long delayMs, boolean force) {
+        if (a == null || "custom".equals(a.platform)) return;
+        LoginState.State st = profileState(a);
+        if (!force && st == LoginState.State.LOGGED_IN_SYNCING) return;
+        if (!force && st == LoginState.State.CHECKING
+                && profileCheckTasks.containsKey(a.id)) return;
+        Runnable pending = profileCheckTasks.remove(a.id);
+        if (pending != null) uiHandler.removeCallbacks(pending);
+        Runnable task = () -> {
+            profileCheckTasks.remove(a.id);
+            checkLoginAndSync(a, force);
+        };
+        profileCheckTasks.put(a.id, task);
+        uiHandler.postDelayed(task, delayMs);
+    }
+
+    /** Manual 同步形象： force overrides freshness, never the login gate. */
     private void manualSyncProfile(Account a) {
         if ("custom".equals(a.platform)) {
             toast("自定义站点不支持形象同步");
             return;
         }
-        lastProfileSyncAt.remove(a.id);
         if (!liveViews.containsKey(a.id)) {
             toast("先打开该账号对话，登录后会自动同步形象");
             showAccount(a.id);
             return;
         }
-        toast("正在同步形象…");
-        syncProfile(a);
-        uiHandler.postDelayed(() -> syncProfile(a), 3000);
+        profileSyncAttempts.remove(a.id);
+        toast("正在确认登录状态…");
+        checkLoginAndSync(a, true);
         uiHandler.postDelayed(() -> {
             String r = lastSyncResult.get(a.id);
-            toast(r == null ? "同步中，请稍后再看账号详情" : "同步形象：" + r);
+            toast(r == null ? LoginState.label(profileState(a)) : "同步形象：" + r);
         }, 4500);
     }
 
-    private void syncProfile(Account a) {
-        WebView w = liveViews.get(a.id);
-        if (w == null) {
+    /**
+     * Login-gated sync entry point: probe first; only LOGGED_IN enters
+     * LOGGED_IN_SYNCING and fetches identity. Not logged in -> 未登录，
+     * no fetch, no failure, cache preserved. Unknown -> re-check with
+     * backoff, fetching nothing.
+     */
+    private void checkLoginAndSync(Account a, boolean force) {
+        if (a == null || "custom".equals(a.platform)) return;
+        if (!liveViews.containsKey(a.id)) {
             lastSyncResult.put(a.id, "未打开对话");
             return;
         }
-        if (isLoginUrl(w.getUrl())) {
-            lastSyncResult.put(a.id, "仍在登录页，登录后自动同步");
-            return;
-        }
-        if (!profileSyncing.contains(a.id)) {
-            profileSyncing.add(a.id);
-            refreshAll();
-        }
+        if (profileCheckInFlight.contains(a.id)) return;
+        profileCheckInFlight.add(a.id);
+        lastProfileCheckAt.put(a.id, System.currentTimeMillis());
+        boolean wasSynced = profileState(a) == LoginState.State.SYNCED;
+        setProfileState(a, LoginState.Event.CHECK_STARTED);
+        refreshAll();
+        probeLogin(a, verdict -> {
+            profileCheckInFlight.remove(a.id);
+            if (verdict == LoginState.Verdict.NOT_LOGGED_IN) {
+                applyNotLoggedIn(a);
+                return;
+            }
+            if (verdict == LoginState.Verdict.UNKNOWN) {
+                int attempts = (profileSyncAttempts.containsKey(a.id)
+                        ? profileSyncAttempts.get(a.id) : 0) + 1;
+                profileSyncAttempts.put(a.id, attempts);
+                if (attempts < LoginState.MAX_ATTEMPTS) {
+                    // Stay CHECKING; re-check only, fetch nothing.
+                    scheduleProfileCheck(a, LoginState.retryDelayMs(attempts), force);
+                } else {
+                    profileSyncAttempts.remove(a.id);
+                    setProfileState(a, LoginState.Event.VERDICT_UNKNOWN);
+                    lastSyncResult.put(a.id, "未能确认登录状态，登录后自动同步形象");
+                    refreshAll();
+                }
+                return;
+            }
+            // Logged in (possibly the login -> app transition).
+            setProfileState(a, LoginState.Event.LOGIN_DETECTED);
+            if (!LoginState.canFetch(profileState(a))) return;
+            long lastSync = lastProfileSyncAt.containsKey(a.id)
+                    ? lastProfileSyncAt.get(a.id) : 0;
+            if (!force && wasSynced && a.avatarFile != null
+                    && System.currentTimeMillis() - lastSync < 10 * 60_000) {
+                profileSyncAttempts.remove(a.id);
+                setProfileState(a, LoginState.Event.SYNC_SUCCEEDED);
+                refreshAll();
+                return;
+            }
+            extractProfile(a, force);
+        });
+    }
+
+    /** Extraction; caller has confirmed login (LOGGED_IN_SYNCING). */
+    private void extractProfile(Account a, boolean force) {
+        WebView w = liveViews.get(a.id);
+        if (w == null || !LoginState.canFetch(profileState(a))) return;
+        if (isLoginUrl(a, w.getUrl())) { applyNotLoggedIn(a); return; }
+        long hookNotBefore = lastNotLoggedInAt.containsKey(a.id)
+                ? lastNotLoggedInAt.get(a.id) : 0;
         // Multi-strategy extraction, best first:
         // 1) API-JSON hook result  2) status-anchored profile card (desktop
         // Layout A)  3) header circular media (desktop Layout B)
@@ -1993,7 +2195,8 @@ public class MainActivity extends Activity {
         // 5) embedded JSON scripts  6) performance image entries
         // 7) og:image meta (last resort, logo-filtered)
         String script = "(function(){try{"
-                + "var out={name:window.__mhName||'',avatar:'',via:'',diag:''};"
+                + "var hookFresh=(window.__mhIdentityAt||0)>=" + hookNotBefore + ";"
+                + "var out={name:hookFresh?(window.__mhName||''):'',avatar:'',via:'',diag:''};"
                 + "function abs(u){try{return new URL(u,location.href).href;}catch(e){return u||'';}}"
                 + "function vis(e){if(!e)return false;var st=getComputedStyle(e);"
                 + "if(st.display==='none'||st.visibility==='hidden')return false;"
@@ -2046,7 +2249,7 @@ public class MainActivity extends Activity {
                 + "var dx=Math.abs((tr.left+tr.width/2)-(r.left+r.width/2));if(dx>150)continue;"
                 + "var d=Math.abs(dy)+dx*0.5;if(d<bd){bd=d;best=t;}}return best;}"
                 // 1) API hook
-                + "if(window.__mhAvatar){out.avatar=window.__mhAvatar;out.via='api-json';"
+                + "if(hookFresh&&window.__mhAvatar){out.avatar=window.__mhAvatar;out.via='api-json';"
                 + "return JSON.stringify(out);}"
                 // 2+3+4) DOM media, scored
                 + "var cands=media(document.body,28,300);"
@@ -2075,50 +2278,77 @@ public class MainActivity extends Activity {
                 + "return JSON.stringify(out);}catch(e){"
                 + "return JSON.stringify({name:'',avatar:'',via:'',diag:'js-error:'+e.message});}})()";
         w.evaluateJavascript(script, value -> {
-            profileSyncing.remove(a.id);
-            try {
-                if (value == null || "null".equals(value)) {
-                    lastSyncResult.put(a.id, "页面无返回（可能仍在加载）");
+            JSONObject o = parseJsJson(value);
+            if (o == null) {
+                retryOrFailProfileSync(a, force, "页面无返回（可能仍在加载）");
+                return;
+            }
+            String name = o.optString("name", "").trim();
+            String avatar = o.optString("avatar", "").trim();
+            String via = o.optString("via", "").trim();
+            String diag = o.optString("diag", "").trim();
+            // Logout / navigation mid-fetch: re-probe and discard rather
+            // than applying identity to a logged-out session.
+            probeLogin(a, verdict -> {
+                if (verdict == LoginState.Verdict.NOT_LOGGED_IN) {
+                    applyNotLoggedIn(a);
+                    return;
+                }
+                if (verdict != LoginState.Verdict.LOGGED_IN) {
+                    setProfileState(a, LoginState.Event.CHECK_STARTED);
+                    scheduleProfileCheck(a, LoginState.retryDelayMs(0), force);
                     refreshAll();
                     return;
                 }
-                String json = new org.json.JSONTokener(value).nextValue().toString();
-                JSONObject o = new JSONObject(json);
-                String name = o.optString("name", "").trim();
-                String avatar = o.optString("avatar", "").trim();
-                String via = o.optString("via", "").trim();
-                String diag = o.optString("diag", "").trim();
-                boolean changed = false;
                 if (!name.isEmpty() && !name.equals(a.syncedName)) {
                     a.syncedName = name;
-                    changed = true;
+                    saveAccounts();
                 }
-                if (changed) saveAccounts();
                 if (!avatar.isEmpty()) {
                     lastSyncResult.put(a.id, "已获取头像（" + via + "），保存中");
+                    saveAvatar(a, avatar, force);
+                } else if (a.avatarFile != null
+                        && a.syncedName != null && !a.syncedName.isEmpty()) {
+                    profileSyncAttempts.remove(a.id);
                     lastProfileSyncAt.put(a.id, System.currentTimeMillis());
-                    saveAvatar(a, avatar);
-                } else {
-                    lastSyncResult.put(a.id, "未找到头像"
-                            + (diag.isEmpty() ? "" : "：" + diag)
-                            + "，将自动重试");
+                    setProfileState(a, LoginState.Event.SYNC_SUCCEEDED);
                     refreshAll();
+                } else {
+                    retryOrFailProfileSync(a, force, "未找到头像"
+                            + (diag.isEmpty() ? "" : "：" + diag));
                 }
-            } catch (Exception e) {
-                lastSyncResult.put(a.id, "解析失败：" + e.getMessage());
-                refreshAll();
-            }
+            });
         });
     }
 
+    /** Logged in but identity not ready: backoff retry, then SYNC_FAILED. */
+    private void retryOrFailProfileSync(Account a, boolean force, String reason) {
+        int attempts = (profileSyncAttempts.containsKey(a.id)
+                ? profileSyncAttempts.get(a.id) : 0) + 1;
+        profileSyncAttempts.put(a.id, attempts);
+        if (attempts < LoginState.MAX_ATTEMPTS) {
+            lastSyncResult.put(a.id, reason + "，将自动重试");
+            setProfileState(a, LoginState.Event.CHECK_STARTED);
+            scheduleProfileCheck(a, LoginState.retryDelayMs(attempts), force);
+        } else {
+            profileSyncAttempts.remove(a.id);
+            lastSyncResult.put(a.id, "形象同步失败（已保留原形象）：" + reason);
+            setProfileState(a, LoginState.Event.SYNC_FAILED);
+        }
+        refreshAll();
+    }
+
     /** Cache avatar locally per account; never uploaded anywhere. */
-    private void saveAvatar(Account a, String avatar) {
+    private void saveAvatar(Account a, String avatar, boolean force) {
         new Thread(() -> {
             try {
                 byte[] bytes;
                 if (avatar.startsWith("data:image")) {
                     int comma = avatar.indexOf(',');
-                    if (avatar.length() > 4 * 1024 * 1024) return;
+                    if (avatar.length() > 4 * 1024 * 1024) {
+                        uiHandler.post(() -> retryOrFailProfileSync(a, force, "头像文件过大"));
+                        return;
+                    }
                     bytes = Base64.decode(avatar.substring(comma + 1), Base64.DEFAULT);
                 } else if (avatar.startsWith("http")) {
                     java.net.HttpURLConnection conn =
@@ -2140,12 +2370,13 @@ public class MainActivity extends Activity {
                         bytes = bos.toByteArray();
                     }
                 } else {
+                    uiHandler.post(() -> retryOrFailProfileSync(a, force, "头像地址无效"));
                     return;
                 }
                 Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                 if (bmp == null) {
-                    lastSyncResult.put(a.id, "头像下载成功但无法解码（可能是 SVG/WebP 异常）");
-                    uiHandler.post(this::refreshAll);
+                    uiHandler.post(() -> retryOrFailProfileSync(a, force,
+                            "头像下载成功但无法解码（可能是 SVG/WebP 异常）"));
                     return;
                 }
                 Bitmap scaled = Bitmap.createScaledBitmap(bmp, 128, 128, true);
@@ -2156,6 +2387,11 @@ public class MainActivity extends Activity {
                     scaled.compress(Bitmap.CompressFormat.JPEG, 90, out);
                 }
                 uiHandler.post(() -> {
+                    // Logged out during download: discard, keep old cache.
+                    if (profileState(a) == LoginState.State.NOT_LOGGED_IN) return;
+                    profileSyncAttempts.remove(a.id);
+                    lastProfileSyncAt.put(a.id, System.currentTimeMillis());
+                    setProfileState(a, LoginState.Event.SYNC_SUCCEEDED);
                     if (prefs != null && prefs.getBoolean("notifySync", true)) {
                         toast("「" + displayName(a) + "」形象已同步");
                     }
@@ -2167,8 +2403,8 @@ public class MainActivity extends Activity {
                     refreshAll();
                 });
             } catch (Exception e) {
-                lastSyncResult.put(a.id, "头像保存失败：" + e.getMessage());
-                uiHandler.post(this::refreshAll);
+                uiHandler.post(() -> retryOrFailProfileSync(a, force,
+                        "头像保存失败：" + e.getMessage()));
             }
         }).start();
     }
@@ -2177,6 +2413,12 @@ public class MainActivity extends Activity {
         avatarCache.remove(a.id);
         lastProfileSyncAt.remove(a.id);
         profileSyncing.remove(a.id);
+        Runnable pending = profileCheckTasks.remove(a.id);
+        if (pending != null) uiHandler.removeCallbacks(pending);
+        profileSyncAttempts.remove(a.id);
+        lastNotLoggedInAt.put(a.id, System.currentTimeMillis());
+        profileSyncStates.put(a.id, LoginState.State.NOT_LOGGED_IN);
+        lastSyncResult.put(a.id, "未登录，登录后自动同步形象");
         if (a.avatarFile != null) {
             try {
                 new File(new File(getFilesDir(), "avatars"), a.avatarFile).delete();
@@ -2194,14 +2436,15 @@ public class MainActivity extends Activity {
         Dialog dialog = new Dialog(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(8), 0, dp(8), dp(12));
+        col.setBackgroundColor(CANVAS);
+        col.setPadding(0, 0, 0, 0);
 
         LinearLayout sheet = new LinearLayout(this);
         sheet.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(PAGE);
-        float r = dp(28);
-        bg.setCornerRadii(new float[]{r, r, r, r, r, r, r, r});
+        float r = dp(12); // WeChat ActionSheet: top corners only
+        bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         sheet.setBackground(bg);
         sheet.setPadding(0, dp(8), 0, dp(8));
         if (title != null && !title.isEmpty()) {
@@ -2212,8 +2455,9 @@ public class MainActivity extends Activity {
         }
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
-            TextView row = label(labels[i], 16,
+            TextView row = label(labels[i], 17,
                     i == dangerIndex ? DANGER : INK, false);
+            row.setBackground(pressedBg(PAGE, 0));
             row.setGravity(Gravity.CENTER);
             row.setMinimumHeight(dp(56));
             row.setOnClickListener(v -> {
@@ -2233,13 +2477,13 @@ public class MainActivity extends Activity {
         }
         col.addView(sheet);
 
-        TextView cancel = label("取消", 16, INK, true);
+        TextView cancel = label("取消", 17, INK, true);
         cancel.setGravity(Gravity.CENTER);
         cancel.setMinimumHeight(dp(56));
-        cancel.setBackground(rounded(PAGE, 0, 16));
+        cancel.setBackground(pressedBg(PAGE, 0));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
-        clp.setMargins(0, dp(8), 0, 0);
+        clp.setMargins(0, dp(8), 0, 0); // 8dp gray groove above cancel
         cancel.setLayoutParams(clp);
         cancel.setOnClickListener(v -> dialog.dismiss());
         col.addView(cancel);
@@ -2378,8 +2622,20 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                // Login completed (main app page reached): auto-fetch avatar/name.
-                if (!isLoginUrl(url)) scheduleProfileSync(account);
+                // Navigation only schedules a login CHECK; avatar/name
+                // fetch waits for a logged_in verdict (guest pages share
+                // the app URL, so URL alone never proves login).
+                if (isLoginUrl(account, url)) applyNotLoggedIn(account);
+                else scheduleProfileSync(account);
+            }
+
+            @Override
+            public void doUpdateVisitedHistory(WebView view, String url,
+                    boolean isReload) {
+                super.doUpdateVisitedHistory(view, url, isReload);
+                // SPA login transition (login page -> app page, no reload).
+                if (isLoginUrl(account, url)) applyNotLoggedIn(account);
+                else scheduleProfileSync(account);
             }
 
             @Override
@@ -2509,9 +2765,17 @@ public class MainActivity extends Activity {
         activeId = id;
         a.lastUsed = System.currentTimeMillis();
         saveAccounts();
+        boolean wasInWebView = inWebView;
         inWebView = true;
         mainRoot.setVisibility(View.GONE);
         webRoot.setVisibility(View.VISIBLE);
+        if (!wasInWebView) { // WeChat push: ~240ms slide-in, no bounce
+            webRoot.setTranslationX(dp(56));
+            webRoot.setAlpha(0.6f);
+            webRoot.animate().translationX(0).alpha(1f).setDuration(240)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                    .start();
+        }
         obtainWebView(a);
         for (Map.Entry<String, WebView> e : liveViews.entrySet()) {
             WebView w = e.getValue();
@@ -2695,6 +2959,7 @@ public class MainActivity extends Activity {
                 + "同步名字：" + (a.syncedName == null ? "未同步" : a.syncedName) + "\n"
                 + "头像：" + (a.avatarFile == null ? "未同步（显示首字母占位）" : "已同步") + "\n"
                 + "隔离：" + (multiProfile ? "独立配置生效" : "⚠ 本机共享登录状态") + "\n"
+                + "登录/同步状态：" + LoginState.label(profileState(a)) + "\n"
                 + "最近同步：" + (sync == null ? "尚未同步，打开对话登录后自动同步" : sync);
         new AlertDialog.Builder(this)
                 .setTitle(displayName(a) + " · 账号详情")
@@ -2816,7 +3081,8 @@ public class MainActivity extends Activity {
         for (Account a : accounts) {
             WebView w = liveViews.get(a.id);
             String state = w == null ? "未打开（不猜测登录态）"
-                    : isLoginUrl(w.getUrl()) ? "⚠ 停在登录页，可能已掉线" : "页面正常";
+                    : LoginState.label(profileState(a));
+            if (w != null) scheduleProfileSync(a); // re-probe live views
             sb.append(displayName(a)).append("：").append(state).append("\n");
         }
         new AlertDialog.Builder(this).setTitle("登录状态检查")
@@ -2891,7 +3157,7 @@ public class MainActivity extends Activity {
         TextView back = iconButton("‹", 28, "返回发现");
         back.setOnClickListener(v -> showTab(2));
         bar.addView(back);
-        TextView title = label("技能 · MCP", 18, INK, true);
+        TextView title = label("技能 · MCP", 17, INK, true);
         bar.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         page.addView(bar);
@@ -3192,6 +3458,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacks(profilePollTask);
+        for (Runnable r : profileCheckTasks.values()) uiHandler.removeCallbacks(r);
+        profileCheckTasks.clear();
         for (WebView w : liveViews.values()) {
             w.stopLoading();
             w.destroy();

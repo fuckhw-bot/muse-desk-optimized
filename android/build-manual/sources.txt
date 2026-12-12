@@ -3,4 +3,5 @@ app/src/main/java/cc/musedesk/android/ApkFileProvider.java
 app/src/main/java/cc/musedesk/android/UpdateManager.java
 app/src/main/java/cc/musedesk/android/VersionCompare.java
 app/src/main/java/cc/musedesk/android/TimeFormat.java
+app/src/main/java/cc/musedesk/android/LoginState.java
 /home/hatch/workspace/projects/muse-desk-monorepo/android/build-manual/gen/cc/musedesk/android/R.java

@@ -160,9 +160,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 }`}
               >
                 {acct.avatarUrl ? (
-                  <img src={acct.avatarUrl} alt={acct.name} className="w-6 h-6 rounded-full object-cover" />
+                  <img src={acct.avatarUrl} alt={acct.name} className="w-6 h-6 rounded-[6px] object-cover" />
                 ) : (
-                  <DefaultMuseAvatar color={acct.color} size={24} className="rounded-full" />
+                  <DefaultMuseAvatar color={acct.color} size={24} className="rounded-[6px]" />
                 )}
                 <span className="max-w-[88px] truncate">{acct.note?.trim() || acct.name}</span>
               </button>
@@ -266,9 +266,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               <>
                 {focusedAccount.avatarUrl ? (
                   <img src={focusedAccount.avatarUrl} alt={focusedAccount.name}
-                    className="w-6 h-6 rounded-full object-cover border border-[var(--wf-hairline)] shrink-0" />
+                    className="w-6 h-6 rounded-[6px] object-cover border border-[var(--wf-hairline)] shrink-0" />
                 ) : (
-                  <DefaultMuseAvatar color={focusedAccount.color} size={24} className="rounded-full" />
+                  <DefaultMuseAvatar color={focusedAccount.color} size={24} className="rounded-[6px]" />
                 )}
                 <span className="text-[13px] font-medium text-[var(--wf-ink)] truncate max-w-[180px]">
                   {focusedAccount.note?.trim() || focusedAccount.name}

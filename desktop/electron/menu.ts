@@ -90,8 +90,10 @@ export function showAccountContextMenu(
     },
     { type: 'separator' },
     {
-      label: accountPlatform(account) === 'muse' ? '从当前页面同步形象与名称' : '形象同步仅支持 Muse 账号',
-      enabled: !isSleeping && accountPlatform(account) === 'muse',
+      label: accountPlatform(account) === 'custom'
+        ? '自定义站点不支持形象同步'
+        : '同步形象（登录后自动获取头像与名称）',
+      enabled: !isSleeping && accountPlatform(account) !== 'custom',
       click: () => void viewManager.syncAccountProfile(accountId, true),
     },
     {

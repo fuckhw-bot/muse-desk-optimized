@@ -145,8 +145,8 @@ function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
     },
     { type: "separator" },
     {
-      label: accountPlatform(account) === "muse" ? "\u4ECE\u5F53\u524D\u9875\u9762\u540C\u6B65\u5F62\u8C61\u4E0E\u540D\u79F0" : "\u5F62\u8C61\u540C\u6B65\u4EC5\u652F\u6301 Muse \u8D26\u53F7",
-      enabled: !isSleeping && accountPlatform(account) === "muse",
+      label: accountPlatform(account) === "custom" ? "\u81EA\u5B9A\u4E49\u7AD9\u70B9\u4E0D\u652F\u6301\u5F62\u8C61\u540C\u6B65" : "\u540C\u6B65\u5F62\u8C61\uFF08\u767B\u5F55\u540E\u81EA\u52A8\u83B7\u53D6\u5934\u50CF\u4E0E\u540D\u79F0\uFF09",
+      enabled: !isSleeping && accountPlatform(account) !== "custom",
       click: () => void viewManager2.syncAccountProfile(accountId, true)
     },
     {
@@ -730,9 +730,6 @@ function parseCookies(text, allowedDomains) {
     );
   });
   return finish(pairs, "header");
-}
-function isLoginPageUrl(url) {
-  return /\/(login|signin|sign-in|auth\/login|passport|accounts\/login)\b/i.test(url);
 }
 function checkPersistedConfig(raw) {
   if (!raw.trim()) return { ok: false, reason: "empty" };
@@ -1420,6 +1417,249 @@ var import_node_fs3 = __toESM(require("node:fs"));
 var import_node_path3 = __toESM(require("node:path"));
 var import_node_os2 = __toESM(require("node:os"));
 
+// src/lib/loginState.ts
+var EMPTY_LOGIN_SIGNALS = {
+  hasPasswordField: false,
+  hasLoginForm: false,
+  hasLoginCta: false,
+  hasComposer: false,
+  hasUserMenu: false,
+  hasAccountAvatar: false,
+  hasPlatformSignal: false,
+  hasConnectedStatus: false
+};
+var GENERIC_LOGIN_PATHS = [
+  "/login",
+  "/signin",
+  "/sign-in",
+  "/sign_in",
+  "/auth/login",
+  "/auth/signin",
+  "/passport",
+  "/accounts/login",
+  "/oauth",
+  "/sso"
+];
+function spec(partial) {
+  return {
+    authHosts: partial.authHosts ?? [],
+    loginPaths: [...GENERIC_LOGIN_PATHS, ...partial.loginPaths ?? []],
+    appPaths: partial.appPaths ?? ["/"],
+    loggedInSelectors: partial.loggedInSelectors ?? [],
+    composerSelectors: partial.composerSelectors ?? []
+  };
+}
+var PLATFORM_LOGIN_SPECS = {
+  muse: spec({
+    appPaths: ["/", "/chat", "/home"],
+    loggedInSelectors: ['[data-testid*="profile" i]', '[aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"]']
+  }),
+  hark: spec({
+    appPaths: ["/", "/chat", "/home"],
+    loggedInSelectors: ['[data-testid*="profile" i]', '[aria-label*="account" i]']
+  }),
+  chatgpt: spec({
+    authHosts: ["auth.openai.com", "auth0.openai.com"],
+    appPaths: ["/", "/c/", "/g/", "/gpts"],
+    loggedInSelectors: [
+      '[data-testid="accounts-profile-button"]',
+      '[data-testid*="profile-button" i]'
+    ],
+    composerSelectors: ["#prompt-textarea"]
+  }),
+  claude: spec({
+    appPaths: ["/new", "/chat/", "/recents", "/projects"],
+    loggedInSelectors: [
+      '[data-testid="user-menu-button"]',
+      '[data-testid*="user-menu" i]'
+    ]
+  }),
+  gemini: spec({
+    authHosts: ["accounts.google.com"],
+    appPaths: ["/app"],
+    loggedInSelectors: [
+      'a[href*="accounts.google.com/SignOutOptions"]',
+      'img[alt*="Google Account" i]',
+      '[aria-label*="Google Account" i]',
+      '[aria-label*="Google \u8D26\u53F7"]'
+    ],
+    composerSelectors: ["rich-textarea .ql-editor", '.ql-editor[contenteditable="true"]']
+  }),
+  grok: spec({
+    authHosts: ["accounts.x.ai", "accounts.x.com"],
+    loginPaths: ["/sign-in", "/sign-up"],
+    appPaths: ["/", "/chat", "/imagine"],
+    loggedInSelectors: ['[aria-label*="account" i]', '[data-testid*="profile" i]']
+  }),
+  perplexity: spec({
+    appPaths: ["/", "/search", "/discover", "/library", "/collections"],
+    loggedInSelectors: ['[data-testid*="user" i]', '[aria-label*="account" i]']
+  }),
+  copilot: spec({
+    authHosts: ["login.microsoftonline.com", "login.live.com", "login.microsoft.com"],
+    appPaths: ["/", "/chats", "/chat"],
+    loggedInSelectors: ['[aria-label*="account manager" i]', "#mectrl_main_trigger"],
+    composerSelectors: ["#userInput"]
+  }),
+  poe: spec({
+    appPaths: ["/", "/chat/", "/explore"],
+    loggedInSelectors: ['[class*="UserMenu" i]', '[aria-label*="profile" i]']
+  }),
+  metaai: spec({
+    authHosts: ["www.facebook.com", "facebook.com", "www.instagram.com"],
+    loginPaths: ["/login", "/accounts/login"],
+    appPaths: ["/", "/chat"],
+    loggedInSelectors: ['[aria-label*="account" i]', '[aria-label*="profile" i]']
+  }),
+  deepseek: spec({
+    loginPaths: ["/sign_in", "/sign_up"],
+    appPaths: ["/"],
+    loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="\u4E2A\u4EBA"]'],
+    composerSelectors: ["#chat-input", 'textarea[name="search"]']
+  }),
+  doubao: spec({
+    appPaths: ["/chat", "/"],
+    loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"]']
+  }),
+  kimi: spec({
+    appPaths: ["/", "/chat"],
+    loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="\u4E2A\u4EBA"]']
+  }),
+  qianwen: spec({
+    authHosts: ["passport.aliyun.com", "login.taobao.com"],
+    appPaths: ["/", "/chat"],
+    loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"]']
+  }),
+  wenxin: spec({
+    authHosts: ["passport.baidu.com"],
+    appPaths: ["/", "/chat"],
+    loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"]']
+  }),
+  chatglm: spec({
+    appPaths: ["/", "/chat", "/main"],
+    loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"]']
+  }),
+  yuanbao: spec({
+    authHosts: ["ssl.ptlogin2.qq.com", "open.weixin.qq.com"],
+    appPaths: ["/chat", "/"],
+    loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"]']
+  }),
+  xinghuo: spec({
+    authHosts: ["passport.xfyun.cn"],
+    appPaths: ["/desk", "/chat", "/"],
+    loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"]']
+  }),
+  hailuo: spec({
+    appPaths: ["/", "/chat", "/create"],
+    loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"]']
+  }),
+  stepfun: spec({
+    appPaths: ["/chats", "/chat", "/"],
+    loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"]']
+  }),
+  custom: spec({ appPaths: ["/"] })
+};
+function loginSpec(platform) {
+  return PLATFORM_LOGIN_SPECS[platform] ?? PLATFORM_LOGIN_SPECS.custom;
+}
+function parseUrl(url) {
+  try {
+    const u = new URL(url);
+    return { host: u.hostname.toLowerCase(), path: u.pathname.toLowerCase() || "/" };
+  } catch {
+    return { host: "", path: "/" };
+  }
+}
+function pathMatches(path5, prefixes) {
+  return prefixes.some((p) => {
+    if (p === "/") return path5 === "/";
+    return path5 === p || path5.startsWith(p.endsWith("/") ? p : `${p}/`);
+  });
+}
+function isLoginUrl(platform, url) {
+  if (!url || !/^https?:/i.test(url)) return false;
+  const s = loginSpec(platform);
+  const { host, path: path5 } = parseUrl(url);
+  if (s.authHosts.some((h) => host === h || host.endsWith(`.${h}`))) return true;
+  if (/^(accounts\.google\.|appleid\.apple\.|login\.microsoft|passport\.)/.test(host)) {
+    return true;
+  }
+  return pathMatches(path5, s.loginPaths);
+}
+function isAppUrl(platform, url) {
+  if (!url || !/^https?:/i.test(url) || isLoginUrl(platform, url)) return false;
+  const s = loginSpec(platform);
+  const { path: path5 } = parseUrl(url);
+  if (s.appPaths.includes("/")) return true;
+  return pathMatches(path5, s.appPaths);
+}
+function classifyLogin(platform, url, signals) {
+  const reasons = [];
+  if (!url || !/^https?:/i.test(url)) {
+    return { verdict: "unknown", reasons: ["no-url"] };
+  }
+  if (isLoginUrl(platform, url)) {
+    return { verdict: "not_logged_in", reasons: ["login-url"] };
+  }
+  const strongUser = signals.hasUserMenu || signals.hasPlatformSignal;
+  if (signals.hasPasswordField && (signals.hasLoginForm || signals.hasLoginCta)) {
+    return { verdict: "not_logged_in", reasons: ["password-login-form"] };
+  }
+  if (signals.hasLoginCta && !strongUser) {
+    return { verdict: "not_logged_in", reasons: ["login-cta"] };
+  }
+  if (signals.hasPlatformSignal) reasons.push("platform-signal");
+  if (signals.hasUserMenu) reasons.push("user-menu");
+  if (signals.hasConnectedStatus) reasons.push("connected-status");
+  if (strongUser || signals.hasConnectedStatus) {
+    return { verdict: "logged_in", reasons };
+  }
+  if (signals.hasAccountAvatar && signals.hasComposer) {
+    return { verdict: "logged_in", reasons: ["account-avatar", "composer"] };
+  }
+  if (signals.hasComposer && isAppUrl(platform, url) && !signals.hasLoginCta && !signals.hasPasswordField) {
+    return { verdict: "logged_in", reasons: ["composer-on-app-url", "no-login-cta"] };
+  }
+  if (signals.hasComposer) reasons.push("composer-only");
+  if (signals.hasAccountAvatar) reasons.push("avatar-only");
+  return { verdict: "unknown", reasons: reasons.length ? reasons : ["no-signals"] };
+}
+function nextProfileSyncState(state, event) {
+  if (event === "reset") return "unknown";
+  if (event === "not_logged_in") return "not_logged_in";
+  switch (state) {
+    case "unknown":
+    case "not_logged_in":
+    case "synced":
+    case "sync_failed":
+      return event === "check_started" ? "checking" : state;
+    case "checking":
+      if (event === "login_detected") return "logged_in_syncing";
+      if (event === "verdict_unknown") return "unknown";
+      return state;
+    case "logged_in_syncing":
+      if (event === "sync_succeeded") return "synced";
+      if (event === "sync_failed") return "sync_failed";
+      if (event === "check_started") return "checking";
+      return state;
+    default:
+      return state;
+  }
+}
+function canFetchProfile(state) {
+  return state === "logged_in_syncing";
+}
+var PROFILE_RETRY_DELAYS_MS = [1500, 4e3, 9e3, 2e4, 45e3];
+var PROFILE_MAX_ATTEMPTS = PROFILE_RETRY_DELAYS_MS.length;
+function profileRetryDelayMs(attempt) {
+  const idx = Math.min(Math.max(attempt, 0), PROFILE_RETRY_DELAYS_MS.length - 1);
+  return PROFILE_RETRY_DELAYS_MS[idx];
+}
+function isHookValueFresh(collectedAt, lastNotLoggedInAt) {
+  if (!collectedAt) return lastNotLoggedInAt === 0;
+  return collectedAt >= lastNotLoggedInAt;
+}
+
 // electron/colorExtract.ts
 var import_electron6 = require("electron");
 function rgbToHsl(r, g, b) {
@@ -1710,6 +1950,16 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
     return true;
   };
 
+  // API-JSON hook (document-start preload) only COLLECTS identity; it is
+  // read here, and the caller applies it only after login is confirmed
+  // and the value is fresher than the last not-logged-in verdict.
+  const hook = {};
+  try {
+    if (window.__aiproAvatar) hook.hookAvatarSrc = window.__aiproAvatar;
+    if (window.__aiproName && isValidName(window.__aiproName)) hook.hookName = window.__aiproName;
+    if (window.__aiproIdentityAt) hook.hookCollectedAt = window.__aiproIdentityAt;
+  } catch {}
+
   const isVisibleEl = (el) => {
     if (!el) return false;
     const st = window.getComputedStyle(el);
@@ -1927,6 +2177,7 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
             return {
               name: matchedName || undefined,
               scheduledTasks,
+              ...hook,
               ...(captured || {}),
             };
           }
@@ -1982,14 +2233,56 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
         return {
           name: bestName || undefined,
           scheduledTasks,
+          ...hook,
           ...(captured || {}),
         };
       }
     }
   }
 
-  if (scheduledTasks) {
-    return { scheduledTasks };
+  // Layout C (generic, non-Muse platforms): scored account avatar in
+  // header/nav/sidebar/button chrome. Runs only behind the login gate,
+  // so guest-page logos/testimonials are never harvested. Assistant
+  // avatars in the chat stream are excluded by the chrome/position rule.
+  try {
+    const generic = getMediaCandidates(document.body, 24, 160)
+      .map((m) => {
+        const el = m.el;
+        const sig = ((el.alt || '') + ' ' + (el.className || '') + ' ' +
+          (el.getAttribute('aria-label') || '') + ' ' +
+          (el.getAttribute('src') || '')).toLowerCase();
+        const chrome = el.closest('header, nav, aside, button, a, [role="button"]');
+        let score = 0;
+        if (m.circular) score += 40;
+        if (/avatar|profile|portrait|headshot|user[-_ ]?pic/.test(sig)) score += 50;
+        if (chrome) score += 30;
+        if (m.rect.top < 160) score += 20;
+        if (m.rect.left < 340) score += 10;
+        if (!chrome && m.rect.top >= 160) score -= 60;
+        if (/logo|favicon|brand|icon[-_ ]?d|emoji/.test(sig)) score -= 80;
+        return { ...m, score, chrome, sig };
+      })
+      .filter((m) => m.score >= 70)
+      .sort((a, b) => b.score - a.score || b.area - a.area);
+    if (generic.length > 0) {
+      const best = generic[0];
+      const captured = captureMedia(best.el, best.rect);
+      let genericName = '';
+      const labelEl = best.chrome;
+      const label = labelEl
+        ? CLEAN(labelEl.getAttribute('aria-label') || labelEl.getAttribute('title') || '')
+        : '';
+      if (isValidName(label) && !/account|profile|settings|\u8D26\u53F7|\u4E2A\u4EBA|\u8BBE\u7F6E/i.test(label)) {
+        genericName = label;
+      }
+      if (captured.avatarDataUrl || captured.avatarSrc || genericName) {
+        return { name: genericName || undefined, scheduledTasks, ...hook, ...captured };
+      }
+    }
+  } catch {}
+
+  if (scheduledTasks || hook.hookAvatarSrc || hook.hookName) {
+    return { scheduledTasks, ...hook };
   }
 
   return null;
@@ -2042,27 +2335,131 @@ async function captureAvatarRegion(wc, rect) {
     return void 0;
   }
 }
-async function extractAndSyncProfile(wc, ses) {
+function buildLoginProbeScript(platform) {
+  const spec2 = loginSpec(platform);
+  const loggedIn = JSON.stringify(spec2.loggedInSelectors);
+  const composers = JSON.stringify(spec2.composerSelectors);
+  return `(() => {
+    const out = {
+      hasPasswordField: false, hasLoginForm: false, hasLoginCta: false,
+      hasComposer: false, hasUserMenu: false, hasAccountAvatar: false,
+      hasPlatformSignal: false, hasConnectedStatus: false,
+    };
+    const vis = (el) => {
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const anyVis = (sel) => {
+      try { return Array.from(document.querySelectorAll(sel)).some(vis); }
+      catch { return false; }
+    };
+    try {
+      out.hasPasswordField = anyVis('input[type="password"]');
+      out.hasLoginForm = Array.from(document.querySelectorAll('form')).some((f) =>
+        vis(f) && (f.querySelector('input[type="password"]') ||
+          /login|signin|sign-in|passport/i.test(f.getAttribute('action') || '')));
+      // Login CTA: exact-ish visible button/link text (guest-mode tell).
+      const ctaRe = /^(\u767B\u5F55|\u7ACB\u5373\u767B\u5F55|\u767B\u5F55\\/\u6CE8\u518C|\u6CE8\u518C\\/\u767B\u5F55|\u514D\u8D39\u767B\u5F55|log\\s*in|sign\\s*in|sign\\s*up|continue with|\u4F7F\u7528.*\u767B\u5F55)$/i;
+      out.hasLoginCta = Array.from(
+        document.querySelectorAll('button, a, [role="button"]')
+      ).some((el) => {
+        if (!vis(el)) return false;
+        const t = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (t.length > 24) return false;
+        if (ctaRe.test(t)) return true;
+        const href = el.getAttribute('href') || '';
+        return t.length <= 12 && /\\/(login|signin|sign-in|sign_in)\\b/i.test(href);
+      });
+      const composerSels = ${composers};
+      out.hasComposer = composerSels.some((sel) => anyVis(sel)) ||
+        Array.from(document.querySelectorAll(
+          'textarea, [contenteditable="true"], [role="textbox"]'
+        )).some((el) => {
+          if (!vis(el)) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < 120 || r.height < 20) return false;
+          const ph = ((el.getAttribute('placeholder') || '') + ' ' +
+            (el.getAttribute('aria-label') || '')).toLowerCase();
+          if (/search|\u641C\u7D22|password|\u5BC6\u7801|email|\u90AE\u7BB1|phone|\u624B\u673A|\u9A8C\u8BC1\u7801/.test(ph)) return false;
+          return true;
+        });
+      out.hasUserMenu = anyVis(
+        'button[aria-label*="account" i], button[aria-label*="profile" i],' +
+        '[aria-label*="user menu" i], [aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"],' +
+        '[aria-label*="\u6211\u7684\u8D26\u53F7"], [aria-label*="\u8D26\u53F7\u8BBE\u7F6E"],' +
+        '[data-testid*="user-menu" i], [data-testid*="profile-button" i],' +
+        '[data-testid*="accounts-profile" i]'
+      );
+      out.hasAccountAvatar = Array.from(document.querySelectorAll(
+        'img[alt*="avatar" i], img[alt*="profile" i], img[class*="avatar" i],' +
+        'img[src*="avatar" i]'
+      )).some((el) => {
+        if (!vis(el)) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 20 || r.width > 96 || r.height < 20 || r.height > 96) return false;
+        // Chrome only: header/nav/sidebar/button, or top strip. Chat-stream
+        // assistant avatars must not count as the account avatar.
+        return Boolean(el.closest('header, nav, aside, button, a')) || r.top < 100;
+      });
+      const platformSels = ${loggedIn};
+      out.hasPlatformSignal = platformSels.some((sel) => anyVis(sel));
+      const bodyText = document.body ? document.body.innerText || '' : '';
+      out.hasConnectedStatus = /(^|\\n)\\s*(\u5DF2\u8FDE\u63A5|Connected)\\s*(\\n|$)/.test(bodyText);
+    } catch {}
+    return out;
+  })()`;
+}
+async function probeLoginState(wc, platform) {
+  const url = wc.isDestroyed() ? "" : wc.getURL();
+  let signals = { ...EMPTY_LOGIN_SIGNALS };
+  if (!wc.isDestroyed() && /^https?:/i.test(url)) {
+    try {
+      const raw = await wc.executeJavaScript(
+        buildLoginProbeScript(platform),
+        true
+      );
+      if (raw) signals = { ...EMPTY_LOGIN_SIGNALS, ...raw };
+    } catch {
+    }
+  }
+  return { ...classifyLogin(platform, url, signals), signals, url };
+}
+async function clearHookIdentity(wc) {
+  if (wc.isDestroyed()) return;
+  try {
+    await wc.executeJavaScript(
+      'try{window.__aiproAvatar="";window.__aiproName="";window.__aiproIdentityAt=0;}catch(e){}',
+      true
+    );
+  } catch {
+  }
+}
+async function extractAndSyncProfile(wc, ses, platform, lastNotLoggedInAt = 0) {
   if (wc.isDestroyed()) return null;
+  if (isLoginUrl(platform, wc.getURL())) return null;
   try {
     const raw = await wc.executeJavaScript(
       EXTRACT_PROFILE_SCRIPT,
       true
     );
     if (!raw) return null;
+    const hookFresh = isHookValueFresh(raw.hookCollectedAt, lastNotLoggedInAt);
     let avatarUrl = raw.avatarDataUrl;
     if (!avatarUrl && raw.avatarSrc) {
       avatarUrl = await imageUrlToDataUrl(raw.avatarSrc, ses);
     }
+    if (!avatarUrl && hookFresh && raw.hookAvatarSrc) {
+      avatarUrl = await imageUrlToDataUrl(raw.hookAvatarSrc, ses);
+    }
     if (!avatarUrl && raw.avatarRect) {
       avatarUrl = await captureAvatarRegion(wc, raw.avatarRect);
     }
-    if (!raw.name && !avatarUrl && !raw.scheduledTasks) return null;
-    return {
-      name: raw.name,
-      avatarUrl,
-      scheduledTasks: raw.scheduledTasks
-    };
+    const name = raw.name || (hookFresh ? raw.hookName : void 0);
+    if (!name && !avatarUrl && !raw.scheduledTasks) return null;
+    return { name, avatarUrl, scheduledTasks: raw.scheduledTasks };
   } catch {
     return null;
   }
@@ -2511,6 +2908,12 @@ var ViewManager = class {
   appliedProxies = /* @__PURE__ */ new Map();
   profileSyncTimers = /* @__PURE__ */ new Map();
   lastProfileSyncAt = /* @__PURE__ */ new Map();
+  /** Extraction attempts since login was confirmed (reset on success/logout). */
+  profileSyncAttempts = /* @__PURE__ */ new Map();
+  /** Last not-logged-in verdict time; hook values older than this are stale. */
+  lastNotLoggedInAt = /* @__PURE__ */ new Map();
+  profileSyncInFlight = /* @__PURE__ */ new Set();
+  lastProfileCheckAt = /* @__PURE__ */ new Map();
   prewarmTimers = [];
   prewarmTriggered = false;
   popoutWindows = /* @__PURE__ */ new Set();
@@ -2557,7 +2960,9 @@ var ViewManager = class {
       lastActiveAt: Date.now(),
       tabs: [],
       activeTabId: null,
-      authExpired: false
+      authExpired: false,
+      profileSyncState: "unknown",
+      profileSyncing: false
     };
   }
   getPartition(accountId) {
@@ -2767,13 +3172,15 @@ var ViewManager = class {
     const partition = this.getPartition(account.id);
     this.ensureDownloadListener(account.id);
     await this.applyProxyForAccount(account);
+    const hookPreload = import_node_path3.default.join(__dirname, "profileHookPreload.js");
     const view = new import_electron8.WebContentsView({
       webPreferences: {
         partition,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
-        spellcheck: true
+        spellcheck: true,
+        ...import_node_fs3.default.existsSync(hookPreload) ? { preload: hookPreload } : {}
       }
     });
     const tab = {
@@ -2826,19 +3233,11 @@ var ViewManager = class {
       tab.url = currentUrl;
       const rt = this.runtime.get(account.id);
       if (!rt) return;
-      if (currentUrl.startsWith("http")) {
-        if (isLoginPageUrl(currentUrl)) {
-          rt.needsLogin = true;
-          if (tab.hadAuthenticatedPage) {
-            rt.authExpired = true;
-          }
+      if (currentUrl.startsWith("http") && isActiveTab()) {
+        if (isLoginUrl(accountPlatform(account), currentUrl)) {
+          this.applyNotLoggedIn(account.id, tab);
         } else {
-          tab.hadAuthenticatedPage = true;
-          rt.authExpired = false;
-          rt.needsLogin = false;
-          if (isActiveTab()) {
-            this.scheduleProfileSync(account.id);
-          }
+          this.scheduleProfileCheck(account.id, 700);
         }
       }
       if (isActiveTab()) {
@@ -2868,9 +3267,6 @@ var ViewManager = class {
       }
       wc.setZoomFactor(this.store.getAccount(account.id)?.zoomFactor || 1);
       syncNav();
-      if (isActiveTab()) {
-        this.scheduleProfileSync(account.id);
-      }
     });
     wc.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return;
@@ -2968,14 +3364,46 @@ var ViewManager = class {
       this.profileSyncTimers.delete(accountId);
     }
   }
-  scheduleProfileSync(accountId) {
+  setProfileSyncState(accountId, event) {
+    const rt = this.runtime.get(accountId);
+    if (!rt) return;
+    const prev = rt.profileSyncState ?? "unknown";
+    const next = nextProfileSyncState(prev, event);
+    rt.profileSyncState = next;
+    rt.profileSyncing = next === "logged_in_syncing";
+    if (next !== prev) this.emitSnapshot();
+  }
+  /**
+   * Verdict: not logged in. Show 未登录， cancel pending fetches, drop
+   * hook-collected identity, and PRESERVE cached avatar/name (never
+   * overwrite with placeholder, never mark sync failed).
+   */
+  applyNotLoggedIn(accountId, tab) {
+    const rt = this.runtime.get(accountId);
+    this.clearProfileSyncTimers(accountId);
+    this.profileSyncAttempts.delete(accountId);
+    this.lastNotLoggedInAt.set(accountId, Date.now());
+    if (rt) {
+      rt.needsLogin = true;
+      if (tab?.hadAuthenticatedPage) rt.authExpired = true;
+    }
+    this.setProfileSyncState(accountId, "not_logged_in");
+    const active = tab ?? this.getActiveTab(accountId);
+    if (active && !active.view.webContents.isDestroyed()) {
+      void clearHookIdentity(active.view.webContents);
+    }
+    this.emitSnapshot();
+  }
+  /** Debounced login check (navigation / open / SPA login transition). */
+  scheduleProfileCheck(accountId, delayMs, force = false) {
     const acct = this.store.getAccount(accountId);
     if (!acct || accountPlatform(acct) === "custom") return;
     this.clearProfileSyncTimers(accountId);
-    const timers = [1200, 3500, 8e3, 16e3].map(
-      (delay) => setTimeout(() => void this.syncAccountProfile(accountId, false), delay)
+    const timer = setTimeout(
+      () => void this.checkLoginAndSync(accountId, force),
+      delayMs
     );
-    this.profileSyncTimers.set(accountId, timers);
+    this.profileSyncTimers.set(accountId, [timer]);
   }
   pollVisibleAccountProfiles() {
     if (this.mainWindow.isDestroyed() || !this.mainWindow.isVisible()) return;
@@ -2983,64 +3411,135 @@ var ViewManager = class {
       const acct = this.store.getAccount(id);
       if (!acct || accountPlatform(acct) === "custom") continue;
       if (acct.customName && acct.customAvatar) continue;
-      const lastSync = this.lastProfileSyncAt.get(id) ?? 0;
-      if (!isPlaceholderAccountName(acct.name) && acct.avatarUrl && Date.now() - lastSync < 10 * 6e4) continue;
+      const rt = this.runtime.get(id);
+      const state = rt?.profileSyncState ?? "unknown";
+      if (state === "not_logged_in" || state === "checking" || state === "logged_in_syncing") continue;
       const tab = this.getActiveTab(acct.id);
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) continue;
-      void this.syncAccountProfile(acct.id, false);
+      const lastSync = this.lastProfileSyncAt.get(id) ?? 0;
+      const lastCheck = this.lastProfileCheckAt.get(id) ?? 0;
+      if (state === "synced" && Date.now() - lastSync < 10 * 6e4) continue;
+      if (state === "sync_failed" && Date.now() - lastCheck < profileRetryDelayMs(PROFILE_MAX_ATTEMPTS)) continue;
+      void this.checkLoginAndSync(acct.id, false);
     }
   }
+  /**
+   * Login-gated sync entry point. Probes URL+DOM first; only a
+   * logged_in verdict enters logged_in_syncing and fetches identity.
+   * `force` (manual 同步形象） overrides custom name/avatar protection,
+   * never the login gate.
+   */
   async syncAccountProfile(accountId, force = false) {
+    return this.checkLoginAndSync(accountId, force);
+  }
+  async checkLoginAndSync(accountId, force) {
     const account = this.store.getAccount(accountId);
     if (!account || accountPlatform(account) === "custom") return null;
+    const platform = accountPlatform(account);
     const activeTab = this.getActiveTab(accountId);
     if (!activeTab || activeTab.view.webContents.isDestroyed()) return null;
-    const currentUrl = activeTab.view.webContents.getURL() || account.url;
-    if (!force && isLoginPageUrl(currentUrl)) return null;
-    const ses = import_electron8.session.fromPartition(this.getPartition(accountId));
-    const rt = this.runtime.get(accountId);
-    if (rt && !rt.profileSyncing) {
-      rt.profileSyncing = true;
-      this.emitSnapshot();
-    }
-    let profile;
+    if (this.profileSyncInFlight.has(accountId)) return null;
+    this.profileSyncInFlight.add(accountId);
+    this.lastProfileCheckAt.set(accountId, Date.now());
     try {
-      profile = await extractAndSyncProfile(activeTab.view.webContents, ses);
-    } finally {
+      const rt = this.runtime.get(accountId);
+      const wasSynced = rt?.profileSyncState === "synced";
+      this.setProfileSyncState(accountId, "check_started");
+      const probe = await probeLoginState(activeTab.view.webContents, platform);
+      if (activeTab.view.webContents.isDestroyed()) return null;
+      if (probe.verdict === "not_logged_in") {
+        this.applyNotLoggedIn(accountId, activeTab);
+        return null;
+      }
+      if (probe.verdict === "unknown") {
+        const attempts2 = (this.profileSyncAttempts.get(accountId) ?? 0) + 1;
+        this.profileSyncAttempts.set(accountId, attempts2);
+        if (attempts2 < PROFILE_MAX_ATTEMPTS) {
+          this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts2), force);
+        } else {
+          this.profileSyncAttempts.delete(accountId);
+          this.setProfileSyncState(accountId, "verdict_unknown");
+        }
+        return null;
+      }
+      activeTab.hadAuthenticatedPage = true;
       if (rt) {
-        rt.profileSyncing = false;
+        rt.needsLogin = false;
+        rt.authExpired = false;
+      }
+      this.setProfileSyncState(accountId, "login_detected");
+      if (!canFetchProfile(rt?.profileSyncState ?? "unknown")) return null;
+      const lastSync = this.lastProfileSyncAt.get(accountId) ?? 0;
+      if (!force && wasSynced && account.avatarUrl && Date.now() - lastSync < 10 * 6e4) {
+        this.profileSyncAttempts.delete(accountId);
+        this.setProfileSyncState(accountId, "sync_succeeded");
+        return { name: account.name, avatarUrl: account.avatarUrl };
+      }
+      const ses = import_electron8.session.fromPartition(this.getPartition(accountId));
+      const profile = await extractAndSyncProfile(
+        activeTab.view.webContents,
+        ses,
+        platform,
+        this.lastNotLoggedInAt.get(accountId) ?? 0
+      );
+      if (activeTab.view.webContents.isDestroyed()) return null;
+      const recheck = await probeLoginState(activeTab.view.webContents, platform);
+      if (recheck.verdict === "not_logged_in") {
+        this.applyNotLoggedIn(accountId, activeTab);
+        return null;
+      }
+      if (recheck.verdict !== "logged_in") {
+        this.setProfileSyncState(accountId, "check_started");
+        this.scheduleProfileCheck(accountId, profileRetryDelayMs(0), force);
+        return null;
+      }
+      const fresh = this.store.getAccount(accountId) ?? account;
+      const patch = {};
+      if (profile?.name && (force || !fresh.customName || isPlaceholderAccountName(fresh.name)) && profile.name !== fresh.name) {
+        patch.name = profile.name;
+        patch.avatarText = profile.name.slice(0, 1).toUpperCase();
+        if (force) patch.customName = false;
+      }
+      if (profile?.avatarUrl && (force || !fresh.customAvatar) && profile.avatarUrl !== fresh.avatarUrl) {
+        patch.avatarUrl = profile.avatarUrl;
+        if (force) patch.customAvatar = false;
+        const extracted = extractAccentFromDataUrl(profile.avatarUrl);
+        if (extracted) {
+          patch.accentHexLight = extracted.lightHex;
+          patch.accentHexDark = extracted.darkHex;
+        }
+      }
+      if (profile?.scheduledTasks && platform === "muse") {
+        if (JSON.stringify(fresh.scheduledTasks ?? []) !== JSON.stringify(profile.scheduledTasks)) {
+          patch.scheduledTasks = profile.scheduledTasks;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        this.store.updateAccount(accountId, patch);
+      }
+      const haveAvatar = Boolean(profile?.avatarUrl || fresh.avatarUrl || fresh.customAvatar);
+      const haveName = Boolean(profile?.name || !isPlaceholderAccountName(fresh.name));
+      if (haveAvatar && haveName) {
+        this.lastProfileSyncAt.set(accountId, Date.now());
+        this.profileSyncAttempts.delete(accountId);
+        this.setProfileSyncState(accountId, "sync_succeeded");
         this.emitSnapshot();
+        return profile;
       }
-    }
-    this.lastProfileSyncAt.set(accountId, Date.now());
-    if (!profile) return null;
-    const patch = {};
-    if (profile.name && (force || !account.customName || isPlaceholderAccountName(account.name)) && profile.name !== account.name) {
-      patch.name = profile.name;
-      patch.avatarText = profile.name.slice(0, 1).toUpperCase();
-      if (force) patch.customName = false;
-    }
-    if (profile.avatarUrl && (force || !account.customAvatar) && profile.avatarUrl !== account.avatarUrl) {
-      patch.avatarUrl = profile.avatarUrl;
-      if (force) patch.customAvatar = false;
-      const extracted = extractAccentFromDataUrl(profile.avatarUrl);
-      if (extracted) {
-        patch.accentHexLight = extracted.lightHex;
-        patch.accentHexDark = extracted.darkHex;
+      const attempts = (this.profileSyncAttempts.get(accountId) ?? 0) + 1;
+      this.profileSyncAttempts.set(accountId, attempts);
+      if (attempts < PROFILE_MAX_ATTEMPTS) {
+        this.setProfileSyncState(accountId, "check_started");
+        this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force);
+      } else {
+        this.profileSyncAttempts.delete(accountId);
+        this.setProfileSyncState(accountId, "sync_failed");
       }
-    }
-    if (profile.scheduledTasks && accountPlatform(account) === "muse") {
-      const prevJson = JSON.stringify(account.scheduledTasks ?? []);
-      const nextJson = JSON.stringify(profile.scheduledTasks);
-      if (prevJson !== nextJson) {
-        patch.scheduledTasks = profile.scheduledTasks;
-      }
-    }
-    if (Object.keys(patch).length > 0) {
-      this.store.updateAccount(accountId, patch);
       this.emitSnapshot();
+      return profile;
+    } finally {
+      this.profileSyncInFlight.delete(accountId);
     }
-    return profile;
   }
   /** Live tab for automation, spawning (hidden) + waiting for load if needed. */
   async ensureAutomationTab(accountId) {
@@ -3253,6 +3752,7 @@ var ViewManager = class {
     this.syncTabListToRuntime(accountId);
     this.syncLayout();
     this.emitSnapshot();
+    this.scheduleProfileCheck(accountId, 700);
   }
   async closeTab(accountId, tabId) {
     const group = this.accountTabs.get(accountId);
@@ -3396,6 +3896,7 @@ var ViewManager = class {
     await this.ensureAccountHasTab(account);
     this.syncLayout();
     this.emitSnapshot();
+    this.scheduleProfileCheck(id, 900);
   }
   async setSplitEnabled(enabled, secondaryId) {
     const accounts = this.store.getAccounts();
@@ -3467,7 +3968,11 @@ var ViewManager = class {
       rt.activeTabId = null;
       rt.memoryMB = void 0;
       rt.errorMessage = void 0;
+      rt.profileSyncState = "unknown";
+      rt.profileSyncing = false;
     }
+    this.clearProfileSyncTimers(id);
+    this.profileSyncAttempts.delete(id);
     const split = this.store.getSplit();
     if (split.enabled && (split.primaryId === id || split.secondaryId === id)) {
       const survivor = split.primaryId === id ? split.secondaryId : split.primaryId;
@@ -3576,7 +4081,15 @@ var ViewManager = class {
     await ses.clearStorageData();
     await ses.clearCache();
     const rt = this.runtime.get(id);
-    if (rt) rt.authExpired = false;
+    if (rt) {
+      rt.authExpired = false;
+      rt.needsLogin = true;
+      rt.profileSyncState = "not_logged_in";
+      rt.profileSyncing = false;
+    }
+    this.clearProfileSyncTimers(id);
+    this.profileSyncAttempts.delete(id);
+    this.lastNotLoggedInAt.set(id, Date.now());
     this.lastProfileSyncAt.delete(id);
     if (account.avatarUrl && !account.customAvatar) {
       this.store.updateAccount(id, {
@@ -3645,27 +4158,40 @@ var ViewManager = class {
     }
     return { ok: true, count, skipped };
   }
-  /** Manual health check: live views sitting on a login page -> 待登录. */
-  checkAllLoginStatus() {
+  /**
+   * Manual health check: probe each live view's login state (URL+DOM),
+   * updating profile-sync state. Logged-in accounts also get a sync
+   * attempt; not-logged-in accounts fetch nothing. Sleeping accounts
+   * are not guessed.
+   */
+  async checkAllLoginStatus() {
     let checked = 0;
     let needsLogin = 0;
     let sleeping = 0;
+    const jobs = [];
     for (const acct of this.store.getAccounts()) {
       const tab = this.getActiveTab(acct.id);
-      const rt = this.runtime.get(acct.id);
       if (!tab || tab.view.webContents.isDestroyed()) {
         sleeping += 1;
         continue;
       }
       checked += 1;
-      const url = tab.view.webContents.getURL() || tab.url;
-      const onLogin = isLoginPageUrl(url);
-      if (rt) {
-        rt.needsLogin = onLogin;
-        if (onLogin && tab.hadAuthenticatedPage) rt.authExpired = true;
-      }
-      if (onLogin) needsLogin += 1;
+      jobs.push(
+        (async () => {
+          const probe = await probeLoginState(
+            tab.view.webContents,
+            accountPlatform(acct)
+          );
+          if (probe.verdict === "not_logged_in") {
+            needsLogin += 1;
+            this.applyNotLoggedIn(acct.id, tab);
+          } else if (probe.verdict === "logged_in") {
+            void this.checkLoginAndSync(acct.id, false);
+          }
+        })()
+      );
     }
+    await Promise.all(jobs);
     this.emitSnapshot();
     return { checked, needsLogin, sleeping };
   }

@@ -13,6 +13,16 @@ async function main() {
       sourcemap: true,
     }),
     esbuild.build({
+      entryPoints: ['electron/profileHookPreload.ts'],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node20',
+      outfile: 'dist-electron/profileHookPreload.js',
+      external: ['electron'],
+      sourcemap: true,
+    }),
+    esbuild.build({
       entryPoints: ['electron/preload.ts'],
       bundle: true,
       platform: 'node',

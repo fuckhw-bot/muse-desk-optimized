@@ -1,5 +1,10 @@
 # MuseDesk Changelog
 
+## v1.7.3
+
+- 头像/名称同步改为登录后获取：逐平台登录态判定（URL+DOM 信号），未登录显示「未登录」且不覆盖缓存、不记失败；登录跳转后自动触发。
+- 全面对标微信复查：39 项偏差修复（⊕三角指针、搜索行、Tab 描边/填充、字重、通讯录微信式行、「我」去顶栏、ActionSheet 长按菜单、桌面三栏收敛等），蓝色系为唯一有意偏离。
+
 ## v1.7.2
 - UI 设计评审修复（依据 impeccable/MD3/HIG/make-interfaces-feel-better 等技能，详见 docs/UI-CRITIQUE-1.7.2.md）：三级文字/主按钮/角标对比度达 WCAG AA（主按钮改 #0F66E0，#1677FF 保留品牌 accent；深色 accent #4D9FFF）
 - 安卓：全站按压态 state layer、顶栏图标恢复 24dp 字形 + 48dp 触控、搜索框 48dp、Tab/徽标字号下限、sheet 动效 ≤200ms、分割线/角标对齐、token 文件与代码同步

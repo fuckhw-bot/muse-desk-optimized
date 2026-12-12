@@ -26,13 +26,81 @@ public class PureLogicTest {
         check("time today", TimeFormat.label(t.getTimeInMillis(), nowMs), "09:05");
         t.add(Calendar.DAY_OF_MONTH, -1);
         check("time yesterday", TimeFormat.label(t.getTimeInMillis(), nowMs), "昨天");
-        t.add(Calendar.DAY_OF_MONTH, -2); // 2026-12-09 Wednesday
+        t.add(Calendar.DAY_OF_MONTH, -1);
+        check("time day before yesterday", TimeFormat.label(t.getTimeInMillis(), nowMs), "前天");
+        t.add(Calendar.DAY_OF_MONTH, -1); // 2026-12-09 Wednesday
         check("time weekday", TimeFormat.label(t.getTimeInMillis(), nowMs), "周三");
         t.set(2026, Calendar.OCTOBER, 28);
         check("time date", TimeFormat.label(t.getTimeInMillis(), nowMs), "10月28日");
         t.set(2025, Calendar.OCTOBER, 28);
         check("time year", TimeFormat.label(t.getTimeInMillis(), nowMs), "2025年10月28日");
         check("time zero", TimeFormat.label(0, nowMs), "");
+
+        // Login-gated avatar sync (LoginState)
+        LoginState.Signals guest = new LoginState.Signals();
+        guest.hasComposer = true; guest.hasLoginCta = true;
+        check("guest chat not logged in",
+                LoginState.classify("doubao", "https://www.doubao.com/chat", guest),
+                LoginState.Verdict.NOT_LOGGED_IN);
+        check("guest chatgpt not logged in",
+                LoginState.classify("chatgpt", "https://chatgpt.com/", guest),
+                LoginState.Verdict.NOT_LOGGED_IN);
+        LoginState.Signals composer = new LoginState.Signals();
+        composer.hasComposer = true;
+        check("composer app url logged in",
+                LoginState.classify("deepseek", "https://chat.deepseek.com/", composer),
+                LoginState.Verdict.LOGGED_IN);
+        check("composer marketing unknown",
+                LoginState.classify("claude", "https://claude.ai/pricing", composer),
+                LoginState.Verdict.UNKNOWN);
+        check("auth host not logged in",
+                LoginState.classify("gemini", "https://accounts.google.com/signin", composer),
+                LoginState.Verdict.NOT_LOGGED_IN);
+        check("login path not logged in",
+                LoginState.classify("deepseek", "https://chat.deepseek.com/sign_in", composer),
+                LoginState.Verdict.NOT_LOGGED_IN);
+        LoginState.Signals menu = new LoginState.Signals();
+        menu.hasUserMenu = true; menu.hasLoginCta = true;
+        check("user menu logged in",
+                LoginState.classify("kimi", "https://kimi.moonshot.cn/chat", menu),
+                LoginState.Verdict.LOGGED_IN);
+        LoginState.Signals pwd = new LoginState.Signals();
+        pwd.hasPasswordField = true; pwd.hasLoginForm = true; pwd.hasComposer = true;
+        check("password form not logged in",
+                LoginState.classify("doubao", "https://www.doubao.com/chat", pwd),
+                LoginState.Verdict.NOT_LOGGED_IN);
+        check("no signals unknown",
+                LoginState.classify("muse", "https://muse.ai/", new LoginState.Signals()),
+                LoginState.Verdict.UNKNOWN);
+        // State machine
+        LoginState.State st = LoginState.State.UNKNOWN;
+        st = LoginState.next(st, LoginState.Event.CHECK_STARTED);
+        check("unknown->checking", st, LoginState.State.CHECKING);
+        st = LoginState.next(st, LoginState.Event.NOT_LOGGED_IN);
+        check("checking->not_logged_in", st, LoginState.State.NOT_LOGGED_IN);
+        check("cannot fetch when not logged in", LoginState.canFetch(st), false);
+        st = LoginState.next(st, LoginState.Event.CHECK_STARTED);
+        st = LoginState.next(st, LoginState.Event.LOGIN_DETECTED);
+        check("login transition->syncing", st, LoginState.State.LOGGED_IN_SYNCING);
+        check("can fetch only syncing", LoginState.canFetch(st), true);
+        st = LoginState.next(st, LoginState.Event.SYNC_SUCCEEDED);
+        check("syncing->synced", st, LoginState.State.SYNCED);
+        check("logout from synced",
+                LoginState.next(st, LoginState.Event.NOT_LOGGED_IN),
+                LoginState.State.NOT_LOGGED_IN);
+        check("unknown verdict not failed",
+                LoginState.next(LoginState.State.CHECKING, LoginState.Event.VERDICT_UNKNOWN),
+                LoginState.State.UNKNOWN);
+        check("no fetch jump without checking",
+                LoginState.next(LoginState.State.NOT_LOGGED_IN, LoginState.Event.LOGIN_DETECTED),
+                LoginState.State.NOT_LOGGED_IN);
+        check("retry backoff capped",
+                LoginState.retryDelayMs(99), LoginState.retryDelayMs(4));
+        check("hook stale pre-login", LoginState.isHookValueFresh(1000, 2000), false);
+        check("hook fresh post-login", LoginState.isHookValueFresh(3000, 2000), true);
+        check("not logged in label", LoginState.label(LoginState.State.NOT_LOGGED_IN), "未登录");
+        check("probe script mentions selectors",
+                LoginState.probeScript("chatgpt").contains("prompt-textarea"), true);
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }
