@@ -1,5 +1,10 @@
 # MuseDesk Changelog
 
+## 1.9.4（安卓闪屏修复 + 隐藏 Muse 底部导航栏）
+
+- 安卓闪屏根因与修复：打开账号时对 WebView 容器做 alpha/位移动画（硬件加速表面闪黑）、每次打开重复套用 force-dark 主题与注入脚本（整页重绘）、对隐藏视图 clearCache、重复 requestApplyInsets 导致 WebView 尺寸变化、wake 时 invalidate 强制重绘。全部去掉：直接显示、主题/脚本只在创建与页面加载时应用、insets 只应用一次。
+- Muse 页面底部自带导航图标栏在应用内隐藏（仅 muse.ai、精确匹配贴底全宽图标栏、绝不误伤输入框），SPA 重渲染时自动再隐藏。
+
 ## 1.9.3（安卓底栏/抖动 + 额度对齐叠号 + 桌面输入焦点）
 
 - 安卓：导航栏 inset 多通道取最大值（systemBars/tappableElement/systemOverlays/ignoringVisibility）+ OEM 手势条不报 inset 时 24dp 兜底，聊天底栏与 tab 栏不再被黑条/手势丸遮挡；IME 动画 deferring（终态 insets 延后到动画结束、动画帧不覆写 nav 值），点输入框不再先跳后弹；wakeWebView 瘦身（删合成 resize/focus/visibilitychange、body transform、二次唤醒、requestFocus）；聊天中 refreshAll 不再重建隐藏列表；padding 未变短路跳过 relayout。
