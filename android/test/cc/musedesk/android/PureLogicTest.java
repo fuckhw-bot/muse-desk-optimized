@@ -482,6 +482,75 @@ public class PureLogicTest {
                         QuotaProbe.OK, "subscription", "", ""),
                 "剩余 40%（来源：订阅用量接口）");
 
+        // ---- 1.9.1 native quota (Cookie-direct HTTP) ----
+        check("native supports muse/hark only",
+                NativeQuota.supports("muse") && NativeQuota.supports("hark")
+                        && !NativeQuota.supports("chatgpt"), true);
+        check("native cookie merge dedupe",
+                NativeQuota.mergeCookieHeaders("a=1; b=2", "b=3; c=4"),
+                "a=1; b=2; c=4");
+        check("native cookie merge junk",
+                NativeQuota.mergeCookieHeaders(null, "nope; =x; d="), "");
+        check("native cookie count",
+                NativeQuota.cookieCount("a=1; b=2"), 2);
+        StringBuilder html = new StringBuilder();
+        for (int i = 0; i < 20; i++) {
+            html.append("<script src=\"/_next/static/chunks/c")
+                    .append(i).append(".js\"></script>");
+        }
+        check("native chunks first 12",
+                NativeQuota.extractNextStaticChunks(
+                        html.toString(), "https://muse.ai", 12).size(),
+                12);
+        String actionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        String otherId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        StringBuilder chunk = new StringBuilder(
+                "createServerReference(\"" + otherId + "\",callServer)");
+        for (int i = 0; i < 3000; i++) chunk.append('x');
+        chunk.append("fetchSubscriptionAction=createServerReference(\"")
+                .append(actionId).append("\",callServer)");
+        check("native action id near name",
+                NativeQuota.extractFetchSubscriptionActionId(
+                        java.util.Collections.singletonList(chunk.toString())),
+                actionId);
+        check("native action id never guesses",
+                NativeQuota.extractFetchSubscriptionActionId(
+                        java.util.Collections.singletonList(
+                                "createServerReference(\"" + otherId
+                                        + "\",callServer)")),
+                null);
+        String museLabel = NativeQuota.parseMuseSubscriptionRsc(
+                "1:{\"subscription\":{\"usage\":{\"percentUsed\":37.5,"
+                        + "\"resetsAt\":\"2026-12-20T00:00:00Z\","
+                        + "\"topup\":{\"label\":\"$5.00\"}}}}");
+        check("native muse rsc label",
+                museLabel.startsWith("剩余 63%（已用 38%）")
+                        && museLabel.contains("重置")
+                        && museLabel.contains("附加 $5.00"), true);
+        check("native muse rsc empty",
+                NativeQuota.parseMuseSubscriptionRsc("0:{\"hello\":1}"), "");
+        String harkLabel = NativeQuota.parseHarkBillingSummary(
+                "{\"daily\":{\"used\":20,\"limit\":100},"
+                        + "\"pool\":{\"used\":900,\"limit\":1000},"
+                        + "\"dailyResetsAt\":\"2026-12-14T00:00:00Z\","
+                        + "\"poolResetsAt\":\"2027-01-01T00:00:00Z\"}");
+        check("native hark billing tighter first",
+                harkLabel.startsWith("额度池剩余 10%（已用 900/1000）")
+                        && harkLabel.contains("今日剩余 80%（已用 20/100）")
+                        && harkLabel.contains("重置"), true);
+        check("native hark flat envelope",
+                NativeQuota.parseHarkBillingSummary(
+                        "{\"data\":{\"dailyUsed\":5,\"dailyLimit\":50}}")
+                        .startsWith("今日剩余 90%"), true);
+        check("native hark plan only no label",
+                NativeQuota.parseHarkBillingSummary("{\"plan\":\"pro\"}"), "");
+        check("native quota source label",
+                QuotaProbe.diagnosticsLine("剩余 40%", "",
+                        QuotaProbe.OK, "native", "", ""),
+                "剩余 40%（来源：原生接口（Cookie 直连））");
+        check("native hark page fallback endpoint",
+                QuotaProbe.endpointsFor("hark")[0], "/api/billing/summary");
+
         // ---- 1.8.9 QA regressions ----
         check("zoom below range steps in", Features18.zoomStep(0, 1), 75);
         check("zoom below range down stays", Features18.zoomStep(60, -1), 75);

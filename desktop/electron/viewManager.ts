@@ -61,6 +61,13 @@ import {
   type QuotaProbeResult,
 } from '../src/lib/quota';
 import {
+  buildCookieHeader,
+  fetchNativeQuota,
+  isNativeQuotaPlatform,
+  NATIVE_QUOTA_ORIGIN,
+  type NativeQuotaResult,
+} from '../src/lib/nativeQuota.ts';
+import {
   detectGoogleBlock,
   GOOGLE_BLOCK_PROBE_SCRIPT,
   isGoogleAccountsHost,
@@ -742,26 +749,88 @@ export class ViewManager {
   }
 
   /**
-   * Quota/reset label from explicit in-page signals; absent = unknown
-   * with recorded diagnostics (reason/counts/endpoints) so the UI can
-   * show 额度未知·未登录/探针无信号/… and settings can debug it.
+   * Native quota: protocol HTTP from the main process with this
+   * account partition's own cookies (session.fromPartition(...)
+   * .cookies.get scoped to the platform origin) via the session's
+   * fetch, so the per-account proxy still applies. Muse server
+   * action / Hark billing summary / ChatGPT backend-api (see
+   * lib/nativeQuota.ts). Cookie values never leave the header.
+   * Returns null for platforms without a native flow.
+   */
+  private async fetchNativeQuotaForAccount(
+    account: Account
+  ): Promise<NativeQuotaResult | null> {
+    const platform = accountPlatform(account);
+    if (!isNativeQuotaPlatform(platform)) return null;
+    const origin = NATIVE_QUOTA_ORIGIN[platform];
+    await this.applyProxyForAccount(account).catch(() => undefined);
+    const ses = session.fromPartition(this.getPartition(account.id));
+    // Hark session cookies may live on hark.com while the API is on
+    // app.hark.com; query both origins and merge (domain cookies
+    // come back for either, host-only ones only for their host).
+    const queryUrls = platform === 'hark'
+      ? [`${origin}/`, 'https://hark.com/']
+      : [`${origin}/`];
+    const cookies = (
+      await Promise.all(
+        queryUrls.map((url) => ses.cookies.get({ url }).catch(() => []))
+      )
+    ).flat();
+    const { header, count } = buildCookieHeader(cookies);
+    return fetchNativeQuota({
+      platform,
+      cookieHeader: header,
+      cookieCount: count,
+      userAgent: cleanUserAgent(ses.getUserAgent()),
+      fetchFn: async (url, init) => {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 10_000);
+        try {
+          const res = await ses.fetch(url, {
+            method: init?.method ?? 'GET',
+            headers: init?.headers,
+            body: init?.body,
+            signal: ctl.signal,
+            redirect: 'follow',
+          });
+          return { status: res.status, text: () => res.text() };
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    });
+  }
+
+  /**
+   * Quota/reset label, native protocol HTTP first (muse/hark/
+   * chatgpt, cookie-direct from the main process — reliable even
+   * when the page never exposes quota, and works for a sleeping
+   * account on manual 重新检测）, in-page probe as fallback for
+   * every platform. Absent = unknown with recorded diagnostics
+   * (reason/counts/endpoints/source) so the UI can show
+   * 额度未知·未登录/探针无信号/… and settings can debug it.
    * `force` = manual 重新检测 (settings) or the one scheduled retry.
+   * Returns the diagnostics (also pushed to the renderer via the
+   * snapshot + the account:refresh-quota IPC result).
    */
   public async refreshQuota(
     accountId: string,
     force = false,
     isRetry = false
-  ): Promise<void> {
-    // The probe is heavy in-page (innerText layout + endpoint fetches
-    // + Muse chunk scan): never run it for hidden/restored accounts,
+  ): Promise<QuotaDiagnostics | undefined> {
+    // The page probe is heavy in-page (innerText layout + endpoint
+    // fetches + Muse chunk scan) and native fetch is real traffic:
+    // never run either for hidden/restored accounts unless forced,
     // and at most every 15 minutes per account unless forced.
-    if (!force && !this.isAccountVisible(accountId)) return;
+    if (!force && !this.isAccountVisible(accountId)) return undefined;
     const now = Date.now();
-    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 900_000) return;
-    if (this.quotaInFlight.has(accountId)) return;
+    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 900_000) {
+      return undefined;
+    }
+    if (this.quotaInFlight.has(accountId)) return undefined;
     const account = this.store.getAccount(accountId);
     const rt = this.runtime.get(accountId);
-    if (!account || !rt) return;
+    if (!account || !rt) return undefined;
     const platform = accountPlatform(account);
     const tab = this.getActiveTab(accountId);
     const record = (diag: QuotaDiagnostics, label: string | null) => {
@@ -786,48 +855,127 @@ export class ViewManager {
         this.store.updateAccount(accountId, patch, { touch: false });
       }
       this.emitSnapshot();
+      return diag;
     };
-    // Known not-logged-in: probing would only collect guest-page noise;
-    // record the precise reason instead of a bare 额度未知.
     const currentUrl = tab && !tab.view.webContents.isDestroyed()
       ? tab.view.webContents.getURL()
       : rt.currentUrl;
-    if (
+    const knownLoggedOut =
       rt.profileSyncState === 'not_logged_in' ||
       rt.needsLogin ||
-      isLoginUrl(platform, currentUrl)
-    ) {
+      isLoginUrl(platform, currentUrl);
+    // Known not-logged-in and not forced: probing would only collect
+    // guest-page noise; record the precise reason. A forced manual
+    // re-check still tries native first — cookies may have just been
+    // imported while the login verdict is stale.
+    if (knownLoggedOut && !force) {
       this.lastQuotaAt.set(accountId, now);
-      record(diagnoseQuotaProbe(null, null, { at: now, loggedIn: false }), null);
-      return;
-    }
-    if (!tab || tab.loading || tab.view.webContents.isDestroyed()) {
-      record(diagnoseQuotaProbe(null, null, { at: now }), null);
-      if (!isRetry) this.scheduleQuotaRetry(accountId);
-      return;
+      return record(
+        diagnoseQuotaProbe(null, null, { at: now, loggedIn: false }), null
+      );
     }
     this.lastQuotaAt.set(accountId, now);
     this.quotaInFlight.add(accountId);
     try {
+      // 1) Native protocol HTTP (preferred).
+      const native = await this.fetchNativeQuotaForAccount(account)
+        .catch((): NativeQuotaResult | null => null);
+      if (native?.label) {
+        return record(
+          {
+            at: Date.now(),
+            reason: 'ok',
+            payloadCount: 1,
+            lineCount: 0,
+            endpointsTried: native.endpointsTried,
+            actionFound: native.actionFound,
+            source: 'native',
+            detail: native.detail,
+          },
+          native.label
+        );
+      }
+      const nativeDiag = native
+        ? {
+            endpointsTried: native.endpointsTried,
+            actionFound: native.actionFound,
+            detail: native.detail,
+          }
+        : null;
+      // Native says unauthenticated and we already believed logged
+      // out: precise 未登录， no page-probe noise.
+      if (native?.unauthenticated && knownLoggedOut) {
+        return record(
+          {
+            at: Date.now(),
+            reason: 'not_logged_in',
+            payloadCount: 0,
+            lineCount: 0,
+            endpointsTried: native.endpointsTried,
+            actionFound: native.actionFound,
+            source: 'native',
+            detail: native.detail,
+          },
+          null
+        );
+      }
+      // 2) In-page probe fallback (needs a live, loaded tab).
+      if (!tab || tab.loading || tab.view.webContents.isDestroyed()) {
+        if (!isRetry) this.scheduleQuotaRetry(accountId);
+        return record(
+          {
+            ...diagnoseQuotaProbe(null, null, {
+              at: Date.now(),
+              loggedIn: native?.unauthenticated ? false : null,
+            }),
+            ...(nativeDiag
+              ? {
+                  endpointsTried: nativeDiag.endpointsTried,
+                  actionFound: nativeDiag.actionFound,
+                  source: 'native' as const,
+                  detail: nativeDiag.detail,
+                }
+              : {}),
+          },
+          null
+        );
+      }
       const probe = (await tab.view.webContents.executeJavaScript(
         QUOTA_PROBE_SCRIPT, true
       )) as QuotaProbeResult;
       const label = parseQuotaProbe(probe);
       const loggedIn = rt.profileSyncState === 'synced' ||
         rt.profileSyncState === 'logged_in_syncing' ? true : null;
-      record(
-        diagnoseQuotaProbe(probe, label, { at: Date.now(), loggedIn }),
+      const diag = diagnoseQuotaProbe(probe, label, {
+        at: Date.now(),
+        loggedIn,
+      });
+      return record(
+        {
+          ...diag,
+          source: 'page',
+          // Keep the native attempt visible in diagnostics.
+          endpointsTried: [
+            ...(nativeDiag?.endpointsTried ?? []),
+            ...diag.endpointsTried,
+          ].slice(0, 20),
+          actionFound: diag.actionFound ?? nativeDiag?.actionFound,
+          detail: label
+            ? diag.detail
+            : [nativeDiag?.detail, diag.detail].filter(Boolean).join('；')
+              || undefined,
+        },
         label
       );
     } catch (err) {
-      record(
+      if (!isRetry) this.scheduleQuotaRetry(accountId);
+      return record(
         diagnoseQuotaProbe(null, null, {
           at: Date.now(),
           error: err instanceof Error ? err.message : String(err),
         }),
         null
       );
-      if (!isRetry) this.scheduleQuotaRetry(accountId);
     } finally {
       this.quotaInFlight.delete(accountId);
     }

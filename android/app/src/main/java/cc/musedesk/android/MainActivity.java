@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.9.0";
+    private static final String APP_VERSION = "1.9.1";
 
     static final class Account {
         String id;
@@ -295,6 +295,11 @@ public class MainActivity extends Activity {
     private final Map<String, Long> lastQuotaCheckAt = new HashMap<>();
     private final Map<String, Integer> quotaAttempts = new HashMap<>();
     private final Map<String, Runnable> quotaRetryTasks = new HashMap<>();
+    // Native (Cookie-direct HTTP) quota: in-flight guard + last native
+    // diagnostics detail to merge into the page-probe fallback result.
+    private final java.util.Set<String> nativeQuotaInFlight =
+            new java.util.HashSet<>();
+    private final Map<String, String> quotaNativeDetail = new HashMap<>();
     // Google block dialog cooldown per account (page reloads / SPA
     // history updates must not stack the same dialog).
     private final Map<String, Long> lastGoogleBlockAt = new HashMap<>();
@@ -2312,7 +2317,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         dialog()
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.9.1：额度原生直连——用账号自己的 Cookie 直连 Muse 订阅接口/Hark 账单汇总（桌面另含 ChatGPT backend-api），不再只靠页面探针，诊断显示来源与已试接口；Hark 登录推荐从真实浏览器导入 Cookie（引导入口）或邮箱密码。\n\n1.9.0：Google 登录被拦截时给出邮箱密码/系统浏览器+Cookie导入/Cookie导入三条出路；额度探针增强+诊断，副标题显示未知原因。\n\n1.8.9：全量 QA 与稳定性——未读角标对标微信、深色模式网页区全黑、编辑朋友表单对齐、安卓底栏不再被系统导航栏遮挡、Hark Cloudflare 验证兼容、Windows 通行密钥弹窗抑制、三端同步简化（地址+令牌+同步密码，保存即同步）与登录状态自动同步、叠号 .maam 数据导入、性能防冻结、应用内更新可靠性（Release 资产齐全才发布）、新增相机/麦克风运行时权限（网页语音/视频时申请）。Mac 从旧版升级需手动下载 dmg 装一次，之后可自动更新。\n\n1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -2933,7 +2938,7 @@ public class MainActivity extends Activity {
                 .setTitle("关于 AI Pro")
                 .setMessage("版本 " + APP_VERSION + "\n"
                         + "20+ 主流 AI（国际+国内）多账号工作台，每位账号像好友一样独立隔离。\n"
-                        + "Hark 的 Google/Apple 登录可能被内嵌窗口拦截，建议邮箱登录或导入 Cookie。\n"
+                        + "Hark 的 Google 登录会被内嵌窗口拦截：推荐邮箱密码登录，或在真实浏览器登录后导入 Cookie。\n"
                         + "每账号代理在安卓 WebView 无可靠 per-profile API，请用系统 VPN/代理。")
                 .setPositiveButton("知道了", null)
                 .show();
@@ -4474,13 +4479,22 @@ public class MainActivity extends Activity {
     private void extractQuotaAttempt(Account a, int attempt, boolean force) {
         WebView w = liveViews.get(a.id);
         if (w == null || !inWebView || !a.id.equals(activeId)) return;
-        if (isLoginUrl(a, w.getUrl())) {
-            recordQuotaReason(a, QuotaProbe.NOT_LOGGED_IN);
-            return;
-        }
-        if (!onAccountHost(a)) {
-            recordQuotaReason(a, QuotaProbe.OFF_HOST);
-            return;
+        boolean loginPage = isLoginUrl(a, w.getUrl());
+        boolean offHost = !onAccountHost(a);
+        // A forced manual re-check on muse/hark tries native first
+        // even on a login/off-host page: cookies may have just been
+        // imported while the page verdict is stale.
+        boolean nativeFirst = attempt == 0 && NativeQuota.supports(a.platform)
+                && (force || (!loginPage && !offHost));
+        if (!nativeFirst) {
+            if (loginPage) {
+                recordQuotaReason(a, QuotaProbe.NOT_LOGGED_IN);
+                return;
+            }
+            if (offHost) {
+                recordQuotaReason(a, QuotaProbe.OFF_HOST);
+                return;
+            }
         }
         long now = System.currentTimeMillis();
         if (!force && attempt == 0) {
@@ -4490,7 +4504,75 @@ public class MainActivity extends Activity {
             quotaAttempts.put(a.id, 0);
         }
         quotaAttempts.put(a.id, attempt);
+        if (nativeFirst) {
+            extractQuotaNative(a, w);
+            return;
+        }
         w.evaluateJavascript(QuotaProbe.probeScript(a.platform), null);
+    }
+
+    /**
+     * Native quota first (muse/hark): protocol HTTP with this
+     * account profile's cookies (CookieManager) via
+     * HttpURLConnection on a background thread; the in-page probe is
+     * only the fallback when native returns no explicit signal.
+     * Cookie values stay in the request header — never stored/logged.
+     */
+    private void extractQuotaNative(Account a, WebView w) {
+        if (!nativeQuotaInFlight.add(a.id)) return;
+        String cookieHeader;
+        String userAgent = "";
+        try {
+            CookieManager cm = cookieManagerFor(a);
+            String origin = NativeQuota.originFor(a.platform);
+            cookieHeader = "hark".equals(a.platform)
+                    ? NativeQuota.mergeCookieHeaders(
+                            cm.getCookie(origin + "/"),
+                            cm.getCookie("https://hark.com/"))
+                    : NativeQuota.mergeCookieHeaders(
+                            cm.getCookie(origin + "/"));
+            userAgent = w.getSettings().getUserAgentString();
+        } catch (Exception e) {
+            cookieHeader = "";
+        }
+        final String header = cookieHeader;
+        final String ua = userAgent;
+        new Thread(() -> {
+            NativeQuota.Result res =
+                    NativeQuota.fetch(a.platform, header, ua);
+            uiHandler.post(() -> {
+                nativeQuotaInFlight.remove(a.id);
+                if (!activityAlive() || findAccount(a.id) == null) return;
+                String detail = res.detail
+                        + (res.endpoints.isEmpty() ? ""
+                                : " · 已试 " + String.join(" ",
+                                        res.endpoints));
+                if (!res.label.isEmpty()) {
+                    quotaNativeDetail.remove(a.id);
+                    applyQuotaResult(a, res.label, QuotaProbe.OK,
+                            "native", detail);
+                    return;
+                }
+                WebView live = liveViews.get(a.id);
+                boolean canProbePage = live != null && inWebView
+                        && a.id.equals(activeId)
+                        && !isLoginUrl(a, live.getUrl())
+                        && onAccountHost(a);
+                if (canProbePage) {
+                    // Fall back to the in-page probe; keep the native
+                    // diagnostics to merge into its result.
+                    quotaNativeDetail.put(a.id, detail);
+                    live.evaluateJavascript(
+                            QuotaProbe.probeScript(a.platform), null);
+                } else if (res.unauthenticated) {
+                    applyQuotaResult(a, "", QuotaProbe.NOT_LOGGED_IN,
+                            "", detail);
+                } else {
+                    applyQuotaResult(a, "", QuotaProbe.NO_SIGNAL,
+                            "", detail);
+                }
+            });
+        }, "aipro-native-quota").start();
     }
 
     private void scheduleQuotaRetry(Account a, String reason) {
@@ -4538,6 +4620,20 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             reason = QuotaProbe.PROBE_ERROR;
         }
+        // Merge the native attempt's diagnostics when this page-probe
+        // result is its fallback.
+        String nativeDetail = quotaNativeDetail.remove(a.id);
+        if (nativeDetail != null && !nativeDetail.isEmpty()) {
+            detail = detail.isEmpty() ? nativeDetail
+                    : nativeDetail + "；页面探针：" + detail;
+        }
+        applyQuotaResult(a, label, reason, source, detail);
+    }
+
+    /** Shared quota verdict application (native HTTP + page probe). */
+    private void applyQuotaResult(Account a, String label, String reason,
+                                  String source, String detail) {
+        if (label == null) label = "";
         if (label.length() > 160) label = label.substring(0, 160);
         label = label.replaceAll("[\\r\\n\\t]+", " ").trim();
         boolean found = !label.isEmpty() && label.matches(".*\\d.*");
@@ -4591,8 +4687,9 @@ public class MainActivity extends Activity {
             return;
         }
         StringBuilder sb = new StringBuilder(
-                "额度只来自账号已登录页面里的真实信号（用量接口/页面文本），"
-                + "检不出时显示原因，绝不编造。\n");
+                "额度优先用账号自己的 Cookie 直连平台用量接口"
+                + "（Muse 订阅接口/Hark 账单汇总），检不到再探页面信号，"
+                + "绝不编造。\n");
         for (Account a : accounts) {
             String when = a.quotaCheckedAt > 0
                     ? new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
@@ -4684,24 +4781,58 @@ public class MainActivity extends Activity {
     private void showGoogleBlockDialog(Account a, WebView view,
                                        boolean popup) {
         boolean gemini = "gemini".equals(a.platform);
+        // Hark: many accounts have no password, and Google sign-in in
+        // the embedded view is a dead end. Lead with the guided
+        // real-browser cookie import (the 叠号 shape: capture cookies
+        // in the user's real browser, use them directly); email login
+        // stays available.
+        boolean hark = "hark".equals(a.platform);
         String message = "Google 不允许在应用内嵌窗口里完成 Google 登录"
                 + "（disallowed_useragent /「此浏览器或应用可能不安全」），"
                 + "这不是密码错误，重复尝试也不会通过。\n\n"
                 + (gemini
                         ? "Gemini 只能用 Google 账号登录，没有邮箱密码入口，"
                                 + "请用系统浏览器登录后导入 Cookie。"
+                        : hark
+                        ? "推荐从真实浏览器导入 Cookie：① 在 Chrome 打开 "
+                                + "app.hark.com 并登录；② 用 Cookie 导出扩展"
+                                + "（或开发者工具→网络→任一请求）复制 Cookie；"
+                                + "③ 回到这里点「从真实浏览器导入 Cookie」粘贴。"
+                                + "也可以改用邮箱密码登录。"
                         : "改用「" + a.platformLabel()
                                 + "」的邮箱密码登录最省事；"
                                 + "或在系统浏览器登录后导入 Cookie。");
-        dialog().setTitle("Google 登录被拦截 · " + displayName(a))
-                .setMessage(message)
-                .setItems(new String[]{
+        String[] items = hark
+                ? new String[]{
+                        "从真实浏览器导入 Cookie（推荐）",
+                        "邮箱密码登录",
+                        "在系统浏览器打开 Hark",
+                        "留在当前页"}
+                : new String[]{
                         "邮箱密码登录" + (gemini ? "（Gemini 不支持）" : "（推荐）"),
                         "系统浏览器登录",
                         "Cookie 导入登录",
-                        "留在当前页"}, (d, which) -> {
+                        "留在当前页"};
+        dialog().setTitle("Google 登录被拦截 · " + displayName(a))
+                .setMessage(message)
+                .setItems(items, (d, which) -> {
                     if (which == 3) return;
                     if (popup && view != null) closePopupOverlay(view);
+                    if (hark) {
+                        if (which == 0) {
+                            promptCookieImport(a);
+                        } else if (which == 1) {
+                            WebView main = liveViews.get(a.id);
+                            if (main != null) {
+                                main.loadUrl("https://hark.com/login");
+                            } else {
+                                showAccount(a.id);
+                            }
+                        } else {
+                            showSystemBrowserGuidance(a);
+                        }
+                        return;
+                    }
                     if (which == 0) {
                         if (gemini) {
                             toast("Gemini 没有邮箱登录，请用系统浏览器 + Cookie 导入");
@@ -4736,7 +4867,8 @@ public class MainActivity extends Activity {
                         + "必须完成第 2、3 步；Cookie 等同密码，只从你自己的"
                         + "浏览器复制，不要发给任何人。")
                 .setPositiveButton("打开系统浏览器", (d, w) -> {
-                    String url = a.homeUrl();
+                    String url = "hark".equals(a.platform)
+                            ? "https://app.hark.com" : a.homeUrl();
                     if (!url.startsWith("https://")
                             && !url.startsWith("http://")) {
                         toast("该账号网址无法在系统浏览器打开");
@@ -7734,7 +7866,13 @@ public class MainActivity extends Activity {
         input.setMinLines(3);
         dialog()
                 .setTitle("Cookie 登录 · " + a.name)
-                .setMessage("用于绕过 Google/Apple 内嵌登录拦截。Cookie 等同登录凭证，只从你自己的浏览器复制；它只写入该账号的隔离配置，不保存到账号文件、不导出。"
+                .setMessage(("hark".equals(a.platform)
+                        ? "Hark 推荐登录方式：① 在 Chrome 打开 app.hark.com 并登录；"
+                                + "② 用 Cookie 导出扩展（或开发者工具→网络→任一请求→Cookie）"
+                                + "复制完整 Cookie；③ 粘贴到下方导入。"
+                                + "也可以改用邮箱密码登录。\n"
+                        : "用于绕过 Google/Apple 内嵌登录拦截。")
+                        + "Cookie 等同登录凭证，只从你自己的浏览器复制；它只写入该账号的隔离配置，不保存到账号文件、不导出。"
                         + (multiProfile ? "" : "\n本机不支持多配置隔离，Cookie 会进入共享配置。"))
                 .setView(dialogForm(input))
                 .setPositiveButton("导入并打开", (d, w) -> {

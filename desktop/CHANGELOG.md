@@ -1,5 +1,11 @@
 # MuseDesk Changelog
 
+## 1.9.1（额度原生直连 + Hark Cookie 导入引导）
+
+- 额度改原生协议直连优先：主进程用账号隔离分区的 Cookie 直连平台用量接口——Muse（首页取前 12 个 /_next/static/*.js、提取 fetchSubscriptionAction 的 createServerReference id、POST next-action 解析 RSC subscription.usage）、Hark（app.hark.com/api/auth/get-session + /api/billing/summary 每日/额度池）、ChatGPT（/api/auth/session + backend-api 候选）；页面探针降为兜底。诊断显示来源（原生接口/页面探针）与已试接口路径，账号未打开也可手动重新检测。安卓同理（CookieManager + HttpURLConnection，Muse/Hark）。
+- Hark 登录：Google 被拦截时首选「从真实浏览器导入 Cookie」引导入口（Chrome 登录 app.hark.com → 导出扩展/开发者工具复制 → 粘贴，自动定位到 Cookie 输入框），邮箱密码登录保留；添加/编辑 Hark 账号时同样说明。
+- 借鉴 ldjx7/multi-agent-account-manager（叠号，Apache-2.0）的公开行为（真实浏览器捕获 Cookie + 协议直连、不用 WebView 做 Google 登录），clean-room 原创实现，NOTICE 已署名。
+
 ## 1.9.0（Google 登录拦截处理 + 额度诊断）
 
 - Google 登录被拦截（“此浏览器或应用可能不安全”）时明确提示并给出三条出路：邮箱密码登录、系统浏览器登录后 Cookie 导入、Cookie 导入；Hark 默认走邮箱登录页。

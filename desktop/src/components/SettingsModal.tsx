@@ -1518,11 +1518,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </section>
           <section data-section="quota-diag" className={`${section === 'update' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5`}>
-            <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">额度探针诊断</h3>
+            <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">额度检测诊断</h3>
             <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
-              额度只来自账号已登录页面内的真实信号（页面文本 / 平台用量接口），绝不编造。
-              未知时这里显示上次探针的时间、原因、收集到的 payload 数与试过的接口路径；
-              先打开账号确认已登录，再点「重新检测」。
+              额度优先用账号自己的 Cookie 直连平台用量接口（Muse 订阅接口 / Hark
+              账单汇总 / ChatGPT backend-api），检不到再探页面信号，绝不编造。
+              未知时这里显示上次检测的时间、来源、原因与试过的接口路径；
+              先确认账号已登录，再点「重新检测」（账号未打开也可检测）。
             </p>
             {accounts.length === 0 ? (
               <p className="text-[13px] text-[var(--wf-secondary)] py-2">暂无账号。</p>
@@ -1545,7 +1546,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {label
                         ? label
                         : `额度未知·${quotaReasonLabel(reason)}`}
-                      {at ? ` · 上次探针 ${new Date(at).toLocaleString('zh-CN')}` : ' · 尚未探针'}
+                      {at ? ` · 上次检测 ${new Date(at).toLocaleString('zh-CN')}` : ' · 尚未检测'}
+                      {diag?.source ? ` · 来源 ${diag.source === 'native' ? '原生接口' : '页面探针'}` : ''}
                       {diag ? ` · payload ${diag.payloadCount} / 文本行 ${diag.lineCount}` : ''}
                       {diag?.actionFound != null && accountPlatform(acct) === 'muse'
                         ? ` · 订阅 action ${diag.actionFound ? '已找到' : '未找到'}`

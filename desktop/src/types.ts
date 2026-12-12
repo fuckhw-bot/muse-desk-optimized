@@ -490,8 +490,9 @@ export interface MuseDeskAPI {
   syncAccountProfile: (accountId: string, resetCustom?: boolean) => Promise<{ name?: string; avatarUrl?: string } | null>;
   importAccountCookies: (accountId: string, cookieText: string) => Promise<{ ok: boolean; count?: number; skipped?: number; error?: string }>;
   checkAllLoginStatus: () => Promise<LoginCheckResult>;
-  /** Force a quota probe now (settings diagnostics 重新检测). */
-  refreshQuota: (accountId: string) => Promise<void>;
+  /** Force a quota check now (native HTTP first, page probe fallback);
+   *  resolves with the diagnostics recorded for the account. */
+  refreshQuota: (accountId: string) => Promise<QuotaDiagnostics | undefined>;
 
   addNote: (draft: NoteDraft) => Promise<NoteItem>;
   updateNote: (id: string, patch: Partial<NoteItem>) => Promise<void>;

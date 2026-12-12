@@ -26,6 +26,12 @@ export const GoogleBlockBanner: React.FC<GoogleBlockBannerProps> = ({
   onDismiss,
 }) => {
   const platformLabel = PLATFORM_LABEL[account.platform ?? 'muse'];
+  // Hark: Google sign-in in the embedded view is a dead end, and many
+  // Hark accounts have no password at all. The reliable route (same
+  // shape as 叠号's browser-extension capture) is: sign in with the
+  // real browser, copy that site's cookies, import them here. Lead
+  // with that guided entry; email login stays one tap away.
+  const isHark = (account.platform ?? 'muse') === 'hark';
   const btn =
     'wf-press inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium';
   return (
@@ -44,35 +50,68 @@ export const GoogleBlockBanner: React.FC<GoogleBlockBannerProps> = ({
           </p>
           <p className="mt-1 text-[13px] leading-relaxed text-[var(--wf-secondary)]">
             Google 不允许在内嵌窗口里完成 Google 登录（{platformLabel} 账号本身没问题）。
-            请改用邮箱/密码登录；或在系统浏览器登录 {platformLabel} 后，复制该站点的
-            Cookie 回到这里用「Cookie 导入」完成登录。
+            {isHark
+              ? '推荐从真实浏览器导入 Cookie：① 在 Chrome 打开 app.hark.com 并登录；② 用 Cookie 导出扩展（或开发者工具→网络→任一请求）复制 Cookie；③ 回到这里点「从真实浏览器导入 Cookie」粘贴。也可以改用邮箱/密码登录。'
+              : `请改用邮箱/密码登录；或在系统浏览器登录 ${platformLabel} 后，复制该站点的 Cookie 回到这里用「Cookie 导入」完成登录。`}
           </p>
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onEmailLogin}
-              className={`${btn} bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)]`}
-            >
-              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-              邮箱密码登录
-            </button>
-            <button
-              type="button"
-              onClick={onSystemBrowserLogin}
-              title={loginUrl}
-              className={`${btn} bg-[var(--wf-list)] text-[var(--wf-ink)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-well)]`}
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              系统浏览器登录
-            </button>
-            <button
-              type="button"
-              onClick={onCookieImport}
-              className={`${btn} bg-[var(--wf-list)] text-[var(--wf-ink)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-well)]`}
-            >
-              <Cookie className="h-3.5 w-3.5" aria-hidden="true" />
-              Cookie 导入
-            </button>
+            {isHark ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onCookieImport}
+                  className={`${btn} bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)]`}
+                >
+                  <Cookie className="h-3.5 w-3.5" aria-hidden="true" />
+                  从真实浏览器导入 Cookie（推荐）
+                </button>
+                <button
+                  type="button"
+                  onClick={onEmailLogin}
+                  className={`${btn} bg-[var(--wf-list)] text-[var(--wf-ink)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-well)]`}
+                >
+                  <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                  邮箱密码登录
+                </button>
+                <button
+                  type="button"
+                  onClick={onSystemBrowserLogin}
+                  title={loginUrl}
+                  className={`${btn} bg-[var(--wf-list)] text-[var(--wf-ink)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-well)]`}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  在系统浏览器打开 Hark
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onEmailLogin}
+                  className={`${btn} bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)]`}
+                >
+                  <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                  邮箱密码登录
+                </button>
+                <button
+                  type="button"
+                  onClick={onSystemBrowserLogin}
+                  title={loginUrl}
+                  className={`${btn} bg-[var(--wf-list)] text-[var(--wf-ink)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-well)]`}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  系统浏览器登录
+                </button>
+                <button
+                  type="button"
+                  onClick={onCookieImport}
+                  className={`${btn} bg-[var(--wf-list)] text-[var(--wf-ink)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-well)]`}
+                >
+                  <Cookie className="h-3.5 w-3.5" aria-hidden="true" />
+                  Cookie 导入
+                </button>
+              </>
+            )}
           </div>
         </div>
         <button

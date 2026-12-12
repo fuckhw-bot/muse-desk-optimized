@@ -68,6 +68,7 @@ export const App: React.FC = () => {
 
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
+  const [accountModalFocusCookie, setAccountModalFocusCookie] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<string>('general');
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -663,6 +664,7 @@ export const App: React.FC = () => {
               }}
               onCookieImport={() => {
                 setEditingAccount(focusedAccount);
+                setAccountModalFocusCookie(true);
                 void openModalWithBackdrop(() => setAccountModalOpen(true));
               }}
               onDismiss={() =>
@@ -707,9 +709,11 @@ export const App: React.FC = () => {
         editingAccount={editingAccount}
         defaultUrl={snapshot.settings.defaultUrl}
         nextIndex={snapshot.accounts.length + 1}
+        focusCookie={accountModalFocusCookie}
         onClose={() => {
           setAccountModalOpen(false);
           setEditingAccount(null);
+          setAccountModalFocusCookie(false);
         }}
         onSave={handleSaveAccount}
       />

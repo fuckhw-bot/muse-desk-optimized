@@ -30,6 +30,9 @@ interface AccountModalProps {
   nextIndex: number;
   onClose: () => void;
   onSave: (draft: AccountDraft, editingId?: string) => Promise<Account | undefined>;
+  /** Opened from the Google-block banner: scroll to + focus the
+   *  Cookie import field so the guided import is one paste away. */
+  focusCookie?: boolean;
 }
 
 function resizeImageFileToDataUrl(file: File): Promise<string> {
@@ -67,6 +70,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   nextIndex,
   onClose,
   onSave,
+  focusCookie = false,
 }) => {
   const [platform, setPlatform] = useState<AccountPlatform>('muse');
   const [platformQuery, setPlatformQuery] = useState('');
@@ -87,9 +91,19 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
   const [formError, setFormError] = useState('');
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const cookieInputRef = useRef<HTMLTextAreaElement>(null);
   // After a partial-success save (account created, cookie import
   // failed), re-submit must update that account, not create a twin.
   const savedIdRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (!open || !focusCookie) return;
+    const t = setTimeout(() => {
+      cookieInputRef.current?.scrollIntoView({ block: 'center' });
+      cookieInputRef.current?.focus();
+    }, 60);
+    return () => clearTimeout(t);
+  }, [open, focusCookie]);
 
   useEffect(() => {
     if (!open) return;
@@ -299,9 +313,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             )}
             {platform === 'hark' ? (
               <p className="wf-helper mt-2.5">
-                Hark 将优先打开邮箱登录页（hark.com/login）：Google 登录在内嵌窗口中会被
-                Google 拦截（「此浏览器或应用可能不安全」），请用邮箱/密码登录；
-                若账号只有 Google 登录，可在系统浏览器登录后粘贴 Cookie 登录（下方）。
+                Hark 推荐两种登录：① 邮箱/密码（将优先打开 hark.com/login）；
+                ② 从真实浏览器导入 Cookie——在 Chrome 打开 app.hark.com 登录后，
+                用 Cookie 导出扩展（或开发者工具→网络→任一请求）复制 Cookie，
+                粘贴到下方「Cookie 登录」。Google 登录在内嵌窗口中会被 Google
+                拦截（「此浏览器或应用可能不安全」），不要反复尝试。
               </p>
             ) : platform !== 'muse' && (
               <p className="wf-helper mt-2.5">
@@ -503,8 +519,12 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
           <div>
             <label className="wf-label" htmlFor="acct-cookie">Cookie 登录 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选 · 请求头 / cookies.txt / JSON</span></label>
-            <p className="wf-helper mb-2">内嵌登录被拦截时使用；仅写入该账号隔离分区，不保存到配置、不导出。</p>
-            <textarea id="acct-cookie" aria-label="Cookie 登录"
+            <p className="wf-helper mb-2">
+              {platform === 'hark'
+                ? 'Hark 推荐：Chrome 打开 app.hark.com 登录 → Cookie 导出扩展或开发者工具复制 Cookie → 粘贴到这里保存。仅写入该账号隔离分区，不保存到配置、不导出。'
+                : '内嵌登录被拦截时使用；仅写入该账号隔离分区，不保存到配置、不导出。'}
+            </p>
+            <textarea id="acct-cookie" ref={cookieInputRef} aria-label="Cookie 登录"
               value={cookieHeader}
               onChange={(e) => setCookieHeader(e.target.value)}
               rows={2}

@@ -86,7 +86,7 @@ function fmtResetAfter(seconds: number): string | null {
 }
 
 const RESET_RAW_RE =
-  /"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt|reset_time)"\s*[:=]\s*"?([^",}\]]+)/i;
+  /"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt|reset_time|dailyResetsAt|poolResetsAt)"\s*[:=]\s*"?([^",}\]]+)/i;
 
 /**
  * Parse structured usage payloads (JSON or React Flight text):
@@ -232,6 +232,9 @@ export interface QuotaDiagnostics {
   endpointsTried: string[];
   /** muse.ai: a subscription/usage server action id was found. */
   actionFound?: boolean;
+  /** Where the reading came from: native protocol HTTP (preferred,
+   *  lib/nativeQuota.ts) or the in-page probe fallback. */
+  source?: 'native' | 'page';
   /** Short human detail (error message etc.), never payload content. */
   detail?: string;
 }
@@ -324,6 +327,8 @@ export const QUOTA_PLATFORM_ENDPOINTS: Record<string, string[]> = {
   ],
   'claude.ai': ['/api/organizations', '/api/account'],
   'muse.ai': [],
+  // app.hark.com pages: billing summary carries daily/pool quota.
+  'hark.com': ['/api/billing/summary', '/api/auth/get-session'],
 };
 
 export const QUOTA_GENERIC_ENDPOINTS: string[] = [

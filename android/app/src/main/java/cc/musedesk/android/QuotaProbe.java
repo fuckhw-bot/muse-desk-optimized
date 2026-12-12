@@ -54,6 +54,7 @@ final class QuotaProbe {
     static String sanitizeSource(String source) {
         if (source == null) return "";
         switch (source.trim().toLowerCase(Locale.ROOT)) {
+            case "native": return "原生接口（Cookie 直连）";
             case "subscription": return "订阅用量接口";
             case "endpoint": return "用量接口";
             case "storage": return "页面存储";
@@ -179,8 +180,10 @@ final class QuotaProbe {
                 out.add("/api/bootstrap");
                 break;
             case "hark":
+                // app.hark.com page fallback; native fetch is primary.
+                out.add("/api/billing/summary");
+                out.add("/api/auth/get-session");
                 out.add("/api/me");
-                out.add("/api/account");
                 break;
             case "perplexity":
                 out.add("/api/user");

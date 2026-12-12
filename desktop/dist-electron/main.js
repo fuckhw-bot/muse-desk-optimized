@@ -3851,7 +3851,7 @@ function fmtResetAfter(seconds) {
   }
   return `${Math.round(seconds / 86400)} \u5929\u540E\u91CD\u7F6E`;
 }
-var RESET_RAW_RE = /"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt|reset_time)"\s*[:=]\s*"?([^",}\]]+)/i;
+var RESET_RAW_RE = /"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt|reset_time|dailyResetsAt|poolResetsAt)"\s*[:=]\s*"?([^",}\]]+)/i;
 function parseQuotaPayload(text) {
   if (!text) return null;
   const num2 = (re) => {
@@ -3995,7 +3995,9 @@ var QUOTA_PLATFORM_ENDPOINTS = {
     "/api/user/usage"
   ],
   "claude.ai": ["/api/organizations", "/api/account"],
-  "muse.ai": []
+  "muse.ai": [],
+  // app.hark.com pages: billing summary carries daily/pool quota.
+  "hark.com": ["/api/billing/summary", "/api/auth/get-session"]
 };
 var QUOTA_GENERIC_ENDPOINTS = [
   "/api/usage",
@@ -4209,6 +4211,386 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
   }
   return out;
 })()`;
+
+// src/lib/nativeQuota.ts
+function isNativeQuotaPlatform(platform) {
+  return platform === "muse" || platform === "hark" || platform === "chatgpt";
+}
+var NATIVE_QUOTA_ORIGIN = {
+  muse: "https://muse.ai",
+  hark: "https://app.hark.com",
+  chatgpt: "https://chatgpt.com"
+};
+function buildCookieHeader(cookies, nowSec = Math.floor(Date.now() / 1e3)) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const c of cookies ?? []) {
+    const name = (c?.name ?? "").trim();
+    const value = c?.value ?? "";
+    if (!name || !value || /[\s;=]/.test(name)) continue;
+    if (/[\r\n]/.test(value)) continue;
+    if (c.expirationDate && c.expirationDate <= nowSec) continue;
+    const pathLen = (c.path || "/").length;
+    const prev = byName.get(name);
+    if (!prev || pathLen >= prev.pathLen) {
+      byName.set(name, { value, pathLen });
+    }
+  }
+  const parts = [...byName.entries()].map(([n, v]) => `${n}=${v.value}`);
+  return { header: parts.join("; "), count: parts.length };
+}
+function extractNextStaticChunks(html, baseUrl, limit = 12) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const re = /\/_next\/static\/[^\s"'<>\\]+\.js(?:\?[^\s"'<>\\]*)?/g;
+  for (const m of (html ?? "").matchAll(re)) {
+    let abs;
+    try {
+      abs = new URL(m[0], baseUrl).toString();
+    } catch {
+      continue;
+    }
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    out.push(abs);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+var ACTION_ID_RE = /^[a-f0-9]{40,64}$/i;
+function extractFetchSubscriptionActionId(chunkTexts) {
+  let best = null;
+  const consider = (id, score) => {
+    if (!ACTION_ID_RE.test(id)) return;
+    if (!best || score < best.score) best = { id, score };
+  };
+  for (const text of chunkTexts ?? []) {
+    if (!text || !text.includes("fetchSubscriptionAction")) continue;
+    let idx = text.indexOf("fetchSubscriptionAction");
+    let guard = 0;
+    while (idx !== -1 && guard < 16) {
+      guard += 1;
+      const start = Math.max(0, idx - 1200);
+      const win = text.slice(start, idx + 1200);
+      const nameAt = idx - start;
+      for (const m of win.matchAll(
+        /createServerReference\(\s*["']([a-f0-9]{40,64})["']/gi
+      )) {
+        consider(m[1], Math.abs((m.index ?? 0) - nameAt));
+      }
+      if (!best) {
+        for (const m of win.matchAll(/\b([a-f0-9]{40,64})\b/gi)) {
+          consider(m[1], 1e5 + Math.abs((m.index ?? 0) - nameAt));
+        }
+      }
+      idx = text.indexOf("fetchSubscriptionAction", idx + 1);
+    }
+    if (best && best.score < 1e5) break;
+  }
+  return best ? best.id : null;
+}
+function deepFindSubscriptionUsage(node, depth) {
+  if (!node || typeof node !== "object" || depth > 8) return null;
+  const obj = node;
+  const sub = obj.subscription;
+  if (sub && typeof sub === "object") {
+    const usage = sub.usage;
+    if (usage && typeof usage === "object") return usage;
+    if ("percentUsed" in sub) return sub;
+  }
+  if ("percentUsed" in obj || "topupLabel" in obj) return obj;
+  for (const v of Object.values(obj)) {
+    const found = deepFindSubscriptionUsage(v, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+function parseMuseSubscriptionRsc(text) {
+  if (!text) return null;
+  for (const line of text.split(/\r?\n/)) {
+    const colon = line.indexOf(":");
+    if (colon < 0 || colon > 8) continue;
+    let payload = line.slice(colon + 1).trim();
+    if (/^[A-Za-z]\[/.test(payload) || /^[A-Za-z]\{/.test(payload)) {
+      payload = payload.slice(1);
+    }
+    if (!payload.startsWith("{") && !payload.startsWith("[")) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      continue;
+    }
+    const usage = deepFindSubscriptionUsage(parsed, 0);
+    if (!usage) continue;
+    const norm = { ...usage };
+    const topup = usage.topup;
+    if (typeof topup === "string" && !norm.topupLabel) {
+      norm.topupLabel = topup;
+    } else if (topup && typeof topup === "object" && !norm.topupLabel) {
+      const t = topup;
+      const lab = t.label ?? t.balance ?? t.amount ?? t.remaining;
+      if (lab != null) norm.topupLabel = String(lab);
+    }
+    const label = parseQuotaPayload(JSON.stringify(norm));
+    if (label) return label;
+  }
+  return parseQuotaPayload(text);
+}
+function fmtReset2(raw) {
+  if (raw == null) return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  let d = null;
+  if (Number.isFinite(n) && n > 1e11) d = new Date(n);
+  else if (Number.isFinite(n) && n > 1e9) d = new Date(n * 1e3);
+  else if (typeof raw === "string") {
+    const t = Date.parse(raw);
+    if (Number.isFinite(t)) d = new Date(t);
+  }
+  if (!d || Number.isNaN(d.getTime())) return null;
+  const wd = ["\u5468\u65E5", "\u5468\u4E00", "\u5468\u4E8C", "\u5468\u4E09", "\u5468\u56DB", "\u5468\u4E94", "\u5468\u516D"][d.getDay()];
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${d.getMonth() + 1}\u6708${d.getDate()}\u65E5 ${wd} ${hh}:${mm} \u91CD\u7F6E`;
+}
+function harkWindow(root, key) {
+  const num2 = (v) => {
+    const n = typeof v === "number" ? v : Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const nested = root[key];
+  if (nested && typeof nested === "object") {
+    const o = nested;
+    const used2 = num2(o.used ?? o.usage ?? o.consumed ?? o.spent);
+    const limit2 = num2(o.limit ?? o.total ?? o.quota ?? o.cap ?? o.allowance);
+    if (used2 != null && limit2 != null && limit2 > 0) {
+      return {
+        used: used2,
+        limit: limit2,
+        resetsAt: o.resetsAt ?? o.resetAt ?? root[`${key}ResetsAt`] ?? root[`${key}ResetAt`]
+      };
+    }
+  }
+  const used = num2(root[`${key}Used`] ?? root[`${key}_used`]);
+  const limit = num2(root[`${key}Limit`] ?? root[`${key}_limit`] ?? root[`${key}Total`]);
+  if (used != null && limit != null && limit > 0) {
+    return { used, limit, resetsAt: root[`${key}ResetsAt`] ?? root[`${key}ResetAt`] };
+  }
+  return null;
+}
+function parseHarkBillingSummary(text) {
+  if (!text) return null;
+  let root = null;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object") {
+      root = parsed;
+      for (const k of ["data", "summary", "billing"]) {
+        const inner = root[k];
+        if (inner && typeof inner === "object" && !harkWindow(root, "daily") && !harkWindow(root, "pool")) {
+          root = inner;
+        }
+      }
+    }
+  } catch {
+    return parseQuotaPayload(text);
+  }
+  if (!root) return null;
+  const daily = harkWindow(root, "daily");
+  const pool = harkWindow(root, "pool");
+  if (!daily && !pool) return parseQuotaPayload(text);
+  const part = (label2, w) => {
+    const leftPct = Math.max(
+      0,
+      Math.min(100, Math.round((1 - w.used / w.limit) * 100))
+    );
+    return `${label2}\u5269\u4F59 ${leftPct}%\uFF08\u5DF2\u7528 ${w.used}/${w.limit}\uFF09`;
+  };
+  const windows = [
+    ...daily ? [{ label: "\u4ECA\u65E5", w: daily }] : [],
+    ...pool ? [{ label: "\u989D\u5EA6\u6C60", w: pool }] : []
+  ].sort((a, b) => b.w.used / b.w.limit - a.w.used / a.w.limit);
+  let label = windows.map((x) => part(x.label, x.w)).join(" \xB7 ");
+  const reset = fmtReset2(windows[0].w.resetsAt);
+  if (reset) label += ` \xB7 ${reset}`;
+  return label.slice(0, 80);
+}
+async function request(ctx, url, init = {}, diagLabel) {
+  const path5 = diagLabel ?? safePath(url);
+  try {
+    const res = await ctx.fetchFn(url, {
+      ...init,
+      headers: {
+        ...ctx.userAgent ? { "User-Agent": ctx.userAgent } : {},
+        ...ctx.cookieHeader ? { Cookie: ctx.cookieHeader } : {},
+        ...init.headers ?? {}
+      }
+    });
+    ctx.endpointsTried.push(`${path5}:${res.status}`);
+    const text = res.status >= 200 && res.status < 300 ? (await res.text()).slice(0, 2e6) : "";
+    return { status: res.status, text };
+  } catch {
+    ctx.endpointsTried.push(`${path5}:err`);
+    return { status: 0, text: "" };
+  }
+}
+function safePath(url) {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return String(url).split("?")[0].slice(0, 80);
+  }
+}
+var isUnauth = (status) => status === 401 || status === 403;
+async function fetchMuseQuota(ctx) {
+  const origin = NATIVE_QUOTA_ORIGIN.muse;
+  const home = await request(ctx, `${origin}/`, {
+    headers: { Accept: "text/html" }
+  });
+  if (isUnauth(home.status)) {
+    return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
+  }
+  if (!home.text) {
+    return done(ctx, null, { detail: "\u539F\u751F\u63A5\u53E3\u672A\u53D6\u5230\u9996\u9875" });
+  }
+  const chunks = extractNextStaticChunks(home.text, origin, 12);
+  const texts = [];
+  for (let i = 0; i < chunks.length; i += 6) {
+    const batch = await Promise.all(
+      chunks.slice(i, i + 6).map((u) => request(ctx, u, {}, "/_next/static/*.js"))
+    );
+    for (const r of batch) if (r.text) texts.push(r.text);
+    if (extractFetchSubscriptionActionId(texts)) break;
+  }
+  const actionId = extractFetchSubscriptionActionId(texts);
+  if (!actionId) {
+    return done(ctx, null, {
+      actionFound: false,
+      detail: "\u539F\u751F\u63A5\u53E3\u672A\u627E\u5230\u8BA2\u9605 action"
+    });
+  }
+  const res = await request(
+    ctx,
+    `${origin}/`,
+    {
+      method: "POST",
+      headers: {
+        "next-action": actionId,
+        accept: "text/x-component",
+        "Content-Type": "text/plain;charset=UTF-8"
+      },
+      body: '[{"includeAgreement":true}]'
+    },
+    "next-action"
+  );
+  if (isUnauth(res.status)) {
+    return done(ctx, null, {
+      actionFound: true,
+      unauthenticated: true,
+      detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55"
+    });
+  }
+  const label = res.text ? parseMuseSubscriptionRsc(res.text) : null;
+  return done(ctx, label, {
+    actionFound: true,
+    detail: label ? "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09" : "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7"
+  });
+}
+async function fetchHarkQuota(ctx) {
+  const origin = NATIVE_QUOTA_ORIGIN.hark;
+  const session3 = await request(ctx, `${origin}/api/auth/get-session`, {
+    headers: { Accept: "application/json" }
+  });
+  const signedOut = isUnauth(session3.status) || session3.status === 200 && (!session3.text.trim() || session3.text.trim() === "null");
+  if (signedOut) {
+    return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
+  }
+  const billing = await request(ctx, `${origin}/api/billing/summary`, {
+    headers: { Accept: "application/json" }
+  });
+  if (isUnauth(billing.status)) {
+    return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
+  }
+  const label = billing.text ? parseHarkBillingSummary(billing.text) : null;
+  return done(ctx, label, {
+    detail: label ? "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09" : "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7"
+  });
+}
+var CHATGPT_CANDIDATES = [
+  { path: "/backend-api/accounts/check/v4-2023-04-27", method: "GET" },
+  { path: "/backend-api/subscriptions", method: "GET" },
+  { path: "/backend-api/conversation/init", method: "POST", body: "{}" },
+  { path: "/backend-api/me", method: "GET" }
+];
+async function fetchChatGptQuota(ctx) {
+  const origin = NATIVE_QUOTA_ORIGIN.chatgpt;
+  const session3 = await request(ctx, `${origin}/api/auth/session`, {
+    headers: { Accept: "application/json" }
+  });
+  if (isUnauth(session3.status)) {
+    return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
+  }
+  let accessToken = "";
+  try {
+    const parsed = JSON.parse(session3.text);
+    if (typeof parsed.accessToken === "string") {
+      accessToken = parsed.accessToken;
+    }
+  } catch {
+  }
+  if (session3.status === 200 && !accessToken && !session3.text.includes("user")) {
+    return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
+  }
+  for (const cand of CHATGPT_CANDIDATES) {
+    const res = await request(ctx, `${origin}${cand.path}`, {
+      method: cand.method,
+      headers: {
+        Accept: "application/json",
+        ...accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+        ...cand.body ? { "Content-Type": "application/json" } : {}
+      },
+      ...cand.body ? { body: cand.body } : {}
+    });
+    if (isUnauth(res.status)) continue;
+    const label = res.text ? parseQuotaPayload(res.text) : null;
+    if (label) return done(ctx, label, { detail: "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09" });
+  }
+  return done(ctx, null, { detail: "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7" });
+}
+function done(ctx, label, extra = {}) {
+  return {
+    label,
+    endpointsTried: ctx.endpointsTried.slice(0, 20),
+    cookieCount: ctx.cookieCount,
+    ...extra
+  };
+}
+async function fetchNativeQuota(opts) {
+  const ctx = {
+    fetchFn: opts.fetchFn,
+    cookieHeader: opts.cookieHeader,
+    cookieCount: opts.cookieCount,
+    userAgent: opts.userAgent,
+    endpointsTried: []
+  };
+  if (!opts.cookieHeader || opts.cookieCount === 0) {
+    return done(ctx, null, {
+      unauthenticated: true,
+      detail: "\u539F\u751F\u63A5\u53E3\u65E0 Cookie\uFF08\u672A\u767B\u5F55\uFF09"
+    });
+  }
+  try {
+    switch (opts.platform) {
+      case "muse":
+        return await fetchMuseQuota(ctx);
+      case "hark":
+        return await fetchHarkQuota(ctx);
+      case "chatgpt":
+        return await fetchChatGptQuota(ctx);
+    }
+  } catch {
+    return done(ctx, null, { detail: "\u539F\u751F\u63A5\u53E3\u8BF7\u6C42\u5931\u8D25" });
+  }
+}
 
 // src/lib/userAgent.ts
 var CHROME_TOKEN = /Chrome\/(\d+(?:\.\d+){0,3})/;
@@ -6246,19 +6628,70 @@ var ViewManager = class {
     }
   }
   /**
-   * Quota/reset label from explicit in-page signals; absent = unknown
-   * with recorded diagnostics (reason/counts/endpoints) so the UI can
-   * show 额度未知·未登录/探针无信号/… and settings can debug it.
+   * Native quota: protocol HTTP from the main process with this
+   * account partition's own cookies (session.fromPartition(...)
+   * .cookies.get scoped to the platform origin) via the session's
+   * fetch, so the per-account proxy still applies. Muse server
+   * action / Hark billing summary / ChatGPT backend-api (see
+   * lib/nativeQuota.ts). Cookie values never leave the header.
+   * Returns null for platforms without a native flow.
+   */
+  async fetchNativeQuotaForAccount(account) {
+    const platform = accountPlatform(account);
+    if (!isNativeQuotaPlatform(platform)) return null;
+    const origin = NATIVE_QUOTA_ORIGIN[platform];
+    await this.applyProxyForAccount(account).catch(() => void 0);
+    const ses = import_electron8.session.fromPartition(this.getPartition(account.id));
+    const queryUrls = platform === "hark" ? [`${origin}/`, "https://hark.com/"] : [`${origin}/`];
+    const cookies = (await Promise.all(
+      queryUrls.map((url) => ses.cookies.get({ url }).catch(() => []))
+    )).flat();
+    const { header, count } = buildCookieHeader(cookies);
+    return fetchNativeQuota({
+      platform,
+      cookieHeader: header,
+      cookieCount: count,
+      userAgent: cleanUserAgent(ses.getUserAgent()),
+      fetchFn: async (url, init) => {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 1e4);
+        try {
+          const res = await ses.fetch(url, {
+            method: init?.method ?? "GET",
+            headers: init?.headers,
+            body: init?.body,
+            signal: ctl.signal,
+            redirect: "follow"
+          });
+          return { status: res.status, text: () => res.text() };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    });
+  }
+  /**
+   * Quota/reset label, native protocol HTTP first (muse/hark/
+   * chatgpt, cookie-direct from the main process — reliable even
+   * when the page never exposes quota, and works for a sleeping
+   * account on manual 重新检测）, in-page probe as fallback for
+   * every platform. Absent = unknown with recorded diagnostics
+   * (reason/counts/endpoints/source) so the UI can show
+   * 额度未知·未登录/探针无信号/… and settings can debug it.
    * `force` = manual 重新检测 (settings) or the one scheduled retry.
+   * Returns the diagnostics (also pushed to the renderer via the
+   * snapshot + the account:refresh-quota IPC result).
    */
   async refreshQuota(accountId, force = false, isRetry = false) {
-    if (!force && !this.isAccountVisible(accountId)) return;
+    if (!force && !this.isAccountVisible(accountId)) return void 0;
     const now = Date.now();
-    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 9e5) return;
-    if (this.quotaInFlight.has(accountId)) return;
+    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 9e5) {
+      return void 0;
+    }
+    if (this.quotaInFlight.has(accountId)) return void 0;
     const account = this.store.getAccount(accountId);
     const rt = this.runtime.get(accountId);
-    if (!account || !rt) return;
+    if (!account || !rt) return void 0;
     const platform = accountPlatform(account);
     const tab = this.getActiveTab(accountId);
     const record = (diag, label) => {
@@ -6280,40 +6713,107 @@ var ViewManager = class {
         this.store.updateAccount(accountId, patch, { touch: false });
       }
       this.emitSnapshot();
+      return diag;
     };
     const currentUrl = tab && !tab.view.webContents.isDestroyed() ? tab.view.webContents.getURL() : rt.currentUrl;
-    if (rt.profileSyncState === "not_logged_in" || rt.needsLogin || isLoginUrl(platform, currentUrl)) {
+    const knownLoggedOut = rt.profileSyncState === "not_logged_in" || rt.needsLogin || isLoginUrl(platform, currentUrl);
+    if (knownLoggedOut && !force) {
       this.lastQuotaAt.set(accountId, now);
-      record(diagnoseQuotaProbe(null, null, { at: now, loggedIn: false }), null);
-      return;
-    }
-    if (!tab || tab.loading || tab.view.webContents.isDestroyed()) {
-      record(diagnoseQuotaProbe(null, null, { at: now }), null);
-      if (!isRetry) this.scheduleQuotaRetry(accountId);
-      return;
+      return record(
+        diagnoseQuotaProbe(null, null, { at: now, loggedIn: false }),
+        null
+      );
     }
     this.lastQuotaAt.set(accountId, now);
     this.quotaInFlight.add(accountId);
     try {
+      const native = await this.fetchNativeQuotaForAccount(account).catch(() => null);
+      if (native?.label) {
+        return record(
+          {
+            at: Date.now(),
+            reason: "ok",
+            payloadCount: 1,
+            lineCount: 0,
+            endpointsTried: native.endpointsTried,
+            actionFound: native.actionFound,
+            source: "native",
+            detail: native.detail
+          },
+          native.label
+        );
+      }
+      const nativeDiag = native ? {
+        endpointsTried: native.endpointsTried,
+        actionFound: native.actionFound,
+        detail: native.detail
+      } : null;
+      if (native?.unauthenticated && knownLoggedOut) {
+        return record(
+          {
+            at: Date.now(),
+            reason: "not_logged_in",
+            payloadCount: 0,
+            lineCount: 0,
+            endpointsTried: native.endpointsTried,
+            actionFound: native.actionFound,
+            source: "native",
+            detail: native.detail
+          },
+          null
+        );
+      }
+      if (!tab || tab.loading || tab.view.webContents.isDestroyed()) {
+        if (!isRetry) this.scheduleQuotaRetry(accountId);
+        return record(
+          {
+            ...diagnoseQuotaProbe(null, null, {
+              at: Date.now(),
+              loggedIn: native?.unauthenticated ? false : null
+            }),
+            ...nativeDiag ? {
+              endpointsTried: nativeDiag.endpointsTried,
+              actionFound: nativeDiag.actionFound,
+              source: "native",
+              detail: nativeDiag.detail
+            } : {}
+          },
+          null
+        );
+      }
       const probe = await tab.view.webContents.executeJavaScript(
         QUOTA_PROBE_SCRIPT,
         true
       );
       const label = parseQuotaProbe(probe);
       const loggedIn = rt.profileSyncState === "synced" || rt.profileSyncState === "logged_in_syncing" ? true : null;
-      record(
-        diagnoseQuotaProbe(probe, label, { at: Date.now(), loggedIn }),
+      const diag = diagnoseQuotaProbe(probe, label, {
+        at: Date.now(),
+        loggedIn
+      });
+      return record(
+        {
+          ...diag,
+          source: "page",
+          // Keep the native attempt visible in diagnostics.
+          endpointsTried: [
+            ...nativeDiag?.endpointsTried ?? [],
+            ...diag.endpointsTried
+          ].slice(0, 20),
+          actionFound: diag.actionFound ?? nativeDiag?.actionFound,
+          detail: label ? diag.detail : [nativeDiag?.detail, diag.detail].filter(Boolean).join("\uFF1B") || void 0
+        },
         label
       );
     } catch (err) {
-      record(
+      if (!isRetry) this.scheduleQuotaRetry(accountId);
+      return record(
         diagnoseQuotaProbe(null, null, {
           at: Date.now(),
           error: err instanceof Error ? err.message : String(err)
         }),
         null
       );
-      if (!isRetry) this.scheduleQuotaRetry(accountId);
     } finally {
       this.quotaInFlight.delete(accountId);
     }
@@ -7140,9 +7640,9 @@ var ViewManager = class {
     if (wc.isDestroyed()) return null;
     if (wc.isLoading()) {
       await new Promise((resolve) => {
-        const done = () => resolve();
-        wc.once("did-stop-loading", done);
-        setTimeout(done, 15e3);
+        const done2 = () => resolve();
+        wc.once("did-stop-loading", done2);
+        setTimeout(done2, 15e3);
       });
     }
     return wc.isDestroyed() ? null : tab;

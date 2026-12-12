@@ -14,4 +14,5 @@ app/src/main/java/cc/musedesk/android/InsetMath.java
 app/src/main/java/cc/musedesk/android/WebCompat.java
 app/src/main/java/cc/musedesk/android/MaamImport.java
 app/src/main/java/cc/musedesk/android/QuotaProbe.java
+app/src/main/java/cc/musedesk/android/NativeQuota.java
 /home/hatch/workspace/projects/muse-desk-monorepo/android/build-manual/gen/cc/musedesk/android/R.java

@@ -10,3 +10,11 @@ isolation, cookie-import login, per-account proxy, keepalive controls,
 GitHub Releases updates with SHA-256 verification). No source code from that
 project was copied; implementations here are original. See docs/COMPARISON.md
 for the adopt/defer analysis.
+
+The 1.9.1 native quota fetch and Hark cookie-import guidance were
+likewise informed by that project's public behaviour (capture
+cookies in the user's real browser instead of WebView Google login;
+protocol HTTP clients use the Cookie header directly; Hark
+/api/auth/get-session + /api/billing/summary; Muse
+fetchSubscriptionAction server action). Clean-room reimplementation:
+no source code was copied; all implementations here are original.
