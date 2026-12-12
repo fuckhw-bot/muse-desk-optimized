@@ -58,11 +58,10 @@ final class UpdateManager {
                 android.content.Context.MODE_PRIVATE).getString("theme", "system");
         int night = activity.getResources().getConfiguration().uiMode
                 & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        // Legacy "timed" value falls through to system behaviour.
         boolean dark = "dark".equals(theme)
-                || ("system".equals(theme)
-                        && night == android.content.res.Configuration.UI_MODE_NIGHT_YES)
-                || ("timed".equals(theme) && Features18.isDarkByHour(
-                        java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)));
+                || (!"light".equals(theme)
+                        && night == android.content.res.Configuration.UI_MODE_NIGHT_YES);
         return new android.view.ContextThemeWrapper(activity,
                 dark ? R.style.DialogDark : R.style.DialogLight);
     }
@@ -289,7 +288,7 @@ final class UpdateManager {
                     .getPackageInfo(activity.getPackageName(), 0);
             if (info.versionName != null) return normalizeVersion(info.versionName);
         } catch (Exception ignored) { }
-        return "1.8.3";
+        return "1.8.4";
     }
 
     private void openPage(String url) {

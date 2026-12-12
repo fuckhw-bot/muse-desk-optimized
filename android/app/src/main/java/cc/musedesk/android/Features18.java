@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Pure logic for the 1.8.0 feature set. No Android dependencies so it can be
+ * Pure logic for the retained feature set. No Android dependencies so it can be
  * unit-tested on the JVM (android/test/.../PureLogicTest.java).
  */
 final class Features18 {
@@ -36,12 +36,6 @@ final class Features18 {
         return parseTags(rawTags).contains(tag);
     }
 
-    // ------------------------------------------------- timed dark theme
-    /** 定时深色： dark from 19:00 through 06:59 local time. */
-    static boolean isDarkByHour(int hourOfDay) {
-        return hourOfDay >= 19 || hourOfDay < 7;
-    }
-
     // ------------------------------------------------------- templates
     /** Variable names inside {{...}} placeholders, in first-seen order. */
     static List<String> templateVars(String body) {
@@ -64,45 +58,6 @@ final class Features18 {
                 out = out.replaceAll("\\{\\{\\s*" + java.util.regex.Pattern.quote(var)
                         + "\\s*}}", java.util.regex.Matcher.quoteReplacement(v));
             }
-        }
-        return out;
-    }
-
-    // -------------------------------------------------- clipboard history
-    /**
-     * Credential-looking clips must never enter clipboard history (users copy
-     * Cookie headers for import). Heuristic: cookie/token keywords, or a long
-     * "k=v; k=v" header shape.
-     */
-    static boolean isSensitiveClip(String text) {
-        if (text == null) return true;
-        String t = text.trim();
-        if (t.isEmpty()) return true;
-        String low = t.toLowerCase(Locale.ROOT);
-        String[] markers = {"cookie:", "sessionid", "session_id", "access_token",
-                "refresh_token", "authorization:", "bearer ", "password=", "passwd",
-                "api_key", "apikey", "secret=", "token=", "__secure-", "cf_clearance"};
-        for (String m : markers) if (low.contains(m)) return true;
-        // Long cookie-header shape: several name=value pairs separated by ';'
-        if (t.length() > 80 && t.contains(";") && t.contains("=")) {
-            int pairs = 0;
-            for (String seg : t.split(";")) if (seg.contains("=")) pairs++;
-            if (pairs >= 3) return true;
-        }
-        return false;
-    }
-
-    /** New history with {@code text} at front, deduped, capped. */
-    static List<String> pushClip(List<String> history, String text, int cap) {
-        List<String> out = new ArrayList<>();
-        if (text == null || text.trim().isEmpty() || isSensitiveClip(text)) {
-            out.addAll(history);
-            return out;
-        }
-        String t = text.length() > 2000 ? text.substring(0, 2000) : text;
-        out.add(t);
-        for (String h : history) {
-            if (!h.equals(t) && out.size() < cap) out.add(h);
         }
         return out;
     }
@@ -148,13 +103,6 @@ final class Features18 {
         return c.getTimeInMillis();
     }
 
-    // ------------------------------------------------------------ shake
-    /** g-force magnitude above threshold counts as a shake sample. */
-    static boolean isShake(float x, float y, float z) {
-        double g = Math.sqrt(x * x + y * y + z * z) / 9.81;
-        return g > 2.6;
-    }
-
     // ------------------------------------------------------------- zoom
     static final int[] ZOOM_STEPS = {75, 90, 100, 110, 125, 150, 200};
 
@@ -165,22 +113,6 @@ final class Features18 {
         }
         idx = Math.max(0, Math.min(ZOOM_STEPS.length - 1, idx + (dir > 0 ? 1 : -1)));
         return ZOOM_STEPS[idx];
-    }
-
-    // -------------------------------------------------------------- csv
-    static String csvEscape(String s) {
-        if (s == null) return "";
-        if (s.contains(",") || s.contains("\"") || s.contains("\n")) {
-            return "\"" + s.replace("\"", "\"\"") + "\"";
-        }
-        return s;
-    }
-
-    static String accountCsvRow(String name, String platform, String host,
-                                String tags, long lastUsed, int openCount) {
-        return String.join(",", csvEscape(name), csvEscape(platform), csvEscape(host),
-                csvEscape(tags), lastUsed > 0 ? String.valueOf(lastUsed) : "",
-                String.valueOf(openCount));
     }
 
     // -------------------------------------------------------- deep link

@@ -1,28 +1,29 @@
 /**
- * Renderer-local persistence for 1.8.0 toolbox data (localStorage).
+ * Renderer-local persistence for toolbox data (localStorage).
  * Account-bound fields (tags/group/memo/zoom) live on the Account record
  * in the main-process store instead; everything here is shell-local.
+ *
+ * Pruned features (clipboard history, reminders, usage stats, recent
+ * files, sound themes, avatar frames, reading mode, shell language,
+ * theme-by-time) left keys behind in older installs: they are deleted
+ * once on load — clipboard history in particular must not linger as
+ * plaintext — and unknown keys in the shell record are ignored.
  */
 import {
   BUILTIN_PHRASES,
   BUILTIN_PROMPTS,
-  pushClipboardHistory,
-  pushRecentFile,
-  type AvatarFrame,
-  type ClipboardEntry,
   type FavoriteItem,
   type PromptTemplate,
   type QuickPhrase,
-  type ReadingMode,
-  type RecentFileItem,
-  type ReminderItem,
-  type SoundTheme,
-  type UiLang,
-  type UsageEntry,
 } from './features';
 
 const PREFIX = 'aipro18:';
 export const PREFS_EVENT = 'aipro-prefs-changed';
+
+const LEGACY_KEYS = ['clipboard', 'reminders', 'usage', 'recentFiles'];
+try {
+  for (const key of LEGACY_KEYS) localStorage.removeItem(PREFIX + key);
+} catch { /* storage unavailable */ }
 
 function read<T>(key: string, fallback: T): T {
   try {
@@ -73,27 +74,6 @@ export const savePhrases = (list: QuickPhrase[]) => write('phrases', list);
 export const loadFavorites = () => read<FavoriteItem[]>('favorites', []);
 export const saveFavorites = (list: FavoriteItem[]) => write('favorites', list);
 
-// ---------------------------------------------------- clipboard history
-export const loadClipboard = () => read<ClipboardEntry[]>('clipboard', []);
-export const saveClipboard = (list: ClipboardEntry[]) => write('clipboard', list);
-export function rememberClipboard(text: string): ClipboardEntry[] {
-  return saveClipboard(pushClipboardHistory(loadClipboard(), text));
-}
-
-// ------------------------------------------------------------ reminders
-export const loadReminders = () => read<ReminderItem[]>('reminders', []);
-export const saveReminders = (list: ReminderItem[]) => write('reminders', list);
-
-// ---------------------------------------------------------------- usage
-export const loadUsage = () => read<Record<string, UsageEntry>>('usage', {});
-export const saveUsage = (u: Record<string, UsageEntry>) => write('usage', u);
-
-// ---------------------------------------------------------- recent files
-export const loadRecentFiles = () => read<RecentFileItem[]>('recentFiles', []);
-export function rememberRecentFile(item: RecentFileItem): RecentFileItem[] {
-  return write('recentFiles', pushRecentFile(loadRecentFiles(), item));
-}
-
 // ------------------------------------------------------------ find history
 export const loadFindHistory = () => read<string[]>('findHistory', []);
 export function rememberFind(term: string): string[] {
@@ -104,29 +84,23 @@ export function rememberFind(term: string): string[] {
 
 // ------------------------------------------------------------ shell prefs
 export interface ShellPrefs {
-  lang: UiLang;
-  soundTheme: SoundTheme;
-  avatarFrame: AvatarFrame;
-  readingMode: ReadingMode;
-  themeByTime: boolean;
-  darkStart: number;
-  darkEnd: number;
   autoBackupDays: number; // 0 = off
   lastAutoBackupAt: number;
   onboarded: boolean;
 }
 export const DEFAULT_SHELL_PREFS: ShellPrefs = {
-  lang: 'zh',
-  soundTheme: 'chime',
-  avatarFrame: 'none',
-  readingMode: 'off',
-  themeByTime: false,
-  darkStart: 19,
-  darkEnd: 7,
   autoBackupDays: 0,
   lastAutoBackupAt: 0,
   onboarded: false,
 };
-export const loadShellPrefs = (): ShellPrefs => ({ ...DEFAULT_SHELL_PREFS, ...read('shell', {}) });
+export function loadShellPrefs(): ShellPrefs {
+  // Pick known fields only: keys from removed features are ignored.
+  const stored = read<Partial<ShellPrefs>>('shell', {});
+  return {
+    autoBackupDays: typeof stored.autoBackupDays === 'number' ? stored.autoBackupDays : 0,
+    lastAutoBackupAt: typeof stored.lastAutoBackupAt === 'number' ? stored.lastAutoBackupAt : 0,
+    onboarded: stored.onboarded === true,
+  };
+}
 export const saveShellPrefs = (patch: Partial<ShellPrefs>): ShellPrefs =>
   write('shell', { ...loadShellPrefs(), ...patch });

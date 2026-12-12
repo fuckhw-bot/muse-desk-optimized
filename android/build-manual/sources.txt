@@ -5,6 +5,6 @@ app/src/main/java/cc/musedesk/android/TimeFormat.java
 app/src/main/java/cc/musedesk/android/LoginState.java
 app/src/main/java/cc/musedesk/android/Features18.java
 app/src/main/java/cc/musedesk/android/ReminderReceiver.java
-app/src/main/java/cc/musedesk/android/MainActivity.java
 app/src/main/java/cc/musedesk/android/ProfileIdentity.java
+app/src/main/java/cc/musedesk/android/MainActivity.java
 /home/hatch/workspace/projects/muse-desk-monorepo/android/build-manual/gen/cc/musedesk/android/R.java

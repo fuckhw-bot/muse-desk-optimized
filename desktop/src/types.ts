@@ -468,25 +468,21 @@ export interface MuseDeskAPI {
   windowToggleMaximize: () => void;
   windowClose: () => void;
 
-  // --- 1.8.0 toolbox ---
+  // --- toolbox ---
   extractPage: (accountId?: string) => Promise<{ title: string; url: string; text: string; selection: string } | null>;
   captureAccountPng: (accountId?: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
   saveTextFile: (defaultName: string, content: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
-  savePngDataUrl: (defaultName: string, dataUrl: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
   pingHosts: (hosts: string[]) => Promise<{ host: string; ok: boolean; latencyMs?: number; status?: number; error?: string }[]>;
   accountStorage: () => Promise<{ accountId: string; cacheBytes: number; cookieCount: number }[]>;
   clearAccountCache: (accountId: string) => Promise<{ ok: boolean; freedBytes?: number; error?: string }>;
-  setReadingMode: (accountId: string | undefined, filter: string) => Promise<boolean>;
   getAutoStart: () => Promise<boolean>;
   setAutoStart: (enabled: boolean) => Promise<boolean>;
   openExternal: (url: string) => void;
-  clipboardRead: () => Promise<string>;
   clipboardWrite: (text: string) => void;
   showNotification: (title: string, body: string) => void;
   autoBackupNow: () => Promise<{ ok: boolean; path?: string; error?: string }>;
   listAutoBackups: () => Promise<{ name: string; path: string; at: number; size: number }[]>;
   restoreAutoBackup: (path: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
-  onDeepLink: (cb: (accountId: string) => void) => () => void;
 
   onSnapshot: (cb: (snapshot: AppSnapshot) => void) => () => void;
   onDownloadUpdated: (cb: (item: DownloadItem) => void) => () => void;

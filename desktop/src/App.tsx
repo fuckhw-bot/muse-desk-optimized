@@ -14,18 +14,12 @@ import { ExtensionsModal } from './components/ExtensionsModal';
 import { TheaterBar } from './components/TheaterBar';
 import { BroadcastModal } from './components/BroadcastModal';
 import { NotesModal } from './components/NotesModal';
-import { OverviewModal } from './components/OverviewModal';
 import { pickSmartSwitch } from './lib/parsers';
 import { OnboardingModal, ToolboxModal, type ToolboxTab } from './components/ToolboxModal';
 import {
-  SOUND_THEMES, advanceReminder, backupDue, conversationToMarkdown,
-  dueReminders, readingModeFilter, recordUsageOpen, recordUsageSeconds,
-  safeFileName, summarizePrompt, themeByTime,
+  backupDue, conversationToMarkdown, safeFileName, summarizePrompt,
 } from './lib/features';
-import {
-  loadReminders, loadShellPrefs, loadUsage, rememberRecentFile,
-  saveReminders, saveShellPrefs, saveUsage, PREFS_EVENT,
-} from './lib/prefs';
+import { loadShellPrefs, saveShellPrefs } from './lib/prefs';
 import { accountPlatform } from './types';
 import { TitleBar } from './components/TitleBar';
 import { Loader2 } from 'lucide-react';
@@ -56,7 +50,6 @@ export const App: React.FC = () => {
   const [tasksModalOpen, setTasksModalOpen] = useState(false);
   const [extensionsModalOpen, setExtensionsModalOpen] = useState(false);
   const [theaterOpen, setTheaterOpen] = useState(false);
-  const [overviewOpen, setOverviewOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [broadcastOpen, setBroadcastOpen] = useState(false);
   const [toolboxOpen, setToolboxOpen] = useState(false);
@@ -65,7 +58,7 @@ export const App: React.FC = () => {
   const [backdropImage, setBackdropImage] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.8.3',
+    currentVersion: '1.8.4',
     canAutoInstall: false,
   });
 
@@ -79,7 +72,6 @@ export const App: React.FC = () => {
     commandPaletteOpen ||
     tasksModalOpen ||
     extensionsModalOpen ||
-    overviewOpen ||
     notesOpen ||
     broadcastOpen ||
     toolboxOpen ||
@@ -119,7 +111,7 @@ export const App: React.FC = () => {
           (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (Ctx) {
           const ctx = new Ctx();
-          for (const [freq, delay] of SOUND_THEMES[loadShellPrefs().soundTheme].notes) {
+          for (const [freq, delay] of [[880, 0], [1318, 0.12]] as [number, number][]) {
             const osc = ctx.createOscillator();
             const gain = ctx.createGain();
             osc.frequency.value = freq;
@@ -321,80 +313,6 @@ export const App: React.FC = () => {
       });
     }
   }, [snapshot]);
-
-  // Deep link aipro://account/<id>
-  useEffect(() => window.museDesk.onDeepLink((accountId) => {
-    const snap = snapshotRef.current;
-    if (snap?.accounts.some((a) => a.id === accountId)) {
-      void window.museDesk.activateAccount(accountId);
-    }
-  }), []);
-
-  // Local usage stats: opens + foreground seconds per account
-  const usageFocusRef = useRef<{ id: string | null; since: number }>({ id: null, since: Date.now() });
-  useEffect(() => {
-    const activeId = snapshot?.activeAccountId ?? null;
-    const prev = usageFocusRef.current;
-    if (prev.id === activeId) return;
-    let usage = loadUsage();
-    if (prev.id) usage = recordUsageSeconds(usage, prev.id, (Date.now() - prev.since) / 1000);
-    if (activeId) usage = recordUsageOpen(usage, activeId);
-    saveUsage(usage);
-    usageFocusRef.current = { id: activeId, since: Date.now() };
-  }, [snapshot?.activeAccountId]);
-  useEffect(() => {
-    const id = setInterval(() => {
-      const cur = usageFocusRef.current;
-      if (!cur.id || document.hidden) return;
-      saveUsage(recordUsageSeconds(loadUsage(), cur.id, (Date.now() - cur.since) / 1000));
-      usageFocusRef.current = { id: cur.id, since: Date.now() };
-    }, 30_000);
-    return () => clearInterval(id);
-  }, []);
-
-  // Scheduled reminders → system notification
-  useEffect(() => {
-    const check = () => {
-      const list = loadReminders();
-      const due = dueReminders(list);
-      if (!due.length) return;
-      for (const r of due) {
-        window.museDesk.showNotification(`AI Pro 提醒 · ${r.accountName}`, r.text);
-      }
-      saveReminders(list.map((r) => (due.some((d) => d.id === r.id) ? advanceReminder(r) : r)));
-    };
-    check();
-    const id = setInterval(check, 30_000);
-    return () => clearInterval(id);
-  }, []);
-
-  // Dark/light by time of day
-  useEffect(() => {
-    const apply = () => {
-      const prefs = loadShellPrefs();
-      const snap = snapshotRef.current;
-      if (!prefs.themeByTime || !snap) return;
-      const wanted = themeByTime(new Date().getHours(), prefs.darkStart, prefs.darkEnd);
-      if (snap.settings.theme !== wanted) {
-        void window.museDesk.updateSettings({ theme: wanted });
-      }
-    };
-    apply();
-    const id = setInterval(apply, 60_000);
-    window.addEventListener(PREFS_EVENT, apply);
-    return () => { clearInterval(id); window.removeEventListener(PREFS_EVENT, apply); };
-  }, [snapshot?.settings.theme]);
-
-  // Re-apply reading mode when the focused account changes
-  useEffect(() => {
-    const mode = loadShellPrefs().readingMode;
-    const activeId = snapshot?.activeAccountId;
-    if (mode === 'off' || !activeId) return;
-    const timer = setTimeout(() => {
-      void window.museDesk.setReadingMode(activeId, readingModeFilter(mode));
-    }, 900);
-    return () => clearTimeout(timer);
-  }, [snapshot?.activeAccountId]);
 
   // Renderer-level keyboard shortcuts (for when focus is inside the shell UI)
   useEffect(() => {
@@ -657,9 +575,6 @@ export const App: React.FC = () => {
               void openModalWithBackdrop(() => setCommandPaletteOpen(true))
             }
             onSmartSwitch={() => handleAccelerator({ type: 'smart-switch' })}
-            onOpenOverview={() =>
-              void openModalWithBackdrop(() => setOverviewOpen(true))
-            }
             onOpenNotes={() => void openModalWithBackdrop(() => setNotesOpen(true))}
             onOpenBroadcast={() =>
               void openModalWithBackdrop(() => setBroadcastOpen(true))
@@ -818,7 +733,6 @@ export const App: React.FC = () => {
         onOpenToolbox={openToolbox}
         onOpenNotes={() => void openModalWithBackdrop(() => setNotesOpen(true))}
         onOpenBroadcast={() => void openModalWithBackdrop(() => setBroadcastOpen(true))}
-        onOpenOverview={() => void openModalWithBackdrop(() => setOverviewOpen(true))}
         onExportConversation={async () => {
           if (!focusedAccount) return;
           const page = await window.museDesk.extractPage(focusedAccount.id);
@@ -829,7 +743,6 @@ export const App: React.FC = () => {
             conversationToMarkdown(page, focusedAccount.note?.trim() || focusedAccount.name)
           );
           if (res.ok && res.path) {
-            rememberRecentFile({ path: res.path, name, at: Date.now(), kind: '对话导出' });
             window.museDesk.showNotification('AI Pro', `对话已导出：${name}`);
           } else if (res.error && res.error !== '已取消') {
             window.museDesk.showNotification('AI Pro', `导出失败：${res.error}`);
@@ -839,12 +752,6 @@ export const App: React.FC = () => {
           if (!focusedAccount) return;
           const res = await window.museDesk.captureAccountPng(focusedAccount.id);
           if (res.ok && res.path) {
-            rememberRecentFile({
-              path: res.path,
-              name: res.path.split(/[\\/]/).pop() ?? 'screenshot.png',
-              at: Date.now(),
-              kind: '截图',
-            });
             window.museDesk.showNotification('AI Pro', '聊天截图已保存为 PNG');
           } else if (res.error && res.error !== '已取消') {
             window.museDesk.showNotification('AI Pro', `截图失败：${res.error}`);
@@ -878,15 +785,6 @@ export const App: React.FC = () => {
         onSelectAccount={(id) => void window.museDesk.activateAccount(id)}
       />
 
-      <OverviewModal
-        open={overviewOpen}
-        accounts={snapshot.accounts ?? []}
-        runtime={snapshot.runtime ?? {}}
-        activeAccountId={snapshot.activeAccountId}
-        onClose={() => setOverviewOpen(false)}
-        onSelectAccount={(id) => void window.museDesk.activateAccount(id)}
-      />
-
       <NotesModal
         open={notesOpen}
         notes={snapshot.notes ?? []}
@@ -905,15 +803,13 @@ export const App: React.FC = () => {
         open={toolboxOpen}
         initialTab={toolboxTab}
         accounts={snapshot.accounts}
-        runtime={snapshot.runtime ?? {}}
         focusedAccountId={focusedAccount?.id ?? snapshot.activeAccountId}
         settings={snapshot.settings}
         appVersion={snapshot.appVersion}
         totalMemoryMB={totalMemoryMB}
-        notes={snapshot.notes ?? []}
+        activeCount={Object.values(snapshot.runtime ?? {}).filter((r) => r.status === 'active' || r.status === 'loading').length}
         onClose={() => setToolboxOpen(false)}
         onSelectAccount={(id) => void window.museDesk.activateAccount(id)}
-        onUpdateSettings={handleUpdateSettings}
         onOpenOnboarding={() => { setToolboxOpen(false); setOnboardingOpen(true); }}
       />
 

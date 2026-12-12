@@ -101,18 +101,13 @@ public class PureLogicTest {
         check("not logged in label", LoginState.label(LoginState.State.NOT_LOGGED_IN), "未登录");
         check("probe script mentions selectors",
                 LoginState.probeScript("chatgpt").contains("prompt-textarea"), true);
-        // ---- 1.8.0 Features18 pure logic ----
+        // ---- Features18 pure logic (retained features) ----
         check("tags parse dedupe", Features18.parseTags("工作, 重要，工作、学习").toString(),
                 "[工作, 重要, 学习]");
         check("tags join", Features18.joinTags(Features18.parseTags("a,b")), "a,b");
         check("hasTag yes", Features18.hasTag("工作,重要", "重要"), true);
         check("hasTag no", Features18.hasTag("工作,重要", "生活"), false);
         check("hasTag empty filter", Features18.hasTag("工作", ""), true);
-        check("dark by hour night", Features18.isDarkByHour(20), true);
-        check("dark by hour early", Features18.isDarkByHour(3), true);
-        check("dark by hour day", Features18.isDarkByHour(12), false);
-        check("dark by hour boundary 19", Features18.isDarkByHour(19), true);
-        check("dark by hour boundary 7", Features18.isDarkByHour(7), false);
         check("template vars", Features18.templateVars("把{{原文}}译成{{ 目标语言 }}，再{{原文}}").toString(),
                 "[原文, 目标语言]");
         java.util.Map<String, String> vals = new java.util.HashMap<>();
@@ -120,18 +115,6 @@ public class PureLogicTest {
         check("template fill", Features18.fillTemplate("把{{原文}}译成{{目标语言}}", vals),
                 "把hello译成中文");
         check("template unknown kept", Features18.fillTemplate("{{x}}", vals), "{{x}}");
-        check("sensitive cookie header",
-                Features18.isSensitiveClip("sessionid=abc; csrftoken=def; theme=dark; lang=zh; x=y"), true);
-        check("sensitive token", Features18.isSensitiveClip("access_token=xyz"), true);
-        check("sensitive bearer", Features18.isSensitiveClip("Authorization: Bearer abc"), true);
-        check("normal clip ok", Features18.isSensitiveClip("请帮我总结这篇文章"), false);
-        java.util.List<String> hist = Features18.pushClip(
-                java.util.Arrays.asList("旧的", "新的"), "新的", 30);
-        check("clip dedupe front", hist.toString(), "[新的, 旧的]");
-        check("clip sensitive skipped",
-                Features18.pushClip(hist, "token=secret123", 30).toString(), hist.toString());
-        check("clip cap", Features18.pushClip(
-                java.util.Arrays.asList("a", "b", "c"), "d", 3).size(), 3);
         check("sort pinned first", Integer.signum(Features18.compareAccounts(0,
                 true, 1, "b", "Muse", 0, false, 999, "a", "Muse", 9)), -1);
         check("sort recent", Integer.signum(Features18.compareAccounts(0,
@@ -152,15 +135,10 @@ public class PureLogicTest {
         long sameDay = Features18.nextAtTime(rc.getTimeInMillis(), 20, 0);
         Calendar rc3 = Calendar.getInstance(); rc3.setTimeInMillis(sameDay);
         check("reminder tonight same day", rc3.get(Calendar.DAY_OF_MONTH), 12);
-        check("shake yes", Features18.isShake(30f, 0f, 0f), true);
-        check("shake no", Features18.isShake(0f, 0f, 9.81f), false);
         check("zoom up", Features18.zoomStep(100, 1), 110);
         check("zoom down", Features18.zoomStep(100, -1), 90);
         check("zoom cap", Features18.zoomStep(200, 1), 200);
         check("zoom floor", Features18.zoomStep(75, -1), 75);
-        check("csv escape", Features18.csvEscape("a,\"b\""), "\"a,\"\"b\"\"\"");
-        check("csv row", Features18.accountCsvRow("小明", "Muse", "muse.ai", "工作", 0, 3),
-                "小明,Muse,muse.ai,工作,,3");
         check("deep link account", Features18.deepLinkAccountId("aipro://account/abc-123"), "abc-123");
         check("deep link account query", Features18.deepLinkAccountId("aipro://account/abc?x=1"), "abc");
         check("deep link wrong", Features18.deepLinkAccountId("https://example.com"), null);

@@ -1356,24 +1356,6 @@ export class ViewManager {
     }
   }
 
-  /** Reading mode: CSS filter on the page root ('' removes it). */
-  public async setReadingMode(accountId: string | undefined, filter: string): Promise<boolean> {
-    const targetId = accountId ?? this.getFocusedAccountId();
-    if (!targetId) return false;
-    const tab = this.getActiveTab(targetId);
-    if (!tab || tab.view.webContents.isDestroyed()) return false;
-    const safe = /^[a-z0-9().\s-]+$/i.test(filter) ? filter : '';
-    try {
-      await tab.view.webContents.executeJavaScript(
-        `(() => { document.documentElement.style.filter = ${JSON.stringify(safe)}; return true; })()`,
-        true
-      );
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   public async popOutAccount(accountId: string): Promise<void> {
     const account = this.store.getAccount(accountId);
     if (!account) return;

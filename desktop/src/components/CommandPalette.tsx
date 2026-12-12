@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Blocks, CalendarClock, Camera, Columns2, Download,
-  ExternalLink, Heart, LayoutGrid, Lock, MessageSquareQuote, Minimize2,
+  ExternalLink, Heart, Lock, MessageSquareQuote, Minimize2,
   MoonStar, NotebookPen, Pin, Plus, RefreshCw, Search, Settings,
-  Share2, Sparkles, SunMoon, Users, Wrench, Zap,
+  Share2, Sparkles, SunMoon, Users, Wrench,
 } from 'lucide-react';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
 import type { Account, SplitState } from '../types';
@@ -47,7 +47,6 @@ interface CommandPaletteProps {
   onOpenToolbox?: (tab: ToolboxTab) => void;
   onOpenNotes?: () => void;
   onOpenBroadcast?: () => void;
-  onOpenOverview?: () => void;
   onExportConversation?: () => void;
   onScreenshot?: () => void;
   onSummarizePage?: () => void;
@@ -78,7 +77,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenToolbox,
   onOpenNotes,
   onOpenBroadcast,
-  onOpenOverview,
   onExportConversation,
   onScreenshot,
   onSummarizePage,
@@ -207,12 +205,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       ...(onOpenToolbox
         ? [
-            { id: 'tb-prompts', label: '提示词库 / 快捷短语 / 剪贴板历史', sublabel: '工具箱', icon: <MessageSquareQuote className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('prompts') },
+            { id: 'tb-prompts', label: '提示词库 / 快捷短语', sublabel: '工具箱', icon: <MessageSquareQuote className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('prompts') },
             { id: 'tb-favorites', label: '收藏夹 / 置顶收藏', sublabel: '工具箱', icon: <Heart className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('favorites') },
-            { id: 'tb-export', label: '导出对话 / 截图 / 分享卡片 / 二维码', sublabel: '工具箱', icon: <Share2 className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('export') },
-            { id: 'tb-accounts', label: '账号标签分组 / 批量操作 / 健康看板 / 使用统计 / 定时提醒', sublabel: '工具箱', icon: <Users className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('accounts') },
-            { id: 'tb-efficiency', label: '阅读模式 / 缩放 / 翻译 / 语言 / 提示音 / 头像框', sublabel: '工具箱', icon: <Zap className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('efficiency') },
-            { id: 'tb-system', label: '网络诊断（平台可达性）/ 存储分析 / 自动备份 / 更新日志', sublabel: '工具箱', icon: <Wrench className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('system') },
+            { id: 'tb-export', label: '导出对话 / 截图 / 总结页面', sublabel: '工具箱', icon: <Share2 className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('export') },
+            { id: 'tb-accounts', label: '账号标签分组 / 备忘录 / 批量操作 / 登录检查', sublabel: '工具箱', icon: <Users className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('accounts') },
+            { id: 'tb-system', label: '网络诊断 / 存储分析 / 自动备份', sublabel: '工具箱', icon: <Wrench className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: () => onOpenToolbox('system') },
           ]
         : []),
       ...(onOpenNotes
@@ -220,9 +217,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         : []),
       ...(onOpenBroadcast
         ? [{ id: 'action-broadcast', label: '群聊编排（多账号并行/接力）', icon: <Users className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onOpenBroadcast }]
-        : []),
-      ...(onOpenOverview
-        ? [{ id: 'action-overview', label: '账号总览', icon: <LayoutGrid className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onOpenOverview }]
         : []),
       ...(hasFocusedAccount && onExportConversation
         ? [{ id: 'action-export-md', label: '导出当前对话为 Markdown', icon: <Download className="w-3.5 h-3.5 text-[var(--wf-accent)]" />, run: onExportConversation }]
@@ -267,7 +261,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenToolbox,
     onOpenNotes,
     onOpenBroadcast,
-    onOpenOverview,
     onExportConversation,
     onScreenshot,
     onSummarizePage,

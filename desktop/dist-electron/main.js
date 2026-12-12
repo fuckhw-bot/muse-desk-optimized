@@ -638,29 +638,6 @@ async function testProxy(proxyUrl) {
   }
 }
 
-// src/lib/features.ts
-function parseDeepLink(url) {
-  const m = /^aipro:\/\/account\/([^/?#]+)/i.exec(url.trim());
-  if (!m) return null;
-  try {
-    return { accountId: decodeURIComponent(m[1]) };
-  } catch {
-    return null;
-  }
-}
-var GF_EXP = new Array(512).fill(0);
-var GF_LOG = new Array(256).fill(0);
-{
-  let x = 1;
-  for (let i = 0; i < 255; i += 1) {
-    GF_EXP[i] = x;
-    GF_LOG[x] = i;
-    x <<= 1;
-    if (x & 256) x ^= 285;
-  }
-  for (let i = 255; i < 512; i += 1) GF_EXP[i] = GF_EXP[i - 255];
-}
-
 // electron/store.ts
 var import_electron4 = require("electron");
 var import_node_crypto3 = __toESM(require("node:crypto"));
@@ -4481,23 +4458,6 @@ var ViewManager = class {
       return { ok: false, error: err instanceof Error ? err.message : "\u6E05\u7406\u7F13\u5B58\u5931\u8D25" };
     }
   }
-  /** Reading mode: CSS filter on the page root ('' removes it). */
-  async setReadingMode(accountId, filter) {
-    const targetId = accountId ?? this.getFocusedAccountId();
-    if (!targetId) return false;
-    const tab = this.getActiveTab(targetId);
-    if (!tab || tab.view.webContents.isDestroyed()) return false;
-    const safe = /^[a-z0-9().\s-]+$/i.test(filter) ? filter : "";
-    try {
-      await tab.view.webContents.executeJavaScript(
-        `(() => { document.documentElement.style.filter = ${JSON.stringify(safe)}; return true; })()`,
-        true
-      );
-      return true;
-    } catch {
-      return false;
-    }
-  }
   async popOutAccount(accountId) {
     const account = this.store.getAccount(accountId);
     if (!account) return;
@@ -5245,18 +5205,6 @@ var micaActive = false;
 var isMiniMode = false;
 var preMiniState = null;
 var currentGlobalShortcut = "";
-var pendingDeepLinkAccountId = null;
-function handleDeepLinkUrl(url) {
-  const parsed = parseDeepLink(url);
-  if (!parsed) return;
-  pendingDeepLinkAccountId = parsed.accountId;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-    mainWindow.webContents.send("app:deep-link", parsed.accountId);
-  }
-}
 function resolveAssetPath(filename) {
   const candidates = [
     import_node_path4.default.join(import_electron9.app.getAppPath(), "assets", filename),
@@ -5948,18 +5896,6 @@ function registerIpcHandlers() {
     import_node_fs4.default.writeFileSync(res.filePath, content, "utf-8");
     return { ok: true, path: res.filePath };
   });
-  import_electron9.ipcMain.handle("toolbox:save-png-dataurl", async (_e, defaultName, dataUrl) => {
-    if (!mainWindow) return { ok: false, error: "\u7A97\u53E3\u672A\u5C31\u7EEA" };
-    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
-    if (!m) return { ok: false, error: "\u56FE\u7247\u6570\u636E\u65E0\u6548" };
-    const res = await import_electron9.dialog.showSaveDialog(mainWindow, {
-      defaultPath: defaultName,
-      filters: [{ name: "PNG \u56FE\u7247", extensions: ["png"] }]
-    });
-    if (res.canceled || !res.filePath) return { ok: false, error: "\u5DF2\u53D6\u6D88" };
-    import_node_fs4.default.writeFileSync(res.filePath, Buffer.from(m[1], "base64"));
-    return { ok: true, path: res.filePath };
-  });
   import_electron9.ipcMain.handle("toolbox:ping-hosts", async (_e, hosts) => {
     const unique = [...new Set((hosts ?? []).filter((h) => /^[a-z0-9.-]+$/i.test(h)))].slice(0, 24);
     return Promise.all(
@@ -5992,10 +5928,6 @@ function registerIpcHandlers() {
     "toolbox:clear-account-cache",
     (_e, accountId) => viewManager.clearAccountCache(accountId)
   );
-  import_electron9.ipcMain.handle(
-    "toolbox:reading-mode",
-    (_e, accountId, filter) => viewManager.setReadingMode(accountId, filter)
-  );
   import_electron9.ipcMain.handle("toolbox:get-auto-start", () => {
     try {
       return import_electron9.app.getLoginItemSettings().openAtLogin;
@@ -6014,7 +5946,6 @@ function registerIpcHandlers() {
   import_electron9.ipcMain.on("toolbox:open-external", (_e, url) => {
     if (/^https?:\/\//i.test(url)) void import_electron9.shell.openExternal(url);
   });
-  import_electron9.ipcMain.handle("toolbox:clipboard-read", () => import_electron9.clipboard.readText());
   import_electron9.ipcMain.on("toolbox:clipboard-write", (_e, text) => import_electron9.clipboard.writeText(text ?? ""));
   import_electron9.ipcMain.on("toolbox:notify", (_e, title, body) => {
     try {
@@ -6080,40 +6011,15 @@ var gotSingleInstanceLock = import_electron9.app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   import_electron9.app.quit();
 } else {
-  import_electron9.app.on("second-instance", (_e, argv) => {
-    const link = argv.find((a) => a.startsWith("aipro://"));
-    if (link) handleDeepLinkUrl(link);
+  import_electron9.app.on("second-instance", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
   });
-  import_electron9.app.on("open-url", (event, url) => {
-    event.preventDefault();
-    handleDeepLinkUrl(url);
-  });
   import_electron9.app.whenReady().then(() => {
-    try {
-      if (process.defaultApp && process.argv.length >= 2) {
-        import_electron9.app.setAsDefaultProtocolClient("aipro", process.execPath, [import_node_path4.default.resolve(process.argv[1])]);
-      } else {
-        import_electron9.app.setAsDefaultProtocolClient("aipro");
-      }
-    } catch {
-    }
-    const link = process.argv.find((a) => a.startsWith("aipro://"));
-    if (link) {
-      const parsed = parseDeepLink(link);
-      if (parsed) pendingDeepLinkAccountId = parsed.accountId;
-    }
     registerIpcHandlers();
     createWindow();
-    if (pendingDeepLinkAccountId && mainWindow) {
-      const id = pendingDeepLinkAccountId;
-      mainWindow.webContents.once("did-finish-load", () => {
-        mainWindow?.webContents.send("app:deep-link", id);
-      });
-    }
   });
   import_electron9.app.on("before-quit", () => {
     isQuitting = true;

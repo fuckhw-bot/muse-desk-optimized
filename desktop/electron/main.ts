@@ -36,7 +36,6 @@ import {
   verifyPin,
 } from './privacy';
 import { testProxy } from './proxyTest';
-import { parseDeepLink } from '../src/lib/features';
 import { ConfigStore } from './store';
 import { UpdateService } from './updater';
 import { ViewManager } from './viewManager';
@@ -66,20 +65,6 @@ let preMiniState: {
   splitSecondaryId: string | null;
 } | null = null;
 let currentGlobalShortcut = '';
-let pendingDeepLinkAccountId: string | null = null;
-
-function handleDeepLinkUrl(url: string): void {
-  const parsed = parseDeepLink(url);
-  if (!parsed) return;
-  pendingDeepLinkAccountId = parsed.accountId;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-    mainWindow.webContents.send('app:deep-link', parsed.accountId);
-  }
-}
-
 function resolveAssetPath(filename: string): string {
   const candidates = [
     path.join(app.getAppPath(), 'assets', filename),
@@ -775,7 +760,7 @@ function registerIpcHandlers(): void {
     if (savePath) shell.showItemInFolder(savePath);
   });
 
-  // ---------------------------------------------------------- 1.8.0 toolbox
+  // ---------------------------------------------------------- toolbox
   ipcMain.handle('toolbox:extract-page', (_e, accountId?: string) =>
     viewManager.extractPage(accountId)
   );
@@ -800,18 +785,6 @@ function registerIpcHandlers(): void {
     });
     if (res.canceled || !res.filePath) return { ok: false, error: '已取消' };
     fs.writeFileSync(res.filePath, content, 'utf-8');
-    return { ok: true, path: res.filePath };
-  });
-  ipcMain.handle('toolbox:save-png-dataurl', async (_e, defaultName: string, dataUrl: string) => {
-    if (!mainWindow) return { ok: false, error: '窗口未就绪' };
-    const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
-    if (!m) return { ok: false, error: '图片数据无效' };
-    const res = await dialog.showSaveDialog(mainWindow, {
-      defaultPath: defaultName,
-      filters: [{ name: 'PNG 图片', extensions: ['png'] }],
-    });
-    if (res.canceled || !res.filePath) return { ok: false, error: '已取消' };
-    fs.writeFileSync(res.filePath, Buffer.from(m[1], 'base64'));
     return { ok: true, path: res.filePath };
   });
   ipcMain.handle('toolbox:ping-hosts', async (_e, hosts: string[]) => {
@@ -845,9 +818,6 @@ function registerIpcHandlers(): void {
   ipcMain.handle('toolbox:clear-account-cache', (_e, accountId: string) =>
     viewManager.clearAccountCache(accountId)
   );
-  ipcMain.handle('toolbox:reading-mode', (_e, accountId: string | undefined, filter: string) =>
-    viewManager.setReadingMode(accountId, filter)
-  );
   ipcMain.handle('toolbox:get-auto-start', () => {
     try { return app.getLoginItemSettings().openAtLogin; } catch { return false; }
   });
@@ -862,7 +832,6 @@ function registerIpcHandlers(): void {
   ipcMain.on('toolbox:open-external', (_e, url: string) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
-  ipcMain.handle('toolbox:clipboard-read', () => clipboard.readText());
   ipcMain.on('toolbox:clipboard-write', (_e, text: string) => clipboard.writeText(text ?? ''));
   ipcMain.on('toolbox:notify', (_e, title: string, body: string) => {
     try {
@@ -936,40 +905,15 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', (_e, argv) => {
-    const link = argv.find((a) => a.startsWith('aipro://'));
-    if (link) handleDeepLinkUrl(link);
+  app.on('second-instance', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
   });
-  app.on('open-url', (event, url) => {
-    event.preventDefault();
-    handleDeepLinkUrl(url);
-  });
-
   app.whenReady().then(() => {
-    try {
-      if (process.defaultApp && process.argv.length >= 2) {
-        app.setAsDefaultProtocolClient('aipro', process.execPath, [path.resolve(process.argv[1])]);
-      } else {
-        app.setAsDefaultProtocolClient('aipro');
-      }
-    } catch { /* protocol registration is best-effort */ }
-    const link = process.argv.find((a) => a.startsWith('aipro://'));
-    if (link) {
-      const parsed = parseDeepLink(link);
-      if (parsed) pendingDeepLinkAccountId = parsed.accountId;
-    }
     registerIpcHandlers();
     createWindow();
-    if (pendingDeepLinkAccountId && mainWindow) {
-      const id = pendingDeepLinkAccountId;
-      mainWindow.webContents.once('did-finish-load', () => {
-        mainWindow?.webContents.send('app:deep-link', id);
-      });
-    }
   });
 
   app.on('before-quit', () => {
