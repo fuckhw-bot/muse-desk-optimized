@@ -105,3 +105,11 @@ unknown → checking → not_logged_in
   登录弹窗形态、Gemini/Claude 的用户菜单选择器、Meta AI 的登录入口。
 - 桌面 document-start hook 预载（`profileHookPreload.js`）需打包后
   确认随 `dist-electron/` 分发且不影响各平台登录流程。
+
+
+## 1.8.3 候选校验（附件图标/会话标题污染修复）
+
+- 头像候选硬拒绝：文件/附件图标（MD/PDF/DOC/XLS/PPT/ZIP 等）、占位/默认头像、logo/SVG 字形、过小或强非方形图片、消息内容/附件区/会话列表内图片、og:image 兜底。
+- 名称只接受资料信号（API 用户对象 display_name、用户菜单、资料卡、页眉名字元素）；会话标题/标题标签/页面标题/就近文本一律拒绝，并做长度与句读健全性检查。
+- 头像与名称独立做可信度评分并持久化；弱候选永不覆盖已有形象，保留缓存并标记同步不确定/待确认。旧缓存无可信度记录时按高保护处理，真实资料候选仍可修复已被污染的缓存。
+- API hook 只收集用户对象（user/profile/account/me），对话/消息/附件/author 分支不进入身份候选。

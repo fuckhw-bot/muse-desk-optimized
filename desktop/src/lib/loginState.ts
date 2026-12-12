@@ -305,11 +305,13 @@ export type ProfileSyncEvent =
   | 'not_logged_in' // verdict not_logged_in
   | 'verdict_unknown' // verdict unknown after checking budget
   | 'sync_succeeded'
+  | 'sync_uncertain' // candidates rejected / weaker than cache; cache kept
   | 'sync_failed' // logged in but extraction exhausted retries
   | 'reset'; // session cleared / hibernated / account deleted
 
 /**
- * unknown → checking → not_logged_in / logged_in_syncing → synced / sync_failed
+ * unknown → checking → not_logged_in / logged_in_syncing
+ *   → synced / sync_uncertain / sync_failed
  * Any state can re-enter `checking` (navigation, open, manual, periodic);
  * `not_logged_in` is reachable from everywhere (logout / expiry) and is
  * never a failure. Invalid transitions are ignored (state unchanged).
@@ -324,6 +326,7 @@ export function nextProfileSyncState(
     case 'unknown':
     case 'not_logged_in':
     case 'synced':
+    case 'sync_uncertain':
     case 'sync_failed':
       return event === 'check_started' ? 'checking' : state;
     case 'checking':
@@ -332,6 +335,7 @@ export function nextProfileSyncState(
       return state;
     case 'logged_in_syncing':
       if (event === 'sync_succeeded') return 'synced';
+      if (event === 'sync_uncertain') return 'sync_uncertain';
       if (event === 'sync_failed') return 'sync_failed';
       if (event === 'check_started') return 'checking';
       return state;
@@ -375,6 +379,7 @@ export function profileSyncStateLabel(state: ProfileSyncState | undefined): stri
     case 'checking': return '正在确认登录状态…';
     case 'logged_in_syncing': return '正在同步形象…';
     case 'synced': return '形象已同步';
+    case 'sync_uncertain': return '形象同步不确定（已保留原形象）';
     case 'sync_failed': return '形象同步失败（已保留原形象）';
     default: return '登录后自动同步形象';
   }

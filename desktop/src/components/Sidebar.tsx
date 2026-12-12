@@ -251,6 +251,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       : extractHost(rt?.currentUrl || acct.url);
     const subtitle = anomaly ?? (rt?.profileSyncState === 'sync_failed' && !acct.avatarUrl
       ? '形象同步失败，登录后自动重试'
+      : rt?.profileSyncState === 'sync_uncertain' && !acct.avatarUrl
+      ? '形象待确认，登录后自动重试'
       : rt?.profileSyncing && !acct.avatarUrl ? '正在同步形象…' : `${statusText} · ${preview}`);
     const statusColor =
       rt?.status === 'active' ? 'var(--wf-wechat)'

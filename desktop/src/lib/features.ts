@@ -399,6 +399,7 @@ export function healthScore(rt: {
   if (rt.needsLogin || rt.profileSyncState === 'not_logged_in') score -= 35;
   if (rt.authExpired) score -= 40;
   if (rt.profileSyncState === 'sync_failed') score -= 10;
+  if (rt.profileSyncState === 'sync_uncertain') score -= 5;
   if ((rt.memoryMB ?? 0) > 800) score -= 15;
   else if ((rt.memoryMB ?? 0) > 500) score -= 8;
   if (cooldownUntil && cooldownUntil > now) score -= 20;
@@ -538,6 +539,13 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
 
 // --------------------------------------------------------------- changelog
 export const CHANGELOG_180: { version: string; items: string[] }[] = [
+  {
+    version: '1.8.3',
+    items: [
+      '修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称',
+      '头像与名称候选可信度评分：弱候选不再覆盖已有形象，不确定时保留原形象并标记待确认',
+    ],
+  },
   {
     version: '1.8.2',
     items: [

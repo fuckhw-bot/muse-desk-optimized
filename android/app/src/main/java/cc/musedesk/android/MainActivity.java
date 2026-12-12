@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
     private static int BADGE_RED = Color.parseColor("#FA5151"); // WeChat badge red (dot, no text)
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.8.2";
+    private static final String APP_VERSION = "1.8.3";
 
     static final class Account {
         String id;
@@ -162,6 +162,14 @@ public class MainActivity extends Activity {
         String platform; // muse | hark | custom (missing in old data => muse)
         String syncedName; // display name auto-fetched after login (local only)
         String avatarFile; // cached avatar image filename (local only)
+        // Confidence/source of the cached avatar/name (ProfileIdentity).
+        // 0 = legacy cache from before confidence tracking; treated as
+        // LEGACY_CONFIDENCE so weak candidates cannot clobber it, while
+        // a strong identity signal can still repair a corrupted cache.
+        int avatarConfidence;
+        int nameConfidence;
+        String avatarSource = "";
+        String nameSource = "";
         String url;      // custom-site home URL; empty for muse/hark
         boolean pinned;  // 置顶好友 (missing in old data => false)
         long lastUsed;   // epoch millis, 0 = never opened (old data => 0)
@@ -352,6 +360,18 @@ public class MainActivity extends Activity {
             if (a.name.matches("^" + java.util.regex.Pattern.quote(l) + "\\s*\\d+$")) return true;
         }
         return a.name.matches("^(自定义|自定义站点)\\s*\\d+$");
+    }
+
+    private static String emptyToNull(String s) {
+        return s == null || s.trim().isEmpty() ? null : s;
+    }
+
+    private static boolean hasAvatar(Account a) {
+        return a.avatarFile != null && !a.avatarFile.isEmpty();
+    }
+
+    private static boolean hasSyncedName(Account a) {
+        return a.syncedName != null && !a.syncedName.isEmpty();
     }
 
     /** Friend display name: user remark wins, else synced Muse/Hark name. */
@@ -1923,7 +1943,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         dialog()
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -2648,7 +2668,8 @@ public class MainActivity extends Activity {
         setProfileState(a, LoginState.Event.NOT_LOGGED_IN);
         WebView w = liveViews.get(a.id);
         if (w != null) {
-            w.evaluateJavascript("try{window.__mhAvatar='';window.__mhName='';"
+            w.evaluateJavascript("try{window.__mhIdentityCandidates=[];"
+                    + "window.__mhAvatar='';window.__mhName='';"
                     + "window.__mhIdentityAt=0;}catch(e){}", null);
         }
         refreshAll();
@@ -2715,26 +2736,76 @@ public class MainActivity extends Activity {
     };
 
     /**
-     * Fetch/XHR hook injected at page start (approach verified in
-     * ldjx7/multi-agent-account-manager, Apache-2.0): identity usually
-     * arrives in API JSON (avatar_url / profile_pic_url / picture +
-     * display_name), which is far more reliable than DOM guessing.
-     * Only avatar URL + display name are kept, in page memory.
+     * Fetch/XHR hook injected at page start: identity usually arrives
+     * in API JSON, which is far more reliable than DOM guessing. Only
+     * USER objects are collected (see __mhScanIdentity): conversation /
+     * message / attachment / author objects are never entered, so a
+     * chat title or file icon in an API payload cannot become the
+     * account identity. Candidates stay in page memory and are still
+     * validated by ProfileIdentity before anything is overwritten.
      */
     private static final String IDENTITY_HOOK_SCRIPT =
             "(function(){try{if(window.__mhHooked)return;window.__mhHooked=true;"
-            + "function scan(t){try{if(!t||t.length>600000)return;"
-            + "var m=t.match(/\"(?:avatar_url|avatarUrl|profile_pic_url|profilePictureUrl|picture|avatar)\"\\s*:\\s*\"(https?:[^\"\\\\]+)\"/);"
-            + "if(m){window.__mhAvatar=m[1].replace(/\\\\\\//g,'/');window.__mhIdentityAt=Date.now();}"
-            + "var n=t.match(/\"(?:display_name|displayName|full_name|fullName)\"\\s*:\\s*\"([^\"\\\\]{1,40})\"/);"
-            + "if(n){window.__mhName=n[1];window.__mhIdentityAt=Date.now();}}catch(e){}}"
-            + "var of=window.fetch;if(of){window.fetch=function(){var p=of.apply(this,arguments);"
-            + "p.then(function(r){try{r.clone().text().then(scan).catch(function(){});}catch(e){}}).catch(function(){});"
+            + "window.__mhIdentityCandidates=window.__mhIdentityCandidates||[];"
+            + "var AV=['avatar_url','avatarUrl','profile_pic_url','profilePictureUrl','profile_image_url','profileImageUrl','picture','avatar'];"
+            + "var AVU=['image_url','imageUrl','photo_url','photoUrl','head_img','headImg','head_url','face_url'];"
+            + "var NM=['display_name','displayName','full_name','fullName','nick_name','nickname','nickName'];"
+            + "var BAD=/conversation|message|attachment|thread|history|document|upload|author|sender|creator|owner|participant|assignee|assistant|bot|agent|character|persona|title/i;"
+            + "function str(v){return typeof v==='string'?v.replace(/\\s+/g,' ').trim():'';}"
+            + "function pick(o,ks){for(var i=0;i<ks.length;i++){var v=str(o[ks[i]]);if(v)return v;}return '';}"
+            + "function add(c){var l=window.__mhIdentityCandidates;"
+            + "for(var i=0;i<l.length;i++){if(l[i].avatarUrl===c.avatarUrl&&l[i].name===c.name){l[i]=c;return;}}"
+            + "l.push(c);while(l.length>8)l.shift();}"
+            + "// Scan one API/embedded JSON payload for USER objects only. The old hook"
+            + "// regex-matched the first avatar/display_name anywhere in any response,"
+            + "// so a conversation/attachment object could become the account identity."
+            + "// Now: bad branches (conversation/message/attachment/author/...) are"
+            + "// never entered, and a candidate needs a user-ish path, a user-ish"
+            + "// endpoint, or avatar+display-name together in one object."
+            + "window.__mhScanIdentity=function(text,endpoint,source){"
+            + "try{"
+            + "if(!text||text.length>600000)return [];"
+            + "if(endpoint&&/\\/(files?|attachments?|uploads?|documents?)(\\/|$|\\?)/i.test(endpoint))return [];"
+            + "var root;try{root=JSON.parse(text);}catch(e){return [];}"
+            + "var epUser=!!endpoint&&/\\/(me|profile|account|userinfo|user_info|current_?user|auth\\/session|session)(\\/|$|\\?)/i.test(endpoint);"
+            + "var found=[],seen=0;"
+            + "function walk(o,path,depth){"
+            + "if(!o||typeof o!=='object'||depth>8||seen++>4000)return;"
+            + "if(Array.isArray(o)){if(depth===0&&o.length===1)walk(o[0],path,depth+1);return;}"
+            + "var last=path.length?path[path.length-1]:'';"
+            + "var userPath=epUser&&depth<=1||/^(user|profile|account|me|viewer|self|userinfo|user_info|current_user|currentuser)$/i.test(last);"
+            + "var avatar=pick(o,AV);if(!avatar&&userPath)avatar=pick(o,AVU);"
+            + "if(avatar&&!/^https?:\\/\\//i.test(avatar))avatar='';"
+            + "var name=pick(o,NM),kind=name?'display':'';"
+            + "if(!name&&userPath){name=str(o.name);kind=name?'display':'';}"
+            + "var username=str(o.username)||str(o.user_name)||str(o.handle);"
+            + "var email=str(o.email);"
+            + "var paired=!!(name||username||email);"
+            + "var userLike=userPath||(avatar&&name)||(name&&(email||username));"
+            + "if(('title' in o)&&!userPath&&!email)userLike=false;"
+            + "if(userLike&&(avatar||name||username)){"
+            + "var cand={source:source||'api-user',avatarUrl:avatar,name:name||username,"
+            + "nameKind:name?kind:'username',pairedIdentity:paired,"
+            + "context:'api:'+path.join('.'),at:Date.now()};"
+            + "found.push(cand);if(source!=='embedded-user')add(cand);}"
+            + "Object.keys(o).forEach(function(k){"
+            + "if(BAD.test(k))return;"
+            + "var v=o[k];if(v&&typeof v==='object')walk(v,path.concat(k),depth+1);});"
+            + "}"
+            + "walk(root,[],0);return found;"
+            + "}catch(e){return [];}};"
+            + "var of=window.fetch;"
+            + "if(of){window.fetch=function(){var args=arguments;"
+            + "var url='';try{url=typeof args[0]==='string'?args[0]:(args[0]&&args[0].url)||'';}catch(e){}"
+            + "var p=of.apply(this,args);"
+            + "p.then(function(r){try{r.clone().text().then(function(t){"
+            + "window.__mhScanIdentity(t,url,'api-user');}).catch(function(){});}catch(e){}}).catch(function(){});"
             + "return p;};}"
             + "var ox=XMLHttpRequest.prototype.open,os=XMLHttpRequest.prototype.send;"
             + "XMLHttpRequest.prototype.open=function(){this.__mhUrl=arguments[1];return ox.apply(this,arguments);};"
             + "XMLHttpRequest.prototype.send=function(){var x=this;"
-            + "x.addEventListener('load',function(){try{scan(x.responseText);}catch(e){}});"
+            + "x.addEventListener('load',function(){try{"
+            + "window.__mhScanIdentity(x.responseText,x.__mhUrl||'','api-user');}catch(e){}});"
             + "return os.apply(this,arguments);};"
             + "}catch(e){}})()";
 
@@ -2827,7 +2898,7 @@ public class MainActivity extends Activity {
             if (!LoginState.canFetch(profileState(a))) return;
             long lastSync = lastProfileSyncAt.containsKey(a.id)
                     ? lastProfileSyncAt.get(a.id) : 0;
-            if (!force && wasSynced && a.avatarFile != null
+            if (!force && wasSynced && hasAvatar(a)
                     && System.currentTimeMillis() - lastSync < 10 * 60_000) {
                 profileSyncAttempts.remove(a.id);
                 setProfileState(a, LoginState.Event.SYNC_SUCCEEDED);
@@ -2838,111 +2909,202 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Extraction; caller has confirmed login (LOGGED_IN_SYNCING). */
+    /** Extraction; caller has confirmed login (LOGGED_IN_SYNCING).
+     *  The page only COLLECTS candidates (with context metadata);
+     *  ProfileIdentity validates/scores them in Java and decides whether
+     *  anything may overwrite the cached avatar/name. */
     private void extractProfile(Account a, boolean force) {
         WebView w = liveViews.get(a.id);
         if (w == null || !LoginState.canFetch(profileState(a))) return;
         if (isLoginUrl(a, w.getUrl())) { applyNotLoggedIn(a); return; }
         long hookNotBefore = lastNotLoggedInAt.containsKey(a.id)
                 ? lastNotLoggedInAt.get(a.id) : 0;
-        // Multi-strategy extraction, best first:
-        // 1) API-JSON hook result  2) status-anchored profile card (desktop
-        // Layout A)  3) header circular media (desktop Layout B)
-        // 4) scored square media anywhere (img/canvas/video/bg, srcset)
-        // 5) embedded JSON scripts  6) performance image entries
-        // 7) og:image meta (last resort, logo-filtered)
-        String script = "(function(){try{"
-                + "var hookFresh=(window.__mhIdentityAt||0)>=" + hookNotBefore + ";"
-                + "var out={name:hookFresh?(window.__mhName||''):'',avatar:'',via:'',diag:''};"
-                + "function abs(u){try{return new URL(u,location.href).href;}catch(e){return u||'';}}"
+        String script = ""
+                + "(function(){try{"
+                + "var out={candidates:[],names:[],rejectTitles:[],diag:''};"
+                + "function txt(e){return ((e&&e.textContent)||'').replace(/\\s+/g,' ').trim();}"
                 + "function vis(e){if(!e)return false;var st=getComputedStyle(e);"
-                + "if(st.display==='none'||st.visibility==='hidden')return false;"
+                + "if(st.display==='none'||st.visibility==='hidden'||parseFloat(st.opacity)===0)return false;"
                 + "var r=e.getBoundingClientRect();return r.width>0&&r.height>0;}"
+                + "function abs(u){try{return new URL(u,location.href).href;}catch(e){return u||'';}}"
+                + "// Titles that must never become the account name."
+                + "if(document.title)out.rejectTitles.push(document.title.replace(/\\s+/g,' ').trim());"
+                + "[].forEach.call(document.querySelectorAll('h1,h2,[class*=\"conversation-title\" i],[class*=\"chat-title\" i],[data-testid*=\"chat-title\" i],[data-testid*=\"conversation-title\" i]'),"
+                + "function(e){var t=txt(e);if(t&&t.length<=80&&out.rejectTitles.length<12)out.rejectTitles.push(t);});"
+                + "// 1) API-hook candidates (user objects only, collected after login)."
+                + "var hook=(window.__mhIdentityCandidates||[]).filter(function(c){return (c.at||0)>="
+                + hookNotBefore
+                + ";});"
+                + "hook.forEach(function(c){out.candidates.push(c);"
+                + "if(c.name)out.names.push({name:c.name,source:c.source||'api-user',nameKind:c.nameKind||'',pairedIdentity:!!c.pairedIdentity});});"
+                + "// 2) Embedded JSON user objects (same scanner as the API hook)."
+                + "if(window.__mhScanIdentity){"
+                + "var scripts=document.querySelectorAll('script[type=\"application/json\"],script#__NEXT_DATA__');"
+                + "for(var j=0;j<scripts.length&&j<6;j++){"
+                + "window.__mhScanIdentity(scripts[j].textContent||'','','embedded-user').forEach(function(c){"
+                + "out.candidates.push(c);"
+                + "if(c.name)out.names.push({name:c.name,source:'embedded-user',nameKind:c.nameKind||'',pairedIdentity:!!c.pairedIdentity});});}}"
+                + "// Status-anchored profile card (desktop Layout A): a small container"
+                + "// holding an exact 已连接/Connected label plus avatar + name."
+                + "var statusCards=[];"
+                + "[].forEach.call(document.querySelectorAll('span,div,p'),function(e){"
+                + "if(e.children.length>0)return;var t=txt(e);"
+                + "if(t!=='已连接'&&t!=='Connected')return;if(!vis(e))return;"
+                + "var c=e.parentElement;"
+                + "for(var i=0;i<4&&c;i++){var r=c.getBoundingClientRect();"
+                + "if(r.height>0&&r.height<=170&&r.width<=460&&c.querySelector('img,canvas')){statusCards.push(c);break;}"
+                + "c=c.parentElement;}});"
+                + "function inStatusCard(e){return statusCards.some(function(c){return c.contains(e);});}"
+                + "function closest(e,sel){try{return e.closest(sel);}catch(err){return null;}}"
+                + "function sigOf(e){var parts=[],c=e;"
+                + "for(var i=0;i<7&&c&&c.tagName;i++){"
+                + "parts.push(c.tagName.toLowerCase()+(c.id?'#'+c.id:'')+'.'+(typeof c.className==='string'?c.className:'')"
+                + "+'['+(c.getAttribute('aria-label')||'')+']['+(c.getAttribute('data-testid')||'')+']['+(c.getAttribute('role')||'')+']');"
+                + "c=c.parentElement;}"
+                + "return parts.join(' ').slice(0,600);}"
                 + "function circ(e,w,h){var c=e;for(var i=0;i<4&&c;i++){"
                 + "var br=getComputedStyle(c).borderRadius||'';"
                 + "if(br.indexOf('%')>=0&&parseFloat(br)>=40)return true;"
                 + "var px=parseFloat(br);if(px>=Math.min(w,h)*0.38)return true;"
                 + "c=c.parentElement;}return false;}"
                 + "function srcOf(e){if(e.tagName==='IMG'){"
-                + "var ss=e.getAttribute('srcset')||'';var best='',bw=0;"
+                + "var ss=e.getAttribute('srcset')||'',best='',bw=0;"
                 + "ss.split(',').forEach(function(part){var bits=part.trim().split(/\\s+/);"
                 + "var wd=parseInt((bits[1]||'').replace('w',''))||0;"
                 + "if(bits[0]&&wd>=bw){bw=wd;best=bits[0];}});"
                 + "return abs(e.currentSrc||best||e.getAttribute('src')||'');}"
+                + "if(e.tagName==='VIDEO')return abs(e.poster||'');"
                 + "var bg=getComputedStyle(e).backgroundImage||'';"
                 + "var m=bg.match(/url\\([\"']?([^\"')]+)[\"']?\\)/i);"
                 + "return m?abs(m[1]):'';}"
-                + "function capture(e){try{if(e.tagName==='IMG'&&e.complete&&e.naturalWidth>0){"
+                + "function capture(e){try{"
+                + "if(e.tagName==='IMG'&&e.complete&&e.naturalWidth>0){"
                 + "var c=document.createElement('canvas');c.width=128;c.height=128;"
                 + "var ctx=c.getContext('2d');var sc=Math.max(128/e.naturalWidth,128/e.naturalHeight);"
                 + "ctx.drawImage(e,(128-e.naturalWidth*sc)/2,(128-e.naturalHeight*sc)/2,"
                 + "e.naturalWidth*sc,e.naturalHeight*sc);"
-                + "return c.toDataURL('image/jpeg',0.9);}}catch(err){}"
-                + "if(e.tagName==='CANVAS'){try{return e.toDataURL('image/jpeg',0.9);}catch(err){}}"
-                + "var src=srcOf(e);"
-                + "return (src&&src.indexOf('data:image/svg')!==0)?src:'';}"
-                + "function media(root,min,max){var out2=[];"
-                + "var nodes=root.querySelectorAll('img,canvas,video,[style*=\"background-image\"]');"
-                + "[].forEach.call(nodes,function(e){if(!vis(e))return;"
-                + "var r=e.getBoundingClientRect();"
-                + "if(r.width<min||r.height<min||r.width>max||r.height>max)return;"
-                + "var ratio=r.width/r.height;if(ratio<0.7||ratio>1.4)return;"
-                + "var sig=((e.alt||'')+' '+(e.className||'')+' '+(e.getAttribute('src')||'')+' '"
-                + "+(e.getAttribute('aria-label')||'')).toLowerCase();"
-                + "if(/favicon|brand-logo|site-logo|wordmark|qr-code|qrcode/.test(sig))return;"
-                + "out2.push({e:e,r:r,circ:circ(e,r.width,r.height),"
-                + "score:(circ(e,r.width,r.height)?40:0)"
-                + "+(/avatar|profile|portrait|headshot/.test(sig)?50:0)"
-                + "+Math.min(30,r.width/6)-(r.top>400?25:0)});});"
-                + "return out2.sort(function(x,y){return y.score-x.score;});}"
-                + "function nameNear(r){var bad=/^(muse|hark|home|settings|login|sign in|welcome|chat|new chat|已连接|在线|聊天|登录|首页|设置|我的)$/i;"
-                + "var walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);"
-                + "var n,best='',bd=1e9;"
-                + "while(n=walker.nextNode()){var t=(n.nodeValue||'').replace(/\\s+/g,' ').trim();"
-                + "if(!t||t.length>28||bad.test(t)||/[，。！？!?]/.test(t))continue;"
-                + "var range=document.createRange();range.selectNodeContents(n);"
-                + "var tr=range.getBoundingClientRect();if(tr.width<=0)continue;"
-                + "var dy=tr.top-r.bottom;if(dy<-8||dy>64)continue;"
-                + "var dx=Math.abs((tr.left+tr.width/2)-(r.left+r.width/2));if(dx>150)continue;"
-                + "var d=Math.abs(dy)+dx*0.5;if(d<bd){bd=d;best=t;}}return best;}"
-                // 1) API hook
-                + "if(hookFresh&&window.__mhAvatar){out.avatar=window.__mhAvatar;out.via='api-json';"
-                + "return JSON.stringify(out);}"
-                // 2+3+4) DOM media, scored
-                + "var cands=media(document.body,28,300);"
-                + "out.diag='media='+cands.length;"
-                + "for(var i=0;i<cands.length;i++){var av=capture(cands[i].e);"
-                + "if(av){out.avatar=av;out.via='dom-media';"
-                + "if(!out.name)out.name=nameNear(cands[i].r);"
-                + "return JSON.stringify(out);}}"
-                // 5) embedded JSON
-                + "var scripts=document.querySelectorAll('script[type=\"application/json\"],script#__NEXT_DATA__');"
-                + "for(var j=0;j<scripts.length;j++){var t=scripts[j].textContent||'';"
-                + "var m=t.match(/\"(?:avatar_url|avatarUrl|profile_pic_url|profilePictureUrl|picture)\"\\s*:\\s*\"(https?:[^\"\\\\]+)\"/);"
-                + "if(m){out.avatar=m[1].replace(/\\\\\\//g,'/');out.via='embedded-json';"
-                + "return JSON.stringify(out);}}"
-                // 6) performance entries
-                + "try{var ents=performance.getEntriesByType('resource');"
-                + "for(var k=ents.length-1;k>=0;k--){var u=ents[k].name||'';"
-                + "if(/avatar|profile|portrait|headshot/i.test(u)&&/\\.(png|jpe?g|webp)/i.test(u)){"
-                + "out.avatar=u;out.via='performance';return JSON.stringify(out);}}}catch(e){}"
-                // 7) og:image
-                + "var og=document.querySelector('meta[property=\"og:image\"],meta[name=\"twitter:image\"]');"
-                + "if(og){var c=og.getAttribute('content')||'';"
-                + "if(c&&!/logo|favicon/i.test(c)){out.avatar=abs(c);out.via='og-image';"
-                + "return JSON.stringify(out);}}"
-                + "out.diag=out.diag+' no-candidate url='+location.pathname;"
-                + "return JSON.stringify(out);}catch(e){"
-                + "return JSON.stringify({name:'',avatar:'',via:'',diag:'js-error:'+e.message});}})()";
+                + "return c.toDataURL('image/jpeg',0.9);}"
+                + "if(e.tagName==='CANVAS')return e.toDataURL('image/jpeg',0.9);"
+                + "}catch(err){}return '';}"
+                + "// 3) DOM media candidates with full context; Java scores/validates."
+                + "// Message/attachment/conversation-list images are still reported (with"
+                + "// flags) so diagnostics show why they were rejected, but never captured."
+                + "var media=[];"
+                + "var nodes=document.querySelectorAll('img,canvas,video,[style*=\"background-image\"]');"
+                + "[].forEach.call(nodes,function(e){"
+                + "if(!vis(e))return;var r=e.getBoundingClientRect();"
+                + "if(r.width<16||r.height<16||r.width>320||r.height>320)return;"
+                + "var ratio=r.width/r.height;if(ratio<0.5||ratio>2)return;"
+                + "var url=srcOf(e);"
+                + "var inAtt=!!closest(e,'[class*=\"attachment\" i],[class*=\"file-card\" i],[class*=\"filecard\" i],[data-testid*=\"attachment\" i],[class*=\"upload-preview\" i],[class*=\"uploaded\" i]');"
+                + "var inMsg=!!closest(e,'[data-message-id],[data-testid*=\"message\" i],[class*=\"message-bubble\" i],[class*=\"message-content\" i],[class*=\"markdown\" i],[class*=\"prose\" i],article,[role=\"log\"]');"
+                + "var inConv=!!closest(e,'[class*=\"conversation-list\" i],[class*=\"conversation-item\" i],[class*=\"chat-list\" i],[class*=\"history-item\" i],[class*=\"history-list\" i],a[href*=\"/chat/\"],a[href*=\"/c/\"]');"
+                + "var inMenu=!!closest(e,'[data-testid*=\"user-menu\" i],[data-testid*=\"profile-button\" i],[data-testid*=\"accounts-profile\" i],button[aria-label*=\"account\" i],button[aria-label*=\"profile\" i],[aria-label*=\"user menu\" i],[aria-label*=\"个人中心\"],[aria-label*=\"我的账号\"],[class*=\"user-menu\" i],[class*=\"profile-menu\" i]');"
+                + "var inCard=inStatusCard(e)||!!closest(e,'[class*=\"profile-card\" i],[class*=\"user-card\" i],[class*=\"account-card\" i],[class*=\"profile-panel\" i]');"
+                + "var inHead=!!closest(e,'header,[class*=\"topbar\" i],[class*=\"top-bar\" i],[class*=\"app-header\" i],[class*=\"page-header\" i]');"
+                + "var sig=sigOf(e);"
+                + "var rough=(inMenu?22:inCard?20:inHead?14:0)"
+                + "+(/avatar|profile|portrait|headshot|头像/.test(sig.toLowerCase()+' '+(e.alt||'').toLowerCase())?12:0)"
+                + "+(circ(e,r.width,r.height)?6:0);"
+                + "media.push({e:e,rough:rough,cand:{source:'dom',avatarUrl:url,imageData:'',"
+                + "alt:e.alt||'',ariaLabel:e.getAttribute('aria-label')||'',"
+                + "className:typeof e.className==='string'?e.className:'',context:sig,"
+                + "width:Math.round(r.width),height:Math.round(r.height),"
+                + "naturalWidth:e.naturalWidth||0,naturalHeight:e.naturalHeight||0,"
+                + "circular:circ(e,r.width,r.height),inHeader:inHead,inUserMenu:inMenu,"
+                + "inProfileCard:inCard,inMessage:inMsg,inAttachment:inAtt,"
+                + "inConversationList:inConv,pairedIdentity:false}});});"
+                + "media.sort(function(x,y){return y.rough-x.rough;});"
+                + "var captured=0;"
+                + "media.slice(0,24).forEach(function(m){"
+                + "var c=m.cand;"
+                + "var badCtx=c.inMessage||c.inAttachment||c.inConversationList;"
+                + "if(!badCtx&&captured<8&&(c.avatarUrl.indexOf('blob:')===0||c.avatarUrl.indexOf('data:')===0"
+                + "||m.e.tagName==='CANVAS'||captured<4)){"
+                + "var d=capture(m.e);if(d){c.imageData=d;captured++;}}"
+                + "out.candidates.push(c);});"
+                + "// 4) Name candidates: profile/display-name signals ONLY. No nearby-text"
+                + "// guessing (that is how a chat title became the account name)."
+                + "function pushName(name,source){"
+                + "name=(name||'').replace(/\\s*\\([^)]*@[^)]*\\)\\s*$/,'').replace(/\\s+/g,' ').trim();"
+                + "if(!name||name.length>40)return;"
+                + "if(out.names.some(function(n){return n.name===name&&n.source===source;}))return;"
+                + "out.names.push({name:name,source:source,nameKind:'display',pairedIdentity:false});}"
+                + "[].forEach.call(document.querySelectorAll('button,[role=\"button\"],a'),function(e){"
+                + "if(!vis(e))return;var aria=(e.getAttribute('aria-label')||'').trim();if(!aria)return;"
+                + "var m=aria.match(/Google Account\\s*[:：]\\s*(.+)$/i)"
+                + "||aria.match(/^(?:Account|Profile|User menu|个人中心|我的账号|账号)\\s*[:：]\\s*(.+)$/i)"
+                + "||aria.match(/^(.+?)(?:'s account|的账号|的个人中心)$/i);"
+                + "if(m)pushName(m[1],'dom-user-menu');});"
+                + "[].forEach.call(document.querySelectorAll('img[alt]'),function(e){"
+                + "var alt=(e.alt||'').trim();"
+                + "var m=alt.match(/^(.+?)(?:'s profile picture|'s avatar|的头像|的个人资料照片)$/i)"
+                + "||alt.match(/Google Account\\s*[:：]\\s*(.+)$/i);"
+                + "if(m&&vis(e))pushName(m[1],'dom-user-menu');});"
+                + "[].forEach.call(document.querySelectorAll("
+                + "'[class*=\"display-name\" i],[class*=\"displayname\" i],[class*=\"user-name\" i],[class*=\"username\" i],[class*=\"profile-name\" i],[class*=\"account-name\" i],[data-testid*=\"user-name\" i],[data-testid*=\"display-name\" i]'),"
+                + "function(e){"
+                + "if(!vis(e))return;"
+                + "if(closest(e,'[data-message-id],[class*=\"markdown\" i],[class*=\"conversation\" i],[class*=\"chat-title\" i],article'))return;"
+                + "var t=txt(e);if(!t||t.length>40)return;"
+                + "var src=inStatusCard(e)?'status-card'"
+                + ":closest(e,'[data-testid*=\"user-menu\" i],[class*=\"user-menu\" i],[class*=\"profile-card\" i],[class*=\"user-card\" i]')?'dom-profile-card'"
+                + ":closest(e,'header,[class*=\"topbar\" i],[class*=\"app-header\" i]')?'dom-header-name':null;"
+                + "if(src)pushName(t,src);});"
+                + "statusCards.forEach(function(card){"
+                + "[].forEach.call(card.querySelectorAll('span,div,p'),function(e){"
+                + "if(e.children.length>0||!vis(e))return;var t=txt(e);"
+                + "if(!t||t.length>28)return;"
+                + "if(/^(已连接|Connected|Muse|Hark|ChatGPT|Claude|Gemini|在线|设置|Settings)$/i.test(t))return;"
+                + "pushName(t,'status-card');});});"
+                + "// 5) Performance entries: avatar-looking image URLs only (low confidence;"
+                + "// Java will not let these overwrite an existing avatar)."
+                + "try{var ents=performance.getEntriesByType('resource'),added=0;"
+                + "for(var k=ents.length-1;k>=0&&added<3;k--){var u=ents[k].name||'';"
+                + "if(/avatar|profile[-_]?pic|portrait|headshot/i.test(u)&&/\\.(png|jpe?g|webp)(\\?|#|$)/i.test(u)"
+                + "&&!out.candidates.some(function(c){return c.avatarUrl===u;})){"
+                + "out.candidates.push({source:'performance',avatarUrl:u,context:'performance-entry'});"
+                + "added++;}}}catch(e){}"
+                + "out.diag='candidates='+out.candidates.length+' names='+out.names.length"
+                + "+' media='+media.length+' url='+location.pathname;"
+                + "return JSON.stringify(out);"
+                + "}catch(e){return JSON.stringify({candidates:[],names:[],rejectTitles:[],"
+                + "diag:'js-error:'+e.message});}})()";
         w.evaluateJavascript(script, value -> {
             JSONObject o = parseJsJson(value);
             if (o == null) {
                 retryOrFailProfileSync(a, force, "页面无返回（可能仍在加载）");
                 return;
             }
-            String name = o.optString("name", "").trim();
-            String avatar = o.optString("avatar", "").trim();
-            String via = o.optString("via", "").trim();
+            java.util.List<ProfileIdentity.Candidate> candidates = new ArrayList<>();
+            JSONArray arr = o.optJSONArray("candidates");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject c = arr.optJSONObject(i);
+                    if (c != null) candidates.add(candidateFromJson(c));
+                }
+            }
+            java.util.List<ProfileIdentity.NameCandidate> names = new ArrayList<>();
+            JSONArray narr = o.optJSONArray("names");
+            if (narr != null) {
+                for (int i = 0; i < narr.length(); i++) {
+                    JSONObject n = narr.optJSONObject(i);
+                    if (n == null) continue;
+                    ProfileIdentity.NameCandidate nc = new ProfileIdentity.NameCandidate();
+                    nc.name = n.optString("name", "");
+                    nc.source = n.optString("source", "");
+                    nc.nameKind = n.optString("nameKind", "");
+                    nc.pairedIdentity = n.optBoolean("pairedIdentity");
+                    names.add(nc);
+                }
+            }
+            java.util.List<String> rejectTitles = new ArrayList<>();
+            JSONArray tarr = o.optJSONArray("rejectTitles");
+            if (tarr != null) {
+                for (int i = 0; i < tarr.length(); i++) {
+                    rejectTitles.add(tarr.optString(i, ""));
+                }
+            }
             String diag = o.optString("diag", "").trim();
             // Logout / navigation mid-fetch: re-probe and discard rather
             // than applying identity to a logged-out session.
@@ -2957,25 +3119,137 @@ public class MainActivity extends Activity {
                     refreshAll();
                     return;
                 }
-                if (!name.isEmpty() && !name.equals(a.syncedName)) {
-                    a.syncedName = name;
-                    saveAccounts();
-                }
-                if (!avatar.isEmpty()) {
-                    lastSyncResult.put(a.id, "已获取头像（" + via + "），保存中");
-                    saveAvatar(a, avatar, force);
-                } else if (a.avatarFile != null
-                        && a.syncedName != null && !a.syncedName.isEmpty()) {
-                    profileSyncAttempts.remove(a.id);
-                    lastProfileSyncAt.put(a.id, System.currentTimeMillis());
-                    setProfileState(a, LoginState.Event.SYNC_SUCCEEDED);
-                    refreshAll();
-                } else {
-                    retryOrFailProfileSync(a, force, "未找到头像"
-                            + (diag.isEmpty() ? "" : "：" + diag));
-                }
+                applyIdentityCandidates(a, force, candidates, names, rejectTitles, diag);
             });
         });
+    }
+
+    private static ProfileIdentity.Candidate candidateFromJson(JSONObject c) {
+        ProfileIdentity.Candidate cand = new ProfileIdentity.Candidate();
+        cand.source = c.optString("source", "");
+        cand.avatarUrl = c.optString("avatarUrl", "");
+        cand.imageData = c.optString("imageData", "");
+        cand.name = c.optString("name", "");
+        cand.nameKind = c.optString("nameKind", "");
+        cand.alt = c.optString("alt", "");
+        cand.ariaLabel = c.optString("ariaLabel", "");
+        cand.className = c.optString("className", "");
+        cand.context = c.optString("context", "");
+        cand.width = c.optInt("width", 0);
+        cand.height = c.optInt("height", 0);
+        cand.naturalWidth = c.optInt("naturalWidth", 0);
+        cand.naturalHeight = c.optInt("naturalHeight", 0);
+        cand.circular = c.optBoolean("circular");
+        cand.inHeader = c.optBoolean("inHeader");
+        cand.inUserMenu = c.optBoolean("inUserMenu");
+        cand.inProfileCard = c.optBoolean("inProfileCard");
+        cand.inMessage = c.optBoolean("inMessage");
+        cand.inAttachment = c.optBoolean("inAttachment");
+        cand.inConversationList = c.optBoolean("inConversationList");
+        cand.pairedIdentity = c.optBoolean("pairedIdentity");
+        return cand;
+    }
+
+    /**
+     * Apply validated candidates. Avatar and name are decided
+     * independently: a bad avatar candidate never blocks a good name
+     * and vice versa. Neither may overwrite the cache with lower
+     * confidence than what is already stored (ProfileIdentity.canReplace);
+     * a rejected/weaker candidate keeps the old image/name and marks the
+     * sync uncertain instead of failing or clobbering.
+     */
+    private void applyIdentityCandidates(Account a, boolean force,
+            java.util.List<ProfileIdentity.Candidate> candidates,
+            java.util.List<ProfileIdentity.NameCandidate> names,
+            java.util.List<String> rejectTitles, String diag) {
+        ProfileIdentity.Candidate bestAvatar = null;
+        ProfileIdentity.Verdict bestAvatarVerdict = null;
+        String avatarRejectReason = "";
+        for (ProfileIdentity.Candidate c : candidates) {
+            ProfileIdentity.Verdict v = ProfileIdentity.evaluateAvatar(c);
+            if (v.accepted && (bestAvatarVerdict == null
+                    || v.score > bestAvatarVerdict.score)) {
+                bestAvatar = c;
+                bestAvatarVerdict = v;
+            } else if (!v.accepted && avatarRejectReason.isEmpty()) {
+                avatarRejectReason = v.reason;
+            }
+        }
+        ProfileIdentity.NameCandidate bestName = null;
+        ProfileIdentity.Verdict bestNameVerdict = null;
+        String nameRejectReason = "";
+        for (ProfileIdentity.NameCandidate n : names) {
+            ProfileIdentity.Verdict v = ProfileIdentity.evaluateName(n, rejectTitles);
+            if (v.accepted && (bestNameVerdict == null
+                    || v.score > bestNameVerdict.score)) {
+                bestName = n;
+                bestNameVerdict = v;
+            } else if (!v.accepted && nameRejectReason.isEmpty()) {
+                nameRejectReason = v.reason;
+            }
+        }
+
+        boolean uncertain = false;
+        // --- name ---
+        if (bestName != null) {
+            String clean = bestName.name.replaceAll("\\s+", " ").trim();
+            if (ProfileIdentity.canReplace(hasSyncedName(a), a.nameConfidence,
+                    bestNameVerdict)) {
+                a.syncedName = clean;
+                a.nameConfidence = bestNameVerdict.score;
+                a.nameSource = bestName.source;
+                saveAccounts();
+            } else if (clean.equals(a.syncedName)) {
+                if (bestNameVerdict.score > a.nameConfidence) {
+                    a.nameConfidence = bestNameVerdict.score;
+                    a.nameSource = bestName.source;
+                    saveAccounts();
+                }
+            } else {
+                uncertain = true; // weaker than cached name: keep cached
+            }
+        } else if (hasSyncedName(a) && !names.isEmpty()) {
+            uncertain = true;
+        }
+
+        // --- avatar ---
+        if (bestAvatar != null && ProfileIdentity.canReplace(
+                hasAvatar(a), a.avatarConfidence, bestAvatarVerdict)) {
+            lastSyncResult.put(a.id, "已获取头像（" + bestAvatar.source
+                    + "，可信度 " + bestAvatarVerdict.score + "），保存中");
+            saveAvatar(a, bestAvatar, bestAvatarVerdict, force);
+            return;
+        }
+        if (hasAvatar(a)) {
+            // Keep the cached avatar. Uncertain when candidates existed
+            // but none was trustworthy enough to replace it: retry sooner
+            // than the normal 10-minute freshness window.
+            boolean hadCandidate = !candidates.isEmpty();
+            uncertain = uncertain || hadCandidate;
+            profileSyncAttempts.remove(a.id);
+            lastProfileSyncAt.put(a.id, System.currentTimeMillis()
+                    - (uncertain ? 8 * 60_000 : 0));
+            setProfileState(a, LoginState.Event.SYNC_SUCCEEDED);
+            String why = bestAvatar != null
+                    ? "候选可信度 " + bestAvatarVerdict.score + " 低于已缓存 "
+                            + ProfileIdentity.effectiveExistingConfidence(
+                                    true, a.avatarConfidence)
+                    : (avatarRejectReason.isEmpty() ? "未找到可信头像"
+                            : avatarRejectReason);
+            lastSyncResult.put(a.id, uncertain
+                    ? "已保留原形象（" + why + "），待确认"
+                    : "形象已同步（保留缓存）");
+            refreshAll();
+            return;
+        }
+        String reason = bestAvatar != null ? "头像候选不可用"
+                : (!avatarRejectReason.isEmpty() ? avatarRejectReason
+                        : "未找到头像");
+        if (!nameRejectReason.isEmpty() && bestName == null) {
+            reason += "；名字：" + nameRejectReason;
+        }
+        retryOrFailProfileSync(a, force, reason
+                + (diag.isEmpty() ? "" : "（" + diag + "）"));
     }
 
     /** Logged in but identity not ready: backoff retry, then SYNC_FAILED. */
@@ -2995,15 +3269,25 @@ public class MainActivity extends Activity {
         refreshAll();
     }
 
-    /** Cache avatar locally per account; never uploaded anywhere. */
-    private void saveAvatar(Account a, String avatar, boolean force) {
+    /**
+     * Cache a validated avatar locally per account; never uploaded.
+     * Writes to a temp file first and only replaces the cached avatar
+     * after decode + bitmap validation + a still-logged-in check, so a
+     * bad download can never destroy the previously good avatar file.
+     */
+    private void saveAvatar(Account a, ProfileIdentity.Candidate cand,
+                            ProfileIdentity.Verdict verdict, boolean force) {
+        String data = cand.imageData == null ? "" : cand.imageData.trim();
+        String url = cand.avatarUrl == null ? "" : cand.avatarUrl.trim();
+        String avatar = data.startsWith("data:image") ? data : url;
         new Thread(() -> {
+            File tmpFile = null;
             try {
                 byte[] bytes;
                 if (avatar.startsWith("data:image")) {
                     int comma = avatar.indexOf(',');
-                    if (avatar.length() > 4 * 1024 * 1024) {
-                        uiHandler.post(() -> retryOrFailProfileSync(a, force, "头像文件过大"));
+                    if (comma < 0 || avatar.length() > 4 * 1024 * 1024) {
+                        uiHandler.post(() -> keepOrRetry(a, force, "头像数据无效或过大"));
                         return;
                     }
                     bytes = Base64.decode(avatar.substring(comma + 1), Base64.DEFAULT);
@@ -3027,25 +3311,51 @@ public class MainActivity extends Activity {
                         bytes = bos.toByteArray();
                     }
                 } else {
-                    uiHandler.post(() -> retryOrFailProfileSync(a, force, "头像地址无效"));
+                    uiHandler.post(() -> keepOrRetry(a, force,
+                            "头像地址无效（" + cand.source + "）"));
                     return;
                 }
                 Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                 if (bmp == null) {
-                    uiHandler.post(() -> retryOrFailProfileSync(a, force,
-                            "头像下载成功但无法解码（可能是 SVG/WebP 异常）"));
+                    uiHandler.post(() -> keepOrRetry(a, force,
+                            "头像无法解码（可能是 SVG/WebP 异常）"));
+                    return;
+                }
+                String bitmapReject = ProfileIdentity.bitmapRejectReason(
+                        bmp.getWidth(), bmp.getHeight());
+                if (bitmapReject != null) {
+                    uiHandler.post(() -> keepOrRetry(a, force, bitmapReject));
                     return;
                 }
                 Bitmap scaled = Bitmap.createScaledBitmap(bmp, 128, 128, true);
                 File dir = new File(getFilesDir(), "avatars");
                 if (!dir.exists()) dir.mkdirs();
                 String fileName = a.id + ".jpg";
-                try (FileOutputStream out = new FileOutputStream(new File(dir, fileName))) {
+                tmpFile = new File(dir, fileName + ".tmp");
+                try (FileOutputStream out = new FileOutputStream(tmpFile)) {
                     scaled.compress(Bitmap.CompressFormat.JPEG, 90, out);
                 }
+                File tmp = tmpFile;
                 uiHandler.post(() -> {
                     // Logged out during download: discard, keep old cache.
-                    if (profileState(a) == LoginState.State.NOT_LOGGED_IN) return;
+                    if (profileState(a) == LoginState.State.NOT_LOGGED_IN) {
+                        tmp.delete();
+                        return;
+                    }
+                    try {
+                        java.nio.file.Files.move(tmp.toPath(),
+                                new File(dir, fileName).toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    } catch (Exception e) {
+                        tmp.delete();
+                        retryOrFailProfileSync(a, force, "头像保存失败：" + e.getMessage());
+                        return;
+                    }
+                    a.avatarFile = fileName;
+                    a.avatarConfidence = verdict.score;
+                    a.avatarSource = cand.source;
+                    avatarCache.put(a.id, scaled);
+                    saveAccounts();
                     profileSyncAttempts.remove(a.id);
                     lastProfileSyncAt.put(a.id, System.currentTimeMillis());
                     setProfileState(a, LoginState.Event.SYNC_SUCCEEDED);
@@ -3053,18 +3363,31 @@ public class MainActivity extends Activity {
                     if (prefs != null && prefs.getBoolean("notifySync", true)) {
                         toast("「" + displayName(a) + "」形象已同步");
                     }
-                    lastSyncResult.put(a.id, "同步成功 "
+                    lastSyncResult.put(a.id, "同步成功（" + cand.source
+                            + "，可信度 " + verdict.score + "）"
                             + new SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(new Date()));
-                    a.avatarFile = fileName;
-                    avatarCache.put(a.id, scaled);
-                    saveAccounts();
                     refreshAll();
                 });
             } catch (Exception e) {
+                if (tmpFile != null) tmpFile.delete();
                 uiHandler.post(() -> retryOrFailProfileSync(a, force,
                         "头像保存失败：" + e.getMessage()));
             }
         }).start();
+    }
+
+    /** Candidate failed final validation: keep any cached avatar and mark
+     *  the sync uncertain; only retry/fail when there is no cache. */
+    private void keepOrRetry(Account a, boolean force, String reason) {
+        if (hasAvatar(a)) {
+            profileSyncAttempts.remove(a.id);
+            lastProfileSyncAt.put(a.id, System.currentTimeMillis() - 8 * 60_000);
+            setProfileState(a, LoginState.Event.SYNC_SUCCEEDED);
+            lastSyncResult.put(a.id, "已保留原形象（" + reason + "），待确认");
+            refreshAll();
+        } else {
+            retryOrFailProfileSync(a, force, reason);
+        }
     }
 
     private void clearAvatarCache(Account a) {
@@ -3085,6 +3408,11 @@ public class MainActivity extends Activity {
             a.avatarFile = null;
         }
         a.syncedName = null;
+        a.avatarConfidence = 0;
+        a.nameConfidence = 0;
+        a.avatarSource = "";
+        a.nameSource = "";
+        saveAccounts();
     }
 
     // ------------------------------------------------------- bottom sheet
@@ -3731,7 +4059,12 @@ public class MainActivity extends Activity {
         String msg = "平台：" + a.platformLabel() + "\n"
                 + "备注名：" + a.name + "\n"
                 + "同步名字：" + (a.syncedName == null ? "未同步" : a.syncedName) + "\n"
-                + "头像：" + (a.avatarFile == null ? "未同步（显示首字母占位）" : "已同步") + "\n"
+                + "头像：" + (!hasAvatar(a) ? "未同步（显示首字母占位）"
+                        : "已同步（可信度 "
+                                + ProfileIdentity.effectiveExistingConfidence(
+                                        true, a.avatarConfidence)
+                                + (a.avatarConfidence == 0 ? "，旧缓存待确认"
+                                        : "，" + a.avatarSource) + "）") + "\n"
                 + "隔离：" + (multiProfile ? "独立配置生效" : "本机共享登录状态") + "\n"
                 + "登录/同步状态：" + LoginState.label(profileState(a)) + "\n"
                 + "最近同步：" + (sync == null ? "尚未同步，打开对话登录后自动同步" : sync)
@@ -4189,6 +4522,10 @@ public class MainActivity extends Activity {
         a.zoomPercent = Math.max(50, Math.min(250, o.optInt("zoomPercent", 100)));
         a.reminderAt = o.optLong("reminderAt", 0);
         a.openCount = o.optInt("openCount", 0);
+        a.avatarConfidence = Math.max(0, Math.min(98, o.optInt("avatarConfidence", 0)));
+        a.nameConfidence = Math.max(0, Math.min(98, o.optInt("nameConfidence", 0)));
+        a.avatarSource = o.optString("avatarSource", "");
+        a.nameSource = o.optString("nameSource", "");
     }
 
     // ------------------------------------------------------ small helpers
@@ -5665,8 +6002,8 @@ public class MainActivity extends Activity {
                             o.optString("platform", "muse"), o.optString("url", ""));
                     a.pinned = o.optBoolean("pinned", false);
                     a.lastUsed = o.optLong("lastUsed", 0);
-                    a.syncedName = o.optString("syncedName", null);
-                    a.avatarFile = o.optString("avatarFile", null);
+                    a.syncedName = emptyToNull(o.optString("syncedName", null));
+                    a.avatarFile = emptyToNull(o.optString("avatarFile", null));
                     readAccountExtras(a, o);
                     accounts.add(a);
                 }
@@ -5685,6 +6022,10 @@ public class MainActivity extends Activity {
                         .put("pinned", a.pinned).put("lastUsed", a.lastUsed)
                         .put("syncedName", a.syncedName == null ? "" : a.syncedName)
                         .put("avatarFile", a.avatarFile == null ? "" : a.avatarFile)
+                        .put("avatarConfidence", a.avatarConfidence)
+                        .put("nameConfidence", a.nameConfidence)
+                        .put("avatarSource", a.avatarSource == null ? "" : a.avatarSource)
+                        .put("nameSource", a.nameSource == null ? "" : a.nameSource)
                         .put("tags", a.tags).put("note", a.note)
                         .put("favorite", a.favorite).put("frameColor", a.frameColor)
                         .put("desktopUa", a.desktopUa).put("incognito", a.incognito)

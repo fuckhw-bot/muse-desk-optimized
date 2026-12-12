@@ -38,6 +38,7 @@ import {
   profileRetryDelayMs,
   type ProfileSyncEvent,
 } from '../src/lib/loginState';
+import { decideProfileUpdate } from '../src/lib/profileValidation';
 import { extractAccentFromDataUrl } from './colorExtract';
 import {
   AUDIT_EXTENSIONS_PROMPT,
@@ -719,7 +720,12 @@ export class ViewManager {
       const lastSync = this.lastProfileSyncAt.get(id) ?? 0;
       const lastCheck = this.lastProfileCheckAt.get(id) ?? 0;
       if (state === 'synced' && Date.now() - lastSync < 10 * 60_000) continue;
-      if (state === 'sync_failed' &&
+      // Uncertain with a complete cache: candidates were rejected and the
+      // cache kept; re-check on the synced cadence, not in a retry loop.
+      if (state === 'sync_uncertain' && acct.avatarUrl &&
+          !isPlaceholderAccountName(acct.name) &&
+          Date.now() - lastSync < 10 * 60_000) continue;
+      if ((state === 'sync_failed' || state === 'sync_uncertain') &&
           Date.now() - lastCheck < profileRetryDelayMs(PROFILE_MAX_ATTEMPTS)) continue;
       void this.checkLoginAndSync(acct.id, false);
     }
@@ -817,28 +823,43 @@ export class ViewManager {
       }
 
       const fresh = this.store.getAccount(accountId) ?? account;
+      // Confidence gate: a candidate weaker than the cached avatar/name
+      // (e.g. a file icon or chat title that slipped past extraction, or
+      // any generic-chrome image) must never overwrite a good cache.
+      // Confidence is persisted so this survives restarts.
+      const decision = decideProfileUpdate(
+        {
+          name: fresh.name,
+          nameIsPlaceholder: isPlaceholderAccountName(fresh.name),
+          nameConfidence: fresh.profileNameConfidence,
+          avatarUrl: fresh.avatarUrl,
+          avatarConfidence: fresh.profileAvatarConfidence,
+          customName: fresh.customName,
+          customAvatar: fresh.customAvatar,
+        },
+        profile ?? {},
+        { force }
+      );
       const patch: Partial<Account> = {};
-      if (
-        profile?.name &&
-        (force || !fresh.customName || isPlaceholderAccountName(fresh.name)) &&
-        profile.name !== fresh.name
-      ) {
-        patch.name = profile.name;
-        patch.avatarText = profile.name.slice(0, 1).toUpperCase();
+      if (decision.applyName && profile?.name) {
+        if (profile.name !== fresh.name) {
+          patch.name = profile.name;
+          patch.avatarText = profile.name.slice(0, 1).toUpperCase();
+        }
+        patch.profileNameConfidence = decision.nameConfidence;
         if (force) patch.customName = false;
       }
-      if (
-        profile?.avatarUrl &&
-        (force || !fresh.customAvatar) &&
-        profile.avatarUrl !== fresh.avatarUrl
-      ) {
-        patch.avatarUrl = profile.avatarUrl;
-        if (force) patch.customAvatar = false;
-        const extracted = extractAccentFromDataUrl(profile.avatarUrl);
-        if (extracted) {
-          patch.accentHexLight = extracted.lightHex;
-          patch.accentHexDark = extracted.darkHex;
+      if (decision.applyAvatar && profile?.avatarUrl) {
+        if (profile.avatarUrl !== fresh.avatarUrl) {
+          patch.avatarUrl = profile.avatarUrl;
+          const extracted = extractAccentFromDataUrl(profile.avatarUrl);
+          if (extracted) {
+            patch.accentHexLight = extracted.lightHex;
+            patch.accentHexDark = extracted.darkHex;
+          }
         }
+        patch.profileAvatarConfidence = decision.avatarConfidence;
+        if (force) patch.customAvatar = false;
       }
       if (profile?.scheduledTasks && platform === 'muse') {
         if (JSON.stringify(fresh.scheduledTasks ?? []) !==
@@ -850,17 +871,48 @@ export class ViewManager {
         this.store.updateAccount(accountId, patch);
       }
 
-      const haveAvatar = Boolean(profile?.avatarUrl || fresh.avatarUrl || fresh.customAvatar);
-      const haveName = Boolean(profile?.name || !isPlaceholderAccountName(fresh.name));
-      if (haveAvatar && haveName) {
+      // Report the applied-or-kept identity, never a rejected candidate
+      // (the account modal displays this result).
+      const result = {
+        name: decision.applyName
+          ? profile?.name
+          : isPlaceholderAccountName(fresh.name) ? undefined : fresh.name,
+        avatarUrl: decision.applyAvatar ? profile?.avatarUrl : fresh.avatarUrl,
+      };
+      const uncertain = Boolean(profile?.uncertain || decision.uncertain);
+      if (uncertain) {
+        // Reason codes only (no identity data): why the cache was kept.
+        console.warn(
+          '[profile-sync] uncertain, cache kept:',
+          [...(profile?.rejectedReasons ?? []), ...decision.rejected].join(', ')
+        );
+      }
+      const haveAvatar = Boolean(
+        decision.applyAvatar || fresh.avatarUrl || fresh.customAvatar
+      );
+      const haveName = Boolean(
+        decision.applyName || fresh.customName ||
+        !isPlaceholderAccountName(fresh.name)
+      );
+      if (haveAvatar && haveName && !uncertain) {
         this.lastProfileSyncAt.set(accountId, Date.now());
         this.profileSyncAttempts.delete(accountId);
         this.setProfileSyncState(accountId, 'sync_succeeded');
         this.emitSnapshot();
-        return profile;
+        return result;
       }
-      // Logged in but identity not rendered yet: backoff retry, still
-      // gated on a fresh logged_in verdict each attempt.
+      if (haveAvatar && haveName && uncertain) {
+        // Candidates were rejected / weaker than the cache and the cache
+        // was kept. That is not a successful sync: mark uncertain (the
+        // poll re-checks on the 10-minute cadence while cache is whole).
+        this.lastProfileSyncAt.set(accountId, Date.now());
+        this.profileSyncAttempts.delete(accountId);
+        this.setProfileSyncState(accountId, 'sync_uncertain');
+        this.emitSnapshot();
+        return result;
+      }
+      // Logged in but identity not rendered/validated yet: backoff retry,
+      // still gated on a fresh logged_in verdict each attempt.
       const attempts = (this.profileSyncAttempts.get(accountId) ?? 0) + 1;
       this.profileSyncAttempts.set(accountId, attempts);
       if (attempts < PROFILE_MAX_ATTEMPTS) {
@@ -868,10 +920,13 @@ export class ViewManager {
         this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force);
       } else {
         this.profileSyncAttempts.delete(accountId);
-        this.setProfileSyncState(accountId, 'sync_failed');
+        this.setProfileSyncState(
+          accountId,
+          uncertain ? 'sync_uncertain' : 'sync_failed'
+        );
       }
       this.emitSnapshot();
-      return profile;
+      return result;
     } finally {
       this.profileSyncInFlight.delete(accountId);
     }
@@ -1632,6 +1687,10 @@ export class ViewManager {
         avatarUrl: undefined,
         accentHexLight: undefined,
         accentHexDark: undefined,
+        profileAvatarConfidence: undefined,
+        profileNameConfidence: account.customName
+          ? account.profileNameConfidence
+          : undefined,
       });
     }
     const activeTab = this.getActiveTab(id);
@@ -1824,6 +1883,27 @@ export class ViewManager {
     const nextPatch: Partial<Account> = patch.url
       ? { ...patch, url: normalizeUrl(patch.url) }
       : { ...patch };
+    // Sync confidence is main-process bookkeeping, never renderer input:
+    // strip it and re-derive from what the user actually changed, so a
+    // manual avatar/name is fully protected and a reset-to-auto-sync
+    // (custom flags cleared, avatar removed) lets the next validated
+    // candidate apply.
+    delete nextPatch.profileAvatarConfidence;
+    delete nextPatch.profileNameConfidence;
+    if ('avatarUrl' in patch || 'customAvatar' in patch) {
+      const nextAvatar = 'avatarUrl' in patch ? patch.avatarUrl : prev?.avatarUrl;
+      const nextCustom = 'customAvatar' in patch
+        ? patch.customAvatar : prev?.customAvatar;
+      nextPatch.profileAvatarConfidence =
+        nextAvatar && nextCustom ? 100 : nextAvatar ? prev?.profileAvatarConfidence : undefined;
+    }
+    if ('name' in patch || 'customName' in patch) {
+      const nextCustom = 'customName' in patch ? patch.customName : prev?.customName;
+      const renamed = 'name' in patch && patch.name !== prev?.name;
+      nextPatch.profileNameConfidence = nextCustom && renamed
+        ? 100
+        : nextCustom ? prev?.profileNameConfidence : undefined;
+    }
     if (patch.avatarUrl && patch.avatarUrl !== prev?.avatarUrl) {
       const extracted = extractAccentFromDataUrl(patch.avatarUrl);
       if (extracted) {

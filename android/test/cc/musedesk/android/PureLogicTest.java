@@ -176,6 +176,162 @@ public class PureLogicTest {
         check("percent", Features18.percentOf(1, 4), 25);
         check("percent zero total", Features18.percentOf(1, 0), 0);
 
+        // ---- ProfileIdentity: avatar/name validation regression ----
+        // Screenshot regression: MD attachment icon + chat title overwrote
+        // a previously correct Muse avatar/name.
+        ProfileIdentity.Candidate md = new ProfileIdentity.Candidate();
+        md.source = "dom"; md.avatarUrl = "https://muse.ai/assets/file-icon-md.png";
+        md.alt = "MD"; md.width = 40; md.height = 40;
+        md.naturalWidth = 96; md.naturalHeight = 96; md.circular = true;
+        md.inMessage = true; md.inAttachment = true;
+        md.context = "div.markdown div.attachment img";
+        check("MD attachment icon rejected",
+                ProfileIdentity.evaluateAvatar(md).accepted, false);
+        ProfileIdentity.Candidate md2 = new ProfileIdentity.Candidate();
+        md2.source = "dom"; md2.avatarUrl = "https://cdn.example.com/icons/md.svg";
+        md2.alt = "MD"; md2.width = 48; md2.height = 48; md2.inHeader = true;
+        check("MD icon rejected even in header",
+                ProfileIdentity.evaluateAvatar(md2).accepted, false);
+        ProfileIdentity.Candidate pdf = new ProfileIdentity.Candidate();
+        pdf.source = "api-user"; pdf.avatarUrl = "https://x/report.pdf";
+        pdf.pairedIdentity = true;
+        check("PDF url rejected from api", ProfileIdentity.evaluateAvatar(pdf).accepted, false);
+        ProfileIdentity.Candidate zip = new ProfileIdentity.Candidate();
+        zip.source = "dom"; zip.avatarUrl = "https://x/a.zip?dl=1";
+        zip.alt = "archive.zip"; zip.width = 40; zip.height = 40;
+        check("ZIP rejected", ProfileIdentity.evaluateAvatar(zip).accepted, false);
+
+        // Real avatar: header, circular, avatar signal.
+        ProfileIdentity.Candidate real = new ProfileIdentity.Candidate();
+        real.source = "dom"; real.avatarUrl = "https://muse.ai/avatars/u1.png";
+        real.alt = "avatar"; real.className = "user-avatar";
+        real.width = 32; real.height = 32;
+        real.naturalWidth = 128; real.naturalHeight = 128;
+        real.circular = true; real.inHeader = true;
+        ProfileIdentity.Verdict realV = ProfileIdentity.evaluateAvatar(real);
+        check("real header avatar accepted", realV.accepted, true);
+        check("real header avatar beats legacy", realV.score > ProfileIdentity.LEGACY_CONFIDENCE, true);
+        // API user object, paired.
+        ProfileIdentity.Candidate api = new ProfileIdentity.Candidate();
+        api.source = "api-user"; api.avatarUrl = "https://x/ava.jpg";
+        api.pairedIdentity = true; api.name = "5";
+        ProfileIdentity.Verdict apiV = ProfileIdentity.evaluateAvatar(api);
+        check("api user avatar accepted", apiV.accepted, true);
+        check("api avatar high confidence", apiV.score >= 85, true);
+
+        // Weak-after-good: generic avatar-class image in page body.
+        ProfileIdentity.Candidate weak = new ProfileIdentity.Candidate();
+        weak.source = "dom"; weak.avatarUrl = "https://x/some-avatar.png";
+        weak.className = "avatar"; weak.width = 40; weak.height = 40;
+        weak.circular = true;
+        ProfileIdentity.Verdict weakV = ProfileIdentity.evaluateAvatar(weak);
+        check("weak generic avatar accepted alone", weakV.accepted, true);
+        check("weak cannot replace good api avatar",
+                ProfileIdentity.canReplace(true, apiV.score, weakV), false);
+        check("weak cannot replace legacy cache",
+                ProfileIdentity.canReplace(true, 0, weakV), false);
+        check("strong repairs legacy cache",
+                ProfileIdentity.canReplace(true, 0, realV), true);
+        check("equal confidence may refresh",
+                ProfileIdentity.canReplace(true, apiV.score, apiV), true);
+        check("any accepted fills empty cache",
+                ProfileIdentity.canReplace(false, 0, weakV), true);
+        check("legacy effective confidence",
+                ProfileIdentity.effectiveExistingConfidence(true, 0),
+                ProfileIdentity.LEGACY_CONFIDENCE);
+
+        // Placeholder / tiny / non-square / message / conversation list.
+        ProfileIdentity.Candidate ph = new ProfileIdentity.Candidate();
+        ph.source = "dom"; ph.avatarUrl = "https://x/default-avatar.png";
+        ph.width = 40; ph.height = 40; ph.inHeader = true; ph.circular = true;
+        check("placeholder rejected", ProfileIdentity.evaluateAvatar(ph).accepted, false);
+        ProfileIdentity.Candidate tiny = new ProfileIdentity.Candidate();
+        tiny.source = "dom"; tiny.avatarUrl = "https://x/avatar.png";
+        tiny.alt = "avatar"; tiny.width = 12; tiny.height = 12; tiny.inHeader = true;
+        check("tiny rejected", ProfileIdentity.evaluateAvatar(tiny).accepted, false);
+        ProfileIdentity.Candidate tinyNat = new ProfileIdentity.Candidate();
+        tinyNat.source = "api-user"; tinyNat.avatarUrl = "https://x/avatar.png";
+        tinyNat.naturalWidth = 16; tinyNat.naturalHeight = 16; tinyNat.pairedIdentity = true;
+        check("tiny natural rejected", ProfileIdentity.evaluateAvatar(tinyNat).accepted, false);
+        ProfileIdentity.Candidate wide = new ProfileIdentity.Candidate();
+        wide.source = "dom"; wide.avatarUrl = "https://x/avatar-banner.png";
+        wide.alt = "avatar"; wide.width = 160; wide.height = 40; wide.inHeader = true;
+        check("non-square rejected", ProfileIdentity.evaluateAvatar(wide).accepted, false);
+        ProfileIdentity.Candidate inMsg = new ProfileIdentity.Candidate();
+        inMsg.source = "dom"; inMsg.avatarUrl = "https://x/avatar.png";
+        inMsg.alt = "avatar"; inMsg.width = 40; inMsg.height = 40;
+        inMsg.circular = true; inMsg.inMessage = true;
+        check("message-content image rejected",
+                ProfileIdentity.evaluateAvatar(inMsg).accepted, false);
+        ProfileIdentity.Candidate inConv = new ProfileIdentity.Candidate();
+        inConv.source = "dom"; inConv.avatarUrl = "https://x/avatar.png";
+        inConv.alt = "avatar"; inConv.width = 40; inConv.height = 40;
+        inConv.inConversationList = true;
+        check("conversation-list image rejected",
+                ProfileIdentity.evaluateAvatar(inConv).accepted, false);
+        ProfileIdentity.Candidate og = new ProfileIdentity.Candidate();
+        og.source = "og-image"; og.avatarUrl = "https://x/share.png";
+        check("og-image rejected", ProfileIdentity.evaluateAvatar(og).accepted, false);
+        ProfileIdentity.Candidate perf = new ProfileIdentity.Candidate();
+        perf.source = "performance"; perf.avatarUrl = "https://x/user-avatar.png";
+        ProfileIdentity.Verdict perfV = ProfileIdentity.evaluateAvatar(perf);
+        check("performance avatar low-confidence accepted", perfV.accepted, true);
+        check("performance cannot replace legacy",
+                ProfileIdentity.canReplace(true, 0, perfV), false);
+        check("bitmap tiny rejected", ProfileIdentity.bitmapRejectReason(16, 16) != null, true);
+        check("bitmap banner rejected", ProfileIdentity.bitmapRejectReason(400, 100) != null, true);
+        check("bitmap square ok", ProfileIdentity.bitmapRejectReason(128, 128), null);
+
+        // Names: chat title must never become the account name.
+        java.util.List<String> titles = java.util.Arrays.asList(
+                "聊天页加载反馈", "Muse", "新对话");
+        ProfileIdentity.NameCandidate chatTitle = new ProfileIdentity.NameCandidate();
+        chatTitle.name = "聊天页加载反馈"; chatTitle.source = "dom-nearby";
+        check("chat title nearby-text rejected",
+                ProfileIdentity.evaluateName(chatTitle, titles).accepted, false);
+        ProfileIdentity.NameCandidate titleAsCard = new ProfileIdentity.NameCandidate();
+        titleAsCard.name = "聊天页加载反馈"; titleAsCard.source = "status-card";
+        check("chat title rejected vs page titles",
+                ProfileIdentity.evaluateName(titleAsCard, titles).accepted, false);
+        ProfileIdentity.NameCandidate heading = new ProfileIdentity.NameCandidate();
+        heading.name = "如何学习英语"; heading.source = "heading";
+        check("heading name rejected",
+                ProfileIdentity.evaluateName(heading, titles).accepted, false);
+        ProfileIdentity.NameCandidate realName = new ProfileIdentity.NameCandidate();
+        realName.name = "5"; realName.source = "api-user";
+        realName.pairedIdentity = true; realName.nameKind = "display";
+        ProfileIdentity.Verdict realNameV = ProfileIdentity.evaluateName(realName, titles);
+        check("real api name accepted", realNameV.accepted, true);
+        check("real name repairs legacy chat title",
+                ProfileIdentity.canReplace(true, 0, realNameV), true);
+        ProfileIdentity.NameCandidate headerName = new ProfileIdentity.NameCandidate();
+        headerName.name = "小明"; headerName.source = "dom-header-name";
+        check("header name beats legacy",
+                ProfileIdentity.canReplace(true, 0,
+                        ProfileIdentity.evaluateName(headerName, titles)), true);
+        ProfileIdentity.NameCandidate weakName = new ProfileIdentity.NameCandidate();
+        weakName.name = "alice_01"; weakName.source = "api-user";
+        weakName.nameKind = "username";
+        check("username cannot replace good display name",
+                ProfileIdentity.canReplace(true, realNameV.score,
+                        ProfileIdentity.evaluateName(weakName, titles)), false);
+        ProfileIdentity.NameCandidate emailName = new ProfileIdentity.NameCandidate();
+        emailName.name = "a@example.com"; emailName.source = "api-user";
+        check("email name rejected",
+                ProfileIdentity.evaluateName(emailName, titles).accepted, false);
+        ProfileIdentity.NameCandidate genericName = new ProfileIdentity.NameCandidate();
+        genericName.name = "设置"; genericName.source = "dom-profile-card";
+        check("generic name rejected",
+                ProfileIdentity.evaluateName(genericName, titles).accepted, false);
+        ProfileIdentity.NameCandidate sentenceName = new ProfileIdentity.NameCandidate();
+        sentenceName.name = "请帮我写一首诗，谢谢。"; sentenceName.source = "api-user";
+        check("sentence name rejected",
+                ProfileIdentity.evaluateName(sentenceName, titles).accepted, false);
+        ProfileIdentity.NameCandidate fileName = new ProfileIdentity.NameCandidate();
+        fileName.name = "报告.md"; fileName.source = "api-user";
+        check("filename name rejected",
+                ProfileIdentity.evaluateName(fileName, titles).accepted, false);
+
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }

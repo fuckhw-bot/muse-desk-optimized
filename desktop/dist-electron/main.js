@@ -1202,6 +1202,8 @@ var ConfigStore = class {
         scheduledTasks: Array.isArray(item.scheduledTasks) ? item.scheduledTasks : void 0,
         customName: Boolean(item.customName),
         customAvatar: Boolean(item.customAvatar),
+        profileNameConfidence: typeof item.profileNameConfidence === "number" && Number.isFinite(item.profileNameConfidence) ? Math.max(0, Math.min(100, item.profileNameConfidence)) : void 0,
+        profileAvatarConfidence: typeof item.profileAvatarConfidence === "number" && Number.isFinite(item.profileAvatarConfidence) ? Math.max(0, Math.min(100, item.profileAvatarConfidence)) : void 0,
         note: typeof item.note === "string" ? item.note : "",
         pinned: Boolean(item.pinned),
         proxyUrl: typeof item.proxyUrl === "string" ? item.proxyUrl : "",
@@ -1697,6 +1699,7 @@ function nextProfileSyncState(state, event) {
     case "unknown":
     case "not_logged_in":
     case "synced":
+    case "sync_uncertain":
     case "sync_failed":
       return event === "check_started" ? "checking" : state;
     case "checking":
@@ -1705,6 +1708,7 @@ function nextProfileSyncState(state, event) {
       return state;
     case "logged_in_syncing":
       if (event === "sync_succeeded") return "synced";
+      if (event === "sync_uncertain") return "sync_uncertain";
       if (event === "sync_failed") return "sync_failed";
       if (event === "check_started") return "checking";
       return state;
@@ -1724,6 +1728,264 @@ function profileRetryDelayMs(attempt) {
 function isHookValueFresh(collectedAt, lastNotLoggedInAt) {
   if (!collectedAt) return lastNotLoggedInAt === 0;
   return collectedAt >= lastNotLoggedInAt;
+}
+
+// src/lib/profileValidation.ts
+var AVATAR_MIN_CONFIDENCE = 60;
+var NAME_MIN_CONFIDENCE = 55;
+var LEGACY_CONFIDENCE = 75;
+var FILE_EXTS = "md|markdown|pdf|docx?|xlsx?|pptx?|zip|rar|7z|tar|gz|txt|csv|tsv|json|xml|html?|rtf|odt|ods|odp|epub|mp3|mp4|wav|mov|avi|apk|exe|dmg|iso|log|ya?ml|toml|ini|png|jpe?g|gif|webp|svg|bmp|tiff?";
+var FILENAME_RE = new RegExp(
+  `[^\\s/\\\\]+\\.(${FILE_EXTS})(?=$|[\\s"')\\]]|[?#])`,
+  "i"
+);
+var FILE_GLYPH_BASENAME_RE = new RegExp(
+  `(^|/)(icon[-_])?(${FILE_EXTS})([-_]icon)?\\.(svg|png|webp|jpe?g|gif)([?#]|$)|[-_](${FILE_EXTS})[-_]icon\\.(svg|png|webp|jpe?g|gif)([?#]|$)`,
+  "i"
+);
+var FILE_SIGNAL_RE = /(^|[-_ /])(file|attachment|document|mime)[-_ ]?(icon|type|thumb|thumbnail|preview|card|glyph)|attachment/i;
+var FILE_LABEL_RE = new RegExp(
+  `^(${FILE_EXTS})(\\s+(file|icon|document|\u6587\u4EF6|\u56FE\u6807))?$`,
+  "i"
+);
+function urlPath(src) {
+  try {
+    return decodeURIComponent(new URL(src).pathname);
+  } catch {
+    return src.split(/[?#]/)[0];
+  }
+}
+function isFileOrAttachmentSignal(c) {
+  const labels = [c.alt, c.ariaLabel, c.title].filter(Boolean);
+  for (const label of labels) {
+    const t = label.trim();
+    if (FILE_LABEL_RE.test(t)) return true;
+    if (FILENAME_RE.test(t)) return true;
+    if (/附件|attachment/i.test(t)) return true;
+  }
+  const meta = `${c.className ?? ""} ${c.testId ?? ""}`;
+  if (FILE_SIGNAL_RE.test(meta)) return true;
+  if (c.contextText) {
+    if (FILENAME_RE.test(c.contextText)) return true;
+    if (/附件|attachment/i.test(c.contextText)) return true;
+  }
+  if (c.src) {
+    const path5 = urlPath(c.src);
+    if (FILE_GLYPH_BASENAME_RE.test(path5)) return true;
+    if (/\/(attachments?|file[-_]?icons?|mime[-_]?types?)\//i.test(path5)) return true;
+    if (new RegExp(`\\.(${FILE_EXTS.replace(/\|png.*$/, "")})([?#]|$)`, "i").test(path5)) {
+      return true;
+    }
+  }
+  return false;
+}
+var PLACEHOLDER_RE = /placeholder|default[-_/ ]?(avatar|profile|user|pic)|generic[-_/ ]?avatar|no[-_ ]?avatar|blank[-_ ]?(avatar|profile)|anonymous|guest[-_ ]?(avatar|user)|silhouette|person[-_ ]?(outline|circle)|account[-_ ]?circle|avatar[-_ ]?placeholder|empty[-_ ]?avatar|unlogged|not[-_ ]?logged/i;
+var BRAND_RE = /favicon|brand[-_ ]?logo|site[-_ ]?logo|wordmark|qr[-_ ]?code|qrcode|(^|[-_ /])logo([-_ /.]|$)|emoji|sticker/i;
+var PROFILE_SIGNAL_RE = /avatar|profile|portrait|headshot|user[-_ ]?(pic|photo|image|menu)|account[-_ ]?(pic|photo|image|menu|button)|google account/i;
+function hasProfileSignal(c) {
+  const sig = `${c.alt ?? ""} ${c.ariaLabel ?? ""} ${c.title ?? ""} ${c.className ?? ""} ${c.testId ?? ""} ${c.src ? urlPath(c.src) : ""}`;
+  return PROFILE_SIGNAL_RE.test(sig);
+}
+function reject(reason) {
+  return { accepted: false, confidence: 0, reasons: [reason], rejectReason: reason };
+}
+function validateAvatarImageDimensions(width, height) {
+  if (!width || !height) return reject("empty-image");
+  if (Math.min(width, height) < 24) return reject("tiny-image");
+  const ratio = width / height;
+  if (ratio < 0.7 || ratio > 1.43) return reject("non-square-image");
+  return { accepted: true, confidence: 0, reasons: ["dimensions-ok"] };
+}
+var AVATAR_SOURCE_BASE = {
+  "api-hook": 78,
+  "profile-card": 72,
+  "user-menu": 72,
+  header: 58,
+  "sidebar-footer": 56,
+  "generic-chrome": 42,
+  unknown: 25
+};
+function scoreAvatarCandidate(c) {
+  if (c.inMessageContent) return reject("message-content");
+  if (c.inAttachment) return reject("attachment-context");
+  if (c.inConversationList) return reject("conversation-list");
+  if (isFileOrAttachmentSignal(c)) return reject("file-or-attachment-icon");
+  const meta = `${c.alt ?? ""} ${c.ariaLabel ?? ""} ${c.title ?? ""} ${c.className ?? ""} ${c.testId ?? ""} ${c.src ? urlPath(c.src) : ""}`;
+  if (PLACEHOLDER_RE.test(meta)) return reject("placeholder-avatar");
+  if (BRAND_RE.test(meta)) return reject("brand-or-logo");
+  const src = (c.src ?? "").trim();
+  if (!src && !c.hasCapture) return reject("no-image-source");
+  if (/^data:image\/svg\+xml/i.test(src)) return reject("svg-glyph");
+  const isSvg = /\.svg([?#]|$)/i.test(src);
+  const profileSignal = hasProfileSignal(c);
+  if (isSvg && !profileSignal && c.source !== "api-hook") return reject("svg-glyph");
+  if (c.width !== void 0 && c.height !== void 0) {
+    if (c.width <= 0 || c.height <= 0) return reject("not-rendered");
+    if (Math.min(c.width, c.height) < 24) return reject("tiny-image");
+    if (Math.max(c.width, c.height) > 320) return reject("oversized-image");
+    const ratio = c.width / c.height;
+    if (ratio < 0.8 || ratio > 1.25) return reject("non-square-image");
+  }
+  if (c.naturalWidth !== void 0 && c.naturalHeight !== void 0 && c.naturalWidth > 0 && c.naturalHeight > 0) {
+    const dims = validateAvatarImageDimensions(c.naturalWidth, c.naturalHeight);
+    if (!dims.accepted) return dims;
+  }
+  const reasons = [`source:${c.source}`];
+  let score = AVATAR_SOURCE_BASE[c.source] ?? 25;
+  if (profileSignal) {
+    score += 18;
+    reasons.push("profile-signal");
+  }
+  if (c.circular) {
+    score += 10;
+    reasons.push("circular");
+  }
+  if (c.inChrome) {
+    score += 8;
+    reasons.push("chrome");
+  }
+  if (c.inSidebar && c.source === "generic-chrome") {
+    score -= 8;
+    reasons.push("generic-sidebar");
+  }
+  if (c.width !== void 0 && c.height !== void 0) {
+    const ratio = c.width / c.height;
+    if (ratio >= 0.92 && ratio <= 1.08) {
+      score += 6;
+      reasons.push("square");
+    }
+    const size = Math.min(c.width, c.height);
+    if (size >= 28 && size <= 160) score += 4;
+    else if (size > 160) score -= 6;
+  }
+  if (isSvg) {
+    score -= 25;
+    reasons.push("svg-penalty");
+  }
+  let confidence = Math.max(0, Math.min(98, Math.round(score)));
+  if (c.source === "generic-chrome") {
+    confidence = Math.min(confidence, 69);
+    reasons.push("generic-cap");
+  }
+  if (confidence < AVATAR_MIN_CONFIDENCE) {
+    return {
+      accepted: false,
+      confidence,
+      reasons,
+      rejectReason: "low-confidence"
+    };
+  }
+  return { accepted: true, confidence, reasons };
+}
+var NAME_SOURCE_BASE = {
+  "api-display-name": 88,
+  "profile-card": 84,
+  "user-menu-label": 78,
+  "near-avatar": 62,
+  "generic-label": 44
+};
+var UI_LABEL_RE = /^(muse|muse\s*ai|hark|chatgpt|claude|gemini|grok|perplexity|copilot|poe|deepseek|doubao|kimi|home|settings|profile|account|login|sign\s*in|sign\s*up|register|welcome|chat|new\s*chat|history|search|menu|connected|disconnected|connecting|online|offline|已连接|未连接|连接中|在线|离线|聊天|新对话|新建对话|历史记录|对话记录|搜索|菜单|通话|邀请|消息|登录|注册|首页|设置|个人中心|账号|我的|整理邮件|写一封邮件|总结文档|翻译|润色|avatar|user avatar|profile picture|profile image|头像|用户头像|pro|plus|free|premium|升级|开通会员|免费版|专业版|分享|收藏|复制|编辑|删除|更多|返回|关闭|取消|确认|保存|发送|停止|重新生成|退出登录|帮助|关于|版本|会员|积分|余额|查看主页|编辑资料|个人主页|share|copy|edit|delete|more|back|close|cancel|save|send|stop|regenerate|log out|sign out|help|豆包|千问|文心|元宝|星火|海螺|阶跃)$/i;
+var UI_PHRASE_RE = /加载|反馈|页面|标题|对话记录|历史记录|新对话|新建对话|聊天页|消息列表|未读消息|正在|请稍候|点击|查看全部|loading|feedback|new chat|chat history|conversation|please wait|click to/i;
+var SENTENCE_PUNCT_RE = /[，。！？!?；;：:、…]/;
+function cleanDisplayName(raw) {
+  return (raw ?? "").replace(/\s+/g, " ").trim();
+}
+function validateDisplayName(raw, source) {
+  const name = cleanDisplayName(raw);
+  const fail = (reason) => ({ ...reject(reason), name });
+  const base = NAME_SOURCE_BASE[source];
+  if (base === void 0) return fail(`name-source:${source}`);
+  if (!name) return fail("empty-name");
+  const cjk = (name.match(/[\u3400-\u9fff\uf900-\ufaff]/g) ?? []).length;
+  if (name.length > 32) return fail("name-too-long");
+  if (cjk >= 4 && name.length > 16) return fail("name-too-long");
+  if (name.split(" ").length > 4) return fail("sentence-like-name");
+  if (SENTENCE_PUNCT_RE.test(name)) return fail("sentence-like-name");
+  if (/^https?:\/\//i.test(name) || /@/.test(name)) return fail("url-or-email-name");
+  if (FILENAME_RE.test(name)) return fail("filename-name");
+  if (UI_LABEL_RE.test(name) || UI_PHRASE_RE.test(name)) return fail("ui-label-name");
+  if (/[<>{}[\]|\\]/.test(name)) return fail("bad-charset-name");
+  if (!/[\p{L}\p{N}]/u.test(name)) return fail("bad-charset-name");
+  if (/^\d{7,}$/.test(name)) return fail("numeric-id-name");
+  const symbols = (name.match(/[^\p{L}\p{N}\s\-_·.']/gu) ?? []).length;
+  if (symbols > Math.max(1, name.length / 3)) return fail("bad-charset-name");
+  let confidence = base;
+  const reasons = [`source:${source}`];
+  if (name.length >= 2 && name.length <= 16) {
+    confidence += 4;
+    reasons.push("name-length-ok");
+  }
+  confidence = Math.max(0, Math.min(96, confidence));
+  if (confidence < NAME_MIN_CONFIDENCE) {
+    return { accepted: false, confidence, reasons, rejectReason: "low-confidence", name };
+  }
+  return { accepted: true, confidence, reasons, name };
+}
+function effectiveConfidence(stored, hasValue, isCustom, force) {
+  if (isCustom) return force ? 0 : 100;
+  if (!hasValue) return 0;
+  if (typeof stored === "number" && Number.isFinite(stored)) {
+    return Math.max(0, Math.min(100, stored));
+  }
+  return LEGACY_CONFIDENCE;
+}
+function decideProfileUpdate(existing, candidate, opts = {}) {
+  const rejected = [];
+  let uncertain = false;
+  const decision = {
+    applyName: false,
+    applyAvatar: false,
+    uncertain: false,
+    rejected
+  };
+  if (candidate.name) {
+    const conf = candidate.nameConfidence ?? 0;
+    if (existing.customName && !opts.force) {
+      rejected.push("name:custom-protected");
+    } else if (conf < NAME_MIN_CONFIDENCE) {
+      rejected.push("name:low-confidence");
+      uncertain = true;
+    } else {
+      const existingConf = effectiveConfidence(
+        existing.nameConfidence,
+        Boolean(existing.name) && !existing.nameIsPlaceholder,
+        Boolean(existing.customName),
+        Boolean(opts.force)
+      );
+      if (existing.name && !existing.nameIsPlaceholder && conf < existingConf) {
+        rejected.push(`name:weaker-than-cache(${conf}<${existingConf})`);
+        uncertain = true;
+      } else {
+        decision.applyName = true;
+        decision.nameConfidence = conf;
+      }
+    }
+  }
+  if (candidate.avatarUrl) {
+    const conf = candidate.avatarConfidence ?? 0;
+    if (existing.customAvatar && !opts.force) {
+      rejected.push("avatar:custom-protected");
+    } else if (conf < AVATAR_MIN_CONFIDENCE) {
+      rejected.push("avatar:low-confidence");
+      uncertain = true;
+    } else {
+      const existingConf = effectiveConfidence(
+        existing.avatarConfidence,
+        Boolean(existing.avatarUrl),
+        Boolean(existing.customAvatar),
+        Boolean(opts.force)
+      );
+      if (existing.avatarUrl && conf < existingConf) {
+        rejected.push(`avatar:weaker-than-cache(${conf}<${existingConf})`);
+        uncertain = true;
+      } else {
+        decision.applyAvatar = true;
+        decision.avatarConfidence = conf;
+      }
+    }
+  }
+  decision.uncertain = uncertain;
+  return decision;
 }
 
 // electron/colorExtract.ts
@@ -2000,29 +2262,19 @@ ${ext.description}`,
 
 // electron/profileSync.ts
 var import_electron7 = require("electron");
+
+// src/lib/profileExtract.ts
 var EXTRACT_PROFILE_SCRIPT = `(() => {
-  const BAD_NAME_RE = /^(muse|muse\\s*ai|musedam|home|settings|profile|account|login|sign\\s*in|sign\\s*up|register|welcome|chat|new\\s*chat|connected|disconnected|connecting|online|offline|\u5DF2\u8FDE\u63A5|\u672A\u8FDE\u63A5|\u8FDE\u63A5\u4E2D|\u5728\u7EBF|\u79BB\u7EBF|\u804A\u5929|\u901A\u8BDD|\u9080\u8BF7|\u6D88\u606F|\u767B\u5F55|\u6CE8\u518C|\u9996\u9875|\u8BBE\u7F6E|\u4E2A\u4EBA\u4E2D\u5FC3|\u8D26\u53F7|\u6211\u7684|\u6574\u7406\u90AE\u4EF6|\u5199\u4E00\u5C01\u90AE\u4EF6|\u603B\u7ED3\u6587\u6863|\u7FFB\u8BD1|\u6DA6\u8272)$/i;
-  const SLOGAN_RE = /^(muse[\\s,\uFF0C\\-\xB7:\uFF1A]|.*\u52A9\u4F60\u529E\u59A5|.*personal\\s*ai)/i;
+  const CLEAN = (s) => (s || '').replace(/\\s+/g, ' ').trim();
   const STATUS_RE = /^(\u5DF2\u8FDE\u63A5|\u672A\u8FDE\u63A5|\u8FDE\u63A5\u4E2D|\u5728\u7EBF|\u79BB\u7EBF|Connected|Disconnected|Connecting|Online|Offline)$/i;
 
-  const CLEAN = (s) => (s || '').replace(/\\s+/g, ' ').trim();
-  const isValidName = (s) => {
-    const t = CLEAN(s);
-    if (!t || t.length < 1 || t.length > 28) return false;
-    if (BAD_NAME_RE.test(t) || SLOGAN_RE.test(t)) return false;
-    if (/[\uFF0C\u3002\uFF01\uFF1F!?]/.test(t)) return false;
-    if (/^https?:\\/\\//i.test(t)) return false;
-    if (/^\\d+$/.test(t)) return false;
-    return true;
-  };
-
-  // API-JSON hook (document-start preload) only COLLECTS identity; it is
-  // read here, and the caller applies it only after login is confirmed
-  // and the value is fresher than the last not-logged-in verdict.
+  // API-JSON hook (document-start preload) only COLLECTS identity; the
+  // caller validates it and applies it only after login is confirmed and
+  // the value is fresher than the last not-logged-in verdict.
   const hook = {};
   try {
-    if (window.__aiproAvatar) hook.hookAvatarSrc = window.__aiproAvatar;
-    if (window.__aiproName && isValidName(window.__aiproName)) hook.hookName = window.__aiproName;
+    if (window.__aiproAvatar) hook.hookAvatarSrc = String(window.__aiproAvatar).slice(0, 2048);
+    if (window.__aiproName) hook.hookName = String(window.__aiproName).slice(0, 80);
     if (window.__aiproIdentityAt) hook.hookCollectedAt = window.__aiproIdentityAt;
   } catch {}
 
@@ -2062,6 +2314,87 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
     }
   };
 
+  const resolveSrc = (el) => {
+    const tag = el.tagName.toLowerCase();
+    let raw = '';
+    if (tag === 'img') raw = el.currentSrc || el.getAttribute('src') || '';
+    else if (tag !== 'canvas' && tag !== 'video') raw = getBgImageUrl(el);
+    if (!raw) return '';
+    try {
+      return new URL(raw, window.location.href).href;
+    } catch {
+      return raw;
+    }
+  };
+
+  // ---- context classification (the signals the validator judges) ----
+  const MESSAGE_SEL = 'article, [role="article"], [data-message-author-role], ' +
+    '[data-testid*="message" i], [class*="markdown" i], ' +
+    '[class*="message-content" i], [class*="message-body" i], ' +
+    '[class*="chat-message" i], [class*="msg-bubble" i], [class*="bubble" i]';
+  // NB: bare [class*="file-card"] would also match "profile-card".
+  const ATTACHMENT_SEL = '[class*="attachment" i], [data-testid*="attachment" i], ' +
+    '[class^="file-card" i], [class*=" file-card" i], [class*="-file-card" i], ' +
+    '[class^="file-item" i], [class*=" file-item" i], [class*="-file-item" i], ' +
+    '[class*="upload-item" i], ' +
+    '[aria-label*="\u9644\u4EF6"], [aria-label*="attachment" i]';
+  const CONVERSATION_SEL = 'a[href*="/chat/"], a[href*="/c/"], a[href*="/app/"], ' +
+    'a[href*="/conversation"], [data-testid*="conversation" i], ' +
+    '[class*="conversation-item" i], [class*="chat-item" i], ' +
+    '[class*="history-item" i], [class*="thread-item" i], [class*="session-item" i]';
+  const USER_MENU_SEL = 'button[aria-label*="account" i], button[aria-label*="profile" i], ' +
+    '[aria-label*="user menu" i], [aria-label*="\u4E2A\u4EBA\u4E2D\u5FC3"], [aria-label*="\u6211\u7684\u8D26\u53F7"], ' +
+    '[aria-label*="\u8D26\u53F7\u8BBE\u7F6E"], [data-testid*="user-menu" i], ' +
+    '[data-testid*="profile-button" i], [data-testid*="accounts-profile" i], ' +
+    '[class*="user-menu" i], [class*="profile-button" i]';
+
+  const contextFlags = (el) => ({
+    inMessageContent: Boolean(el.closest(MESSAGE_SEL)),
+    inAttachment: Boolean(el.closest(ATTACHMENT_SEL)),
+    inConversationList: Boolean(el.closest(CONVERSATION_SEL)),
+    inChrome: Boolean(el.closest('header, nav')),
+    inSidebar: Boolean(el.closest('aside, nav')),
+  });
+  const isBadNameContext = (el) =>
+    Boolean(el.closest('h1, h2, h3, h4, h5, h6, [role="heading"], a')) ||
+    Boolean(el.closest(MESSAGE_SEL)) ||
+    Boolean(el.closest(ATTACHMENT_SEL)) ||
+    Boolean(el.closest(CONVERSATION_SEL));
+
+  const pageTitle = CLEAN(document.title || '');
+  const looksLikePageTitle = (text) => {
+    if (!pageTitle || !text) return false;
+    if (text === pageTitle) return true;
+    // Chat pages title themselves "<chat title> - <platform>".
+    const head = pageTitle.split(/\\s+[-|\xB7\u2014]\\s+/)[0];
+    return head.length >= 4 && text === head;
+  };
+
+  const classifySource = (el, rect, hint) => {
+    if (hint) return hint;
+    if (el.closest(USER_MENU_SEL)) return 'user-menu';
+    const sig = ((el.alt || '') + ' ' + (el.className || '') + ' ' +
+      (el.getAttribute('aria-label') || '')).toLowerCase();
+    const profileish = /avatar|profile|portrait|headshot/.test(sig);
+    if (el.closest('header') || (rect.top < 80 && profileish)) return 'header';
+    if (el.closest('aside, nav')) {
+      const nearBottom = rect.bottom >= window.innerHeight - 140;
+      const footerish = Boolean(el.closest(
+        '[class*="user" i], [class*="profile" i], [class*="account" i], [class*="footer" i]'
+      ));
+      if (nearBottom || footerish) return 'sidebar-footer';
+    }
+    return 'generic-chrome';
+  };
+
+  const rowContextText = (el) => {
+    const row = el.closest('a, button, [role="button"], li') || el.parentElement;
+    if (!row) return '';
+    const r = row.getBoundingClientRect();
+    if (r.height > 96) return '';
+    return CLEAN(row.textContent || '').slice(0, 160);
+  };
+
   const toRectObj = (r) => ({
     x: Math.max(0, Math.round(r.left)),
     y: Math.max(0, Math.round(r.top)),
@@ -2075,10 +2408,6 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
     if (tag === 'img') {
       const rawSrc = el.currentSrc || el.getAttribute('src') || '';
       if (!rawSrc || rawSrc.startsWith('data:image/svg+xml')) return { avatarRect };
-      let resolvedSrc = rawSrc;
-      try {
-        resolvedSrc = new URL(rawSrc, window.location.href).href;
-      } catch {}
       if (el.complete && el.naturalWidth > 0) {
         try {
           const canvas = document.createElement('canvas');
@@ -2093,10 +2422,10 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
             return { avatarDataUrl: canvas.toDataURL('image/jpeg', 0.9), avatarRect };
           }
         } catch {
-          // Cross-origin tainted canvas: fall back to main-process fetch or capturePage
+          // Cross-origin tainted canvas: main process fetches src / captures rect
         }
       }
-      return { avatarSrc: resolvedSrc, avatarRect };
+      return { avatarRect };
     }
     if (tag === 'canvas' || tag === 'video') {
       try {
@@ -2118,32 +2447,68 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
       } catch {}
       return { avatarRect };
     }
-    const bgUrl = getBgImageUrl(el);
-    if (bgUrl && !bgUrl.startsWith('data:image/svg+xml')) {
-      return { avatarSrc: bgUrl, avatarRect };
-    }
     return { avatarRect };
   };
 
-  const getMediaCandidates = (root, minSize = 40, maxSize = 280) => {
+  // ---- candidate collection ----
+  const avatarCandidates = [];
+  const seenMedia = new Set();
+  const nameCandidates = [];
+  const seenNames = new Set();
+
+  const addNameCandidate = (text, source, el) => {
+    const t = CLEAN(text);
+    if (!t || t.length > 40) return;
+    if (el && isBadNameContext(el)) return;
+    if (looksLikePageTitle(t)) return;
+    const key = source + ':' + t;
+    if (seenNames.has(key)) return;
+    seenNames.add(key);
+    nameCandidates.push({ text: t, source });
+  };
+
+  const addAvatarCandidate = (el, hint) => {
+    if (!el || seenMedia.has(el) || !isVisibleEl(el)) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < 20 || r.height < 20 || r.width > 320 || r.height > 320) return null;
+    const ratio = r.width / r.height;
+    if (ratio < 0.65 || ratio > 1.55) return null;
+    seenMedia.add(el);
+    const tag = el.tagName.toLowerCase();
+    const flags = contextFlags(el);
+    const candidate = {
+      el,
+      rect: r,
+      source: classifySource(el, r, hint),
+      src: resolveSrc(el),
+      alt: CLEAN(el.alt || ''),
+      ariaLabel: CLEAN(el.getAttribute('aria-label') || ''),
+      title: CLEAN(el.getAttribute('title') || ''),
+      className: typeof el.className === 'string' ? el.className.slice(0, 200) : '',
+      testId: el.getAttribute('data-testid') || '',
+      contextText: rowContextText(el),
+      width: Math.round(r.width),
+      height: Math.round(r.height),
+      naturalWidth: tag === 'img' ? el.naturalWidth || undefined : undefined,
+      naturalHeight: tag === 'img' ? el.naturalHeight || undefined : undefined,
+      circular: hasCircularRadius(el, r.width, r.height),
+      hasCapture: tag === 'canvas' || tag === 'video',
+      ...flags,
+    };
+    avatarCandidates.push(candidate);
+    return candidate;
+  };
+
+  const collectMedia = (root, hint) => {
     const out = [];
     const nodes = root.querySelectorAll('img, canvas, video, [style*="background-image"]');
     for (const el of nodes) {
-      if (!isVisibleEl(el)) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width < minSize || r.height < minSize || r.width > maxSize || r.height > maxSize) continue;
-      const ratio = r.width / r.height;
-      if (ratio < 0.7 || ratio > 1.4) continue;
-      const sig = ((el.alt || '') + ' ' + (el.className || '') + ' ' + (el.getAttribute('src') || '')).toLowerCase();
-      if (/favicon|brand-logo|site-logo|wordmark|qr-code|qrcode/i.test(sig)) continue;
-      const circular = hasCircularRadius(el, r.width, r.height);
-      const area = r.width * r.height;
-      out.push({ el, rect: r, circular, area });
+      const c = addAvatarCandidate(el, hint);
+      if (c) out.push(c);
     }
     return out;
   };
 
-  // Enumerate all visible text nodes via TreeWalker (handles siblings like <svg> + "\u5DF2\u8FDE\u63A5")
   const collectTextNodes = (root) => {
     const items = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -2164,7 +2529,7 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
 
   const allTextNodes = collectTextNodes(document.body);
 
-  // Extract scheduled tasks from right-hand panel ("2\u9879\u9884\u5B9A\u4EFB\u52A1" / "Scheduled tasks")
+  // Scheduled tasks from the Muse right-hand panel (unchanged behaviour).
   let scheduledTasks = undefined;
   try {
     const taskHeader = allTextNodes.find((n) =>
@@ -2186,14 +2551,11 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
               !/^(\u67E5\u770B\u6240\u6709\u9884\u5B9A\u4EFB\u52A1|\u4ECA\u5929|\u6628\u5929|Today|Yesterday)$/i.test(n.text)
           )
           .sort((a, b) => a.rect.top - b.rect.top);
-
-        // Stop if we hit "\u67E5\u770B\u6240\u6709\u9884\u5B9A\u4EFB\u52A1" or "\u4ECA\u5929"
         const stopNode = collectTextNodes(panel).find((n) =>
           /^(\u67E5\u770B\u6240\u6709\u9884\u5B9A\u4EFB\u52A1|\u4ECA\u5929|Today)$/i.test(n.text)
         );
         const maxTop = stopNode ? stopNode.rect.top - 2 : taskHeader.rect.bottom + 320;
         const scoped = sectionTexts.filter((n) => n.rect.top < maxTop);
-
         const tasks = [];
         let current = null;
         for (const item of scoped) {
@@ -2214,149 +2576,203 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
     }
   } catch {}
 
-  // Layout A: Wide right profile panel anchored by status text ("\u5DF2\u8FDE\u63A5" / "Connected" etc.)
-  for (const item of allTextNodes) {
-    if (!STATUS_RE.test(item.text)) continue;
-    let card = item.el.parentElement;
-    for (let depth = 0; depth < 6 && card; depth++) {
-      const cr = card.getBoundingClientRect();
-      if (cr.width <= 560 && cr.height <= 520) {
-        const media = getMediaCandidates(card, 44, 260)
-          .filter((m) => m.rect.bottom <= item.rect.top + 12)
-          .sort((a, b) => (b.circular ? 1 : 0) - (a.circular ? 1 : 0) || b.area - a.area);
-
-        if (media.length > 0) {
-          const bestAvatar = media[0];
-          const captured = captureMedia(bestAvatar.el, bestAvatar.rect);
-
-          const cardTexts = collectTextNodes(card)
-            .filter(
-              (n) =>
-                n.rect.top >= bestAvatar.rect.bottom - 8 &&
-                n.rect.bottom <= item.rect.top + 6 &&
-                isValidName(n.text)
-            )
-            .sort((a, b) => a.rect.top - b.rect.top);
-
-          const matchedName = cardTexts[0]?.text || '';
-          if (captured || matchedName || scheduledTasks) {
-            return {
-              name: matchedName || undefined,
-              scheduledTasks,
-              ...hook,
-              ...(captured || {}),
-            };
+  // Layout A: Muse profile panel anchored by status text ("\u5DF2\u8FDE\u63A5" \u2026).
+  // Collect ALL media in the card (validator rejects file/message images
+  // that happen to share an ancestor) and name texts between the topmost
+  // media and the status line, excluding links/headings/message text.
+  try {
+    for (const item of allTextNodes) {
+      if (!STATUS_RE.test(item.text)) continue;
+      let card = item.el.parentElement;
+      for (let depth = 0; depth < 6 && card; depth++) {
+        const cr = card.getBoundingClientRect();
+        if (cr.width <= 560 && cr.height <= 520) {
+          const media = collectMedia(card, 'profile-card')
+            .filter((m) => m.rect.bottom <= item.rect.top + 12);
+          if (media.length > 0) {
+            const topMedia = media.slice().sort((a, b) => a.rect.top - b.rect.top)[0];
+            const cardTexts = collectTextNodes(card)
+              .filter(
+                (n) =>
+                  n.rect.top >= topMedia.rect.bottom - 8 &&
+                  n.rect.bottom <= item.rect.top + 6 &&
+                  !STATUS_RE.test(n.text)
+              )
+              .sort((a, b) => a.rect.top - b.rect.top);
+            for (const n of cardTexts.slice(0, 3)) {
+              addNameCandidate(n.text, 'profile-card', n.el);
+            }
+            break;
           }
         }
-      }
-      card = card.parentElement;
-    }
-  }
-
-  // Layout B: Split-Screen / narrow header portrait + name pill (only when chat composer is present)
-  const hasComposer = Array.from(
-    document.querySelectorAll('textarea, [contenteditable="true"], input')
-  ).some((el) => {
-    if (!isVisibleEl(el)) return false;
-    const r = el.getBoundingClientRect();
-    const ph = ((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
-    return r.top >= window.innerHeight * 0.45 && (el.tagName.toLowerCase() !== 'input' || /\u6D88\u606F|message|ask|chat/i.test(ph));
-  });
-
-  if (hasComposer) {
-    const centerX = window.innerWidth / 2;
-    const headerMedia = getMediaCandidates(document.body, 32, 96)
-      .filter((m) => {
-        if (!m.circular) return false;
-        if (m.rect.top < 0 || m.rect.top > 95) return false;
-        const mCenter = m.rect.left + m.rect.width / 2;
-        return Math.abs(mCenter - centerX) <= window.innerWidth * 0.28;
-      })
-      .sort((a, b) => b.area - a.area);
-
-    if (headerMedia.length > 0) {
-      const best = headerMedia[0];
-      const captured = captureMedia(best.el, best.rect);
-      const avatarCenterX = best.rect.left + best.rect.width / 2;
-
-      let bestName = '';
-      let bestDist = Infinity;
-      for (const item of allTextNodes) {
-        if (!isValidName(item.text)) continue;
-        const dy = item.rect.top - best.rect.bottom;
-        if (dy < -4 || dy > 44) continue;
-        const itemCenterX = item.rect.left + item.rect.width / 2;
-        const dx = Math.abs(itemCenterX - avatarCenterX);
-        if (dx > 110) continue;
-        const dist = dy + dx * 0.5;
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestName = item.text;
-        }
-      }
-
-      if (captured || bestName || scheduledTasks) {
-        return {
-          name: bestName || undefined,
-          scheduledTasks,
-          ...hook,
-          ...(captured || {}),
-        };
-      }
-    }
-  }
-
-  // Layout C (generic, non-Muse platforms): scored account avatar in
-  // header/nav/sidebar/button chrome. Runs only behind the login gate,
-  // so guest-page logos/testimonials are never harvested. Assistant
-  // avatars in the chat stream are excluded by the chrome/position rule.
-  try {
-    const generic = getMediaCandidates(document.body, 24, 160)
-      .map((m) => {
-        const el = m.el;
-        const sig = ((el.alt || '') + ' ' + (el.className || '') + ' ' +
-          (el.getAttribute('aria-label') || '') + ' ' +
-          (el.getAttribute('src') || '')).toLowerCase();
-        const chrome = el.closest('header, nav, aside, button, a, [role="button"]');
-        let score = 0;
-        if (m.circular) score += 40;
-        if (/avatar|profile|portrait|headshot|user[-_ ]?pic/.test(sig)) score += 50;
-        if (chrome) score += 30;
-        if (m.rect.top < 160) score += 20;
-        if (m.rect.left < 340) score += 10;
-        if (!chrome && m.rect.top >= 160) score -= 60;
-        if (/logo|favicon|brand|icon[-_ ]?d|emoji/.test(sig)) score -= 80;
-        return { ...m, score, chrome, sig };
-      })
-      .filter((m) => m.score >= 70)
-      .sort((a, b) => b.score - a.score || b.area - a.area);
-    if (generic.length > 0) {
-      const best = generic[0];
-      const captured = captureMedia(best.el, best.rect);
-      let genericName = '';
-      const labelEl = best.chrome;
-      const label = labelEl
-        ? CLEAN(labelEl.getAttribute('aria-label') || labelEl.getAttribute('title') || '')
-        : '';
-      if (isValidName(label) && !/account|profile|settings|\u8D26\u53F7|\u4E2A\u4EBA|\u8BBE\u7F6E/i.test(label)) {
-        genericName = label;
-      }
-      if (captured.avatarDataUrl || captured.avatarSrc || genericName) {
-        return { name: genericName || undefined, scheduledTasks, ...hook, ...captured };
+        card = card.parentElement;
       }
     }
   } catch {}
 
-  if (scheduledTasks || hook.hookAvatarSrc || hook.hookName) {
-    return { scheduledTasks, ...hook };
-  }
+  // Layout B: split-screen header portrait + name pill (composer present).
+  // The chat title also lives in this header \u2014 headings and page-title
+  // text are excluded from name candidates.
+  try {
+    const hasComposer = Array.from(
+      document.querySelectorAll('textarea, [contenteditable="true"], input')
+    ).some((el) => {
+      if (!isVisibleEl(el)) return false;
+      const r = el.getBoundingClientRect();
+      const ph = ((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+      return r.top >= window.innerHeight * 0.45 && (el.tagName.toLowerCase() !== 'input' || /\u6D88\u606F|message|ask|chat/i.test(ph));
+    });
+    if (hasComposer) {
+      const centerX = window.innerWidth / 2;
+      const headerMedia = collectMedia(document.body, undefined)
+        .filter((m) => {
+          if (m.rect.top < 0 || m.rect.top > 95) return false;
+          const mCenter = m.rect.left + m.rect.width / 2;
+          return Math.abs(mCenter - centerX) <= window.innerWidth * 0.28;
+        });
+      for (const m of headerMedia) {
+        // Only a circular portrait-sized image is the header pill; other
+        // top-centre media (file glyphs, banners) stay generic.
+        if (m.source === 'generic-chrome' && m.circular &&
+            m.width <= 96 && m.height <= 96) m.source = 'header';
+        if (m.source !== 'header' && m.source !== 'user-menu' &&
+            m.source !== 'profile-card') continue;
+        const avatarCenterX = m.rect.left + m.rect.width / 2;
+        for (const item of allTextNodes) {
+          const dy = item.rect.top - m.rect.bottom;
+          if (dy < -4 || dy > 44) continue;
+          const itemCenterX = item.rect.left + item.rect.width / 2;
+          if (Math.abs(itemCenterX - avatarCenterX) > 110) continue;
+          if (STATUS_RE.test(item.text)) continue;
+          addNameCandidate(item.text, 'near-avatar', item.el);
+        }
+      }
+    }
+  } catch {}
 
-  return null;
+  // Layout C (all platforms): every remaining chrome image is a candidate
+  // with its classified source; the validator scores them. Names come only
+  // from account/user-menu labels or text beside a plausible avatar \u2014
+  // NEVER from a generic link/button label (that is the chat title).
+  try {
+    collectMedia(document.body, undefined);
+
+    const parseAccountLabel = (label) => {
+      const t = CLEAN(label);
+      if (!t) return '';
+      let m = t.match(/^Google Account:\\s*(.+?)(?:\\s*\\([^)]*\\))?$/i);
+      if (m) return m[1];
+      m = t.match(/^Google \u8D26\u53F7[:\uFF1A]\\s*(.+?)(?:\\s*\\([^)]*\\))?$/);
+      if (m) return m[1];
+      m = t.match(/^(.+?)\u7684\u8D26\u53F7$/);
+      if (m) return m[1];
+      m = t.match(/^account(?: menu)? for (.+)$/i);
+      if (m) return m[1];
+      m = t.match(/^(.+?)['\u2019]s account$/i);
+      if (m) return m[1];
+      return '';
+    };
+
+    for (const el of document.querySelectorAll(USER_MENU_SEL)) {
+      if (!isVisibleEl(el)) continue;
+      const label = el.getAttribute('aria-label') || el.getAttribute('title') || '';
+      const parsed = parseAccountLabel(label);
+      if (parsed) addNameCandidate(parsed, 'user-menu-label', null);
+    }
+
+    for (const c of avatarCandidates) {
+      const flagged = c.inMessageContent || c.inAttachment || c.inConversationList;
+      if (flagged) continue;
+      // Alt text that encodes the account name (Gemini / Copilot / Grok).
+      const fromAlt = parseAccountLabel(c.alt) || parseAccountLabel(c.ariaLabel);
+      if (fromAlt) addNameCandidate(fromAlt, 'user-menu-label', null);
+      else if (
+        (c.source === 'user-menu' || c.source === 'sidebar-footer') &&
+        c.alt && c.alt.length <= 32
+      ) {
+        addNameCandidate(c.alt, 'user-menu-label', null);
+      }
+      // Single-line text beside the avatar in its account row
+      // (DeepSeek/Kimi/Doubao sidebar footer, Muse pill, \u2026). The row must
+      // be small and not a conversation/message/attachment container.
+      if (c.source === 'generic-chrome') continue;
+      const row = c.el.closest('button, [role="button"], li') ||
+        (c.el.closest('a') && c.source !== 'generic-chrome' ? c.el.closest('a') : null) ||
+        c.el.parentElement;
+      if (!row) continue;
+      const rr = row.getBoundingClientRect();
+      if (rr.height > 80 || rr.width > 420) continue;
+      if (row.closest(MESSAGE_SEL) || row.closest(ATTACHMENT_SEL) ||
+          row.closest(CONVERSATION_SEL)) continue;
+      for (const n of collectTextNodes(row)) {
+        if (STATUS_RE.test(n.text)) continue;
+        addNameCandidate(n.text, 'near-avatar', n.el);
+      }
+    }
+  } catch {}
+
+  // Prioritise plausible profile candidates for capture; flagged
+  // (message/attachment/conversation) candidates go last so they can never
+  // crowd out the real avatar, but they are still reported so the caller
+  // can mark the sync uncertain when ONLY such candidates exist.
+  const SOURCE_RANK = {
+    'profile-card': 0, 'user-menu': 1, 'header': 2,
+    'sidebar-footer': 3, 'generic-chrome': 4, 'unknown': 5,
+  };
+  avatarCandidates.sort((a, b) => {
+    const fa = (a.inMessageContent || a.inAttachment || a.inConversationList) ? 1 : 0;
+    const fb = (b.inMessageContent || b.inAttachment || b.inConversationList) ? 1 : 0;
+    if (fa !== fb) return fa - fb;
+    const ra = SOURCE_RANK[a.source] ?? 5;
+    const rb = SOURCE_RANK[b.source] ?? 5;
+    if (ra !== rb) return ra - rb;
+    return (b.circular ? 1 : 0) - (a.circular ? 1 : 0);
+  });
+
+  const outAvatars = avatarCandidates.slice(0, 16).map((c, idx) => {
+    const { el, rect, ...signals } = c;
+    const captured = idx < 10 ? captureMedia(el, rect) : { avatarRect: toRectObj(rect) };
+    return { ...signals, ...captured };
+  });
+
+  if (outAvatars.length === 0 && nameCandidates.length === 0 &&
+      !scheduledTasks && !hook.hookAvatarSrc && !hook.hookName) {
+    return null;
+  }
+  return {
+    avatarCandidates: outAvatars,
+    nameCandidates: nameCandidates.slice(0, 12),
+    scheduledTasks,
+    ...hook,
+  };
 })()`;
+
+// electron/profileSync.ts
+function centerCropSquare(img) {
+  const { width, height } = img.getSize();
+  const side = Math.min(width, height);
+  if (side <= 0 || width === height) return img;
+  return img.crop({
+    x: Math.floor((width - side) / 2),
+    y: Math.floor((height - side) / 2),
+    width: side,
+    height: side
+  });
+}
+function toAvatarDataUrl(img) {
+  if (img.isEmpty()) return void 0;
+  const resized = centerCropSquare(img).resize({ width: 128, height: 128 });
+  const jpeg = resized.toJPEG(90);
+  if (jpeg.length > 0) {
+    return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+  }
+  return resized.toDataURL();
+}
 async function imageUrlToDataUrl(src, ses) {
   try {
     let img = null;
     if (src.startsWith("data:image/")) {
+      if (/^data:image\/svg\+xml/i.test(src)) return void 0;
       img = import_electron7.nativeImage.createFromDataURL(src);
     } else if (src.startsWith("http://") || src.startsWith("https://")) {
       const controller = new AbortController();
@@ -2364,19 +2780,21 @@ async function imageUrlToDataUrl(src, ses) {
       try {
         const res = await ses.fetch(src, { signal: controller.signal });
         if (!res.ok) return void 0;
+        const contentType = res.headers.get("content-type") ?? "";
+        if (/image\/svg/i.test(contentType)) return void 0;
         const arrBuf = await res.arrayBuffer();
+        if (arrBuf.byteLength === 0 || arrBuf.byteLength > 5 * 1024 * 1024) {
+          return void 0;
+        }
         img = import_electron7.nativeImage.createFromBuffer(Buffer.from(arrBuf));
       } finally {
         clearTimeout(timer);
       }
     }
     if (!img || img.isEmpty()) return void 0;
-    const resized = img.resize({ width: 128, height: 128 });
-    const jpeg = resized.toJPEG(90);
-    if (jpeg.length > 0) {
-      return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
-    }
-    return resized.toDataURL();
+    const { width, height } = img.getSize();
+    if (!validateAvatarImageDimensions(width, height).accepted) return void 0;
+    return toAvatarDataUrl(img);
   } catch {
     return void 0;
   }
@@ -2391,12 +2809,7 @@ async function captureAvatarRegion(wc, rect) {
       height: Math.round(rect.height)
     });
     if (img.isEmpty()) return void 0;
-    const resized = img.resize({ width: 128, height: 128 });
-    const jpeg = resized.toJPEG(90);
-    if (jpeg.length > 0) {
-      return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
-    }
-    return resized.toDataURL();
+    return toAvatarDataUrl(img);
   } catch {
     return void 0;
   }
@@ -2512,20 +2925,71 @@ async function extractAndSyncProfile(wc, ses, platform, lastNotLoggedInAt = 0) {
       true
     );
     if (!raw) return null;
+    const rejectedReasons = [];
     const hookFresh = isHookValueFresh(raw.hookCollectedAt, lastNotLoggedInAt);
-    let avatarUrl = raw.avatarDataUrl;
-    if (!avatarUrl && raw.avatarSrc) {
-      avatarUrl = await imageUrlToDataUrl(raw.avatarSrc, ses);
+    const avatarPool = [...raw.avatarCandidates ?? []];
+    if (hookFresh && raw.hookAvatarSrc) {
+      avatarPool.push({ source: "api-hook", src: raw.hookAvatarSrc });
     }
-    if (!avatarUrl && hookFresh && raw.hookAvatarSrc) {
-      avatarUrl = await imageUrlToDataUrl(raw.hookAvatarSrc, ses);
+    const scoredAvatars = avatarPool.map((candidate) => ({ candidate, scored: scoreAvatarCandidate(candidate) })).sort((a, b) => b.scored.confidence - a.scored.confidence);
+    for (const { candidate, scored } of scoredAvatars) {
+      if (!scored.accepted) {
+        rejectedReasons.push(
+          `avatar:${candidate.source}:${scored.rejectReason ?? "rejected"}`
+        );
+      }
     }
-    if (!avatarUrl && raw.avatarRect) {
-      avatarUrl = await captureAvatarRegion(wc, raw.avatarRect);
+    let avatarUrl;
+    let avatarConfidence;
+    for (const { candidate, scored } of scoredAvatars) {
+      if (!scored.accepted) continue;
+      let obtained;
+      if (candidate.avatarDataUrl) {
+        obtained = /^data:image\/(jpeg|png|webp);base64,/i.test(candidate.avatarDataUrl) ? candidate.avatarDataUrl : void 0;
+      }
+      if (!obtained && candidate.src) {
+        obtained = await imageUrlToDataUrl(candidate.src, ses);
+      }
+      if (!obtained && candidate.avatarRect) {
+        obtained = await captureAvatarRegion(wc, candidate.avatarRect);
+      }
+      if (obtained) {
+        avatarUrl = obtained;
+        avatarConfidence = scored.confidence;
+        break;
+      }
+      rejectedReasons.push(`avatar:${candidate.source}:unobtainable`);
     }
-    const name = raw.name || (hookFresh ? raw.hookName : void 0);
-    if (!name && !avatarUrl && !raw.scheduledTasks) return null;
-    return { name, avatarUrl, scheduledTasks: raw.scheduledTasks };
+    const namePool = [...raw.nameCandidates ?? []];
+    if (hookFresh && raw.hookName) {
+      namePool.push({ text: raw.hookName, source: "api-display-name" });
+    }
+    let name;
+    let nameConfidence;
+    for (const candidate of namePool) {
+      const validated = validateDisplayName(candidate.text, candidate.source);
+      if (!validated.accepted) {
+        rejectedReasons.push(
+          `name:${candidate.source}:${validated.rejectReason ?? "rejected"}`
+        );
+        continue;
+      }
+      if (nameConfidence === void 0 || validated.confidence > nameConfidence) {
+        name = validated.name;
+        nameConfidence = validated.confidence;
+      }
+    }
+    const uncertain = avatarPool.length > 0 && !avatarUrl || namePool.length > 0 && !name;
+    if (!name && !avatarUrl && !raw.scheduledTasks && !uncertain) return null;
+    return {
+      name,
+      nameConfidence,
+      avatarUrl,
+      avatarConfidence,
+      scheduledTasks: raw.scheduledTasks,
+      uncertain,
+      rejectedReasons
+    };
   } catch {
     return null;
   }
@@ -3485,7 +3949,8 @@ var ViewManager = class {
       const lastSync = this.lastProfileSyncAt.get(id) ?? 0;
       const lastCheck = this.lastProfileCheckAt.get(id) ?? 0;
       if (state === "synced" && Date.now() - lastSync < 10 * 6e4) continue;
-      if (state === "sync_failed" && Date.now() - lastCheck < profileRetryDelayMs(PROFILE_MAX_ATTEMPTS)) continue;
+      if (state === "sync_uncertain" && acct.avatarUrl && !isPlaceholderAccountName(acct.name) && Date.now() - lastSync < 10 * 6e4) continue;
+      if ((state === "sync_failed" || state === "sync_uncertain") && Date.now() - lastCheck < profileRetryDelayMs(PROFILE_MAX_ATTEMPTS)) continue;
       void this.checkLoginAndSync(acct.id, false);
     }
   }
@@ -3560,20 +4025,39 @@ var ViewManager = class {
         return null;
       }
       const fresh = this.store.getAccount(accountId) ?? account;
+      const decision = decideProfileUpdate(
+        {
+          name: fresh.name,
+          nameIsPlaceholder: isPlaceholderAccountName(fresh.name),
+          nameConfidence: fresh.profileNameConfidence,
+          avatarUrl: fresh.avatarUrl,
+          avatarConfidence: fresh.profileAvatarConfidence,
+          customName: fresh.customName,
+          customAvatar: fresh.customAvatar
+        },
+        profile ?? {},
+        { force }
+      );
       const patch = {};
-      if (profile?.name && (force || !fresh.customName || isPlaceholderAccountName(fresh.name)) && profile.name !== fresh.name) {
-        patch.name = profile.name;
-        patch.avatarText = profile.name.slice(0, 1).toUpperCase();
+      if (decision.applyName && profile?.name) {
+        if (profile.name !== fresh.name) {
+          patch.name = profile.name;
+          patch.avatarText = profile.name.slice(0, 1).toUpperCase();
+        }
+        patch.profileNameConfidence = decision.nameConfidence;
         if (force) patch.customName = false;
       }
-      if (profile?.avatarUrl && (force || !fresh.customAvatar) && profile.avatarUrl !== fresh.avatarUrl) {
-        patch.avatarUrl = profile.avatarUrl;
-        if (force) patch.customAvatar = false;
-        const extracted = extractAccentFromDataUrl(profile.avatarUrl);
-        if (extracted) {
-          patch.accentHexLight = extracted.lightHex;
-          patch.accentHexDark = extracted.darkHex;
+      if (decision.applyAvatar && profile?.avatarUrl) {
+        if (profile.avatarUrl !== fresh.avatarUrl) {
+          patch.avatarUrl = profile.avatarUrl;
+          const extracted = extractAccentFromDataUrl(profile.avatarUrl);
+          if (extracted) {
+            patch.accentHexLight = extracted.lightHex;
+            patch.accentHexDark = extracted.darkHex;
+          }
         }
+        patch.profileAvatarConfidence = decision.avatarConfidence;
+        if (force) patch.customAvatar = false;
       }
       if (profile?.scheduledTasks && platform === "muse") {
         if (JSON.stringify(fresh.scheduledTasks ?? []) !== JSON.stringify(profile.scheduledTasks)) {
@@ -3583,14 +4067,36 @@ var ViewManager = class {
       if (Object.keys(patch).length > 0) {
         this.store.updateAccount(accountId, patch);
       }
-      const haveAvatar = Boolean(profile?.avatarUrl || fresh.avatarUrl || fresh.customAvatar);
-      const haveName = Boolean(profile?.name || !isPlaceholderAccountName(fresh.name));
-      if (haveAvatar && haveName) {
+      const result = {
+        name: decision.applyName ? profile?.name : isPlaceholderAccountName(fresh.name) ? void 0 : fresh.name,
+        avatarUrl: decision.applyAvatar ? profile?.avatarUrl : fresh.avatarUrl
+      };
+      const uncertain = Boolean(profile?.uncertain || decision.uncertain);
+      if (uncertain) {
+        console.warn(
+          "[profile-sync] uncertain, cache kept:",
+          [...profile?.rejectedReasons ?? [], ...decision.rejected].join(", ")
+        );
+      }
+      const haveAvatar = Boolean(
+        decision.applyAvatar || fresh.avatarUrl || fresh.customAvatar
+      );
+      const haveName = Boolean(
+        decision.applyName || fresh.customName || !isPlaceholderAccountName(fresh.name)
+      );
+      if (haveAvatar && haveName && !uncertain) {
         this.lastProfileSyncAt.set(accountId, Date.now());
         this.profileSyncAttempts.delete(accountId);
         this.setProfileSyncState(accountId, "sync_succeeded");
         this.emitSnapshot();
-        return profile;
+        return result;
+      }
+      if (haveAvatar && haveName && uncertain) {
+        this.lastProfileSyncAt.set(accountId, Date.now());
+        this.profileSyncAttempts.delete(accountId);
+        this.setProfileSyncState(accountId, "sync_uncertain");
+        this.emitSnapshot();
+        return result;
       }
       const attempts = (this.profileSyncAttempts.get(accountId) ?? 0) + 1;
       this.profileSyncAttempts.set(accountId, attempts);
@@ -3599,10 +4105,13 @@ var ViewManager = class {
         this.scheduleProfileCheck(accountId, profileRetryDelayMs(attempts), force);
       } else {
         this.profileSyncAttempts.delete(accountId);
-        this.setProfileSyncState(accountId, "sync_failed");
+        this.setProfileSyncState(
+          accountId,
+          uncertain ? "sync_uncertain" : "sync_failed"
+        );
       }
       this.emitSnapshot();
-      return profile;
+      return result;
     } finally {
       this.profileSyncInFlight.delete(accountId);
     }
@@ -4252,7 +4761,9 @@ var ViewManager = class {
       this.store.updateAccount(id, {
         avatarUrl: void 0,
         accentHexLight: void 0,
-        accentHexDark: void 0
+        accentHexDark: void 0,
+        profileAvatarConfidence: void 0,
+        profileNameConfidence: account.customName ? account.profileNameConfidence : void 0
       });
     }
     const activeTab = this.getActiveTab(id);
@@ -4426,6 +4937,18 @@ var ViewManager = class {
   async updateAccount(id, patch) {
     const prev = this.store.getAccount(id);
     const nextPatch = patch.url ? { ...patch, url: normalizeUrl(patch.url) } : { ...patch };
+    delete nextPatch.profileAvatarConfidence;
+    delete nextPatch.profileNameConfidence;
+    if ("avatarUrl" in patch || "customAvatar" in patch) {
+      const nextAvatar = "avatarUrl" in patch ? patch.avatarUrl : prev?.avatarUrl;
+      const nextCustom = "customAvatar" in patch ? patch.customAvatar : prev?.customAvatar;
+      nextPatch.profileAvatarConfidence = nextAvatar && nextCustom ? 100 : nextAvatar ? prev?.profileAvatarConfidence : void 0;
+    }
+    if ("name" in patch || "customName" in patch) {
+      const nextCustom = "customName" in patch ? patch.customName : prev?.customName;
+      const renamed = "name" in patch && patch.name !== prev?.name;
+      nextPatch.profileNameConfidence = nextCustom && renamed ? 100 : nextCustom ? prev?.profileNameConfidence : void 0;
+    }
     if (patch.avatarUrl && patch.avatarUrl !== prev?.avatarUrl) {
       const extracted = extractAccentFromDataUrl(patch.avatarUrl);
       if (extracted) {

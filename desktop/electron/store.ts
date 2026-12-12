@@ -478,6 +478,16 @@ export class ConfigStore {
           : undefined,
         customName: Boolean(item.customName),
         customAvatar: Boolean(item.customAvatar),
+        profileNameConfidence:
+          typeof item.profileNameConfidence === 'number' &&
+          Number.isFinite(item.profileNameConfidence)
+            ? Math.max(0, Math.min(100, item.profileNameConfidence))
+            : undefined,
+        profileAvatarConfidence:
+          typeof item.profileAvatarConfidence === 'number' &&
+          Number.isFinite(item.profileAvatarConfidence)
+            ? Math.max(0, Math.min(100, item.profileAvatarConfidence))
+            : undefined,
         note: typeof item.note === 'string' ? item.note : '',
         pinned: Boolean(item.pinned),
         proxyUrl: typeof item.proxyUrl === 'string' ? item.proxyUrl : '',

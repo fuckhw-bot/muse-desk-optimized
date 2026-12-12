@@ -156,6 +156,10 @@ export interface Account {
   scheduledTasks?: ScheduledTask[];
   customName?: boolean;
   customAvatar?: boolean;
+  /** Confidence (0-100) of the synced name/avatar; a weaker candidate
+   *  must never overwrite them (see lib/profileValidation.ts). */
+  profileNameConfidence?: number;
+  profileAvatarConfidence?: number;
   note: string;
   pinned: boolean;
   proxyUrl: string;
@@ -188,6 +192,7 @@ export type ProfileSyncState =
   | 'not_logged_in'
   | 'logged_in_syncing'
   | 'synced'
+  | 'sync_uncertain'
   | 'sync_failed';
 
 export interface AccountRuntimeState {
