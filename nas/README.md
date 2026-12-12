@@ -9,10 +9,14 @@ AES-256-GCM + PBKDF2 在 AI Pro 客户端完成）。服务器看不到明文、
 
 1. 从 GitHub Release 下载 `AI-Pro-Sync.fpk`（或本地 `bash nas/build-fpk.sh` 生成 `nas/dist/AI-Pro-Sync.fpk`）。
 2. fnOS 应用中心 → 手动安装 → 选择该 .fpk。依赖 `python312` 运行时会按 manifest 自动安装。
-3. 安装向导里设置**访问令牌**（至少 8 位，三端填同一令牌；留空则无令牌、仅限局域网且状态页会警告）。
-4. 桌面出现「AI Pro 同步」图标，点击打开状态页 `http://<nas>:18787/`。
-   令牌已设置时状态页需带令牌访问：`http://<nas>:18787/?token=<令牌>`。
-5. 修改令牌：系统设置 → 应用设置 → AI Pro 同步（留空=不修改）。
+3. 安装向导里设置**访问令牌**（至少 8 位，三端填同一令牌；留空也没关系，
+   之后可在状态页首次设置里生成并保存）。
+4. 桌面出现「AI Pro 同步」图标，点击打开状态/设置页 `http://<nas>:18787/`
+   （免令牌打开，不会显示已有令牌）。未设置令牌时页面会引导生成并保存令牌
+   （仅限局域网、仅未设置时可保存一次，保存后不再显示，请复制到密码管理器）；
+   页面上有三端填写说明（AI Pro「设置 → NAS同步」填本页地址 + 同一令牌）。
+   管理代理设置时在页面填入令牌即可（只存本标签页 sessionStorage）。
+5. 修改令牌：系统设置 → 应用设置 → AI Pro 同步（留空=不修改）；网页不能查看或覆盖已有令牌。
 
 数据位置：应用 `var/data/`（`ai-pro-sync.enc.json` + `.bak` 上一版 + `proxy.json`），
 卸载默认保留，卸载向导可选删除。令牌存应用 `etc/token`（0600）。
@@ -30,7 +34,11 @@ AES-256-GCM + PBKDF2 在 AI Pro 客户端完成）。服务器看不到明文、
   带 `If-None-Match` 未变化返回 `304`；尚无文件返回 `404`。
 - 元信息：`GET /sync/meta` → `{exists,size,updated,etag,version}`（先查再决定上传/下载）。
 - 健康检查：`GET /health`（免鉴权，仅 `{ok,service,version}`）。
-- 状态页：`GET /`（版本、密文存在/大小/更新时间、运行时长、代理状态与设置表单）。
+- 状态/设置页：`GET /`（免鉴权 HTML：健康、版本、同步文件存在与否、令牌是否已设置、
+  三端填写说明、代理设置表单；永不显示已有令牌，代理状态经令牌鉴权接口加载）。
+- 首次设置令牌：`POST /setup/token` JSON `{"token":"…"}`（16–256 位），
+  仅当尚无令牌且请求来自局域网、带 `X-AI-Pro-Setup: 1` 头时接受，
+  写入令牌文件（0600）且不回显令牌；已有令牌时返回 `409`，非局域网/跨站返回 `403`。
 - 错误：`400` 信封格式不对 / `401` 令牌错误 / `412` etag 冲突 / `413` 超过 10 MiB。
 
 ## 本应用代理（仅本应用）
@@ -99,7 +107,7 @@ AES-256-GCM + PBKDF2 在 AI Pro 客户端完成）。服务器看不到明文、
 ## 构建与测试
 
 ```bash
-python3 -m unittest discover -s nas/tests -v   # 9 项：同步/鉴权/etag/.bak、订阅解析、SOCKS5+HTTP 真出站
+python3 -m unittest discover -s nas/tests -v   # 14 项：同步/鉴权/etag/.bak、根页面免令牌+首次设置令牌、订阅解析、SOCKS5+HTTP 真出站
 bash nas/build-fpk.sh                          # 优先官方 fnpack，缺失时自动下载，仍失败用手工 tar.gz 回退
 bash nas/verify-fpk.sh nas/dist/AI-Pro-Sync.fpk
 VERSION=v1.8.7 bash nas/build-fpk.sh           # 按 tag 对齐 manifest 版本

@@ -51,7 +51,7 @@ import {
   type ProfileSyncEvent,
 } from '../src/lib/loginState';
 import { decideProfileUpdate } from '../src/lib/profileValidation';
-import { parseQuotaLabel, QUOTA_COLLECT_SCRIPT } from '../src/lib/quota';
+import { parseQuotaProbe, QUOTA_PROBE_SCRIPT, type QuotaProbeResult } from '../src/lib/quota';
 import {
   normalizeKeepAliveLevel,
   shouldAutoHibernate,
@@ -215,6 +215,8 @@ export class ViewManager {
       authExpired: false,
       profileSyncState: 'unknown',
       profileSyncing: false,
+      quotaLabel: account.quotaLabel,
+      quotaCheckedAt: account.quotaCheckedAt,
     };
   }
 
@@ -531,21 +533,27 @@ export class ViewManager {
   /** Quota/reset label from explicit in-page text; absent = unknown. */
   public async refreshQuota(accountId: string, force = false): Promise<void> {
     const now = Date.now();
-    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 60_000) return;
+    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 300_000) return;
     const tab = this.getActiveTab(accountId);
     if (!tab || tab.loading || tab.view.webContents.isDestroyed()) return;
     this.lastQuotaAt.set(accountId, now);
     try {
-      const lines = (await tab.view.webContents.executeJavaScript(
-        QUOTA_COLLECT_SCRIPT, true
-      )) as string[];
-      const label = parseQuotaLabel(Array.isArray(lines) ? lines : []);
+      const probe = (await tab.view.webContents.executeJavaScript(
+        QUOTA_PROBE_SCRIPT, true
+      )) as QuotaProbeResult;
+      const label = parseQuotaProbe(probe);
       const rt = this.runtime.get(accountId);
-      if (rt && rt.quotaLabel !== (label ?? undefined)) {
-        rt.quotaLabel = label ?? undefined;
+      if (rt) {
+        rt.quotaCheckedAt = now;
+        // Keep last good reading if this probe found nothing (page may
+        // not expose quota until Settings>Usage data loads).
+        if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
+        if (label) {
+          this.store.updateAccount(accountId, { quotaLabel: label, quotaCheckedAt: now });
+        }
         this.emitSnapshot();
       }
-    } catch { /* page not ready: quota stays unknown */ }
+    } catch { /* page not ready: keep cached quota */ }
   }
 
   private async applyProxyForAccount(account: Account): Promise<void> {

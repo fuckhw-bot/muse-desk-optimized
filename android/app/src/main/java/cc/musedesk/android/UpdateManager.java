@@ -102,17 +102,31 @@ final class UpdateManager {
                             }
                         } else if (lower.endsWith(".sha256") || lower.endsWith(".sha256sum")
                                 || lower.contains("checksums")) {
-                            checksumUrl = url;
+                            // Prefer the checksum file for THIS apk
+                            // (AI-Pro-Android.apk.sha256), not any other.
+                            if (checksumUrl == null
+                                    || name.equals(PREFERRED_APK + ".sha256")) {
+                                checksumUrl = url;
+                            }
                         }
                     }
                 }
-                String expectedSha = findShaInText(release.optString("body", ""), apkName);
-                if (expectedSha == null && checksumUrl != null) {
+                // Checksum ASSET is authoritative. Release notes may
+                // contain other 64-hex strings (signing-cert fingerprint,
+                // commit hashes) — the old code took the first hex in
+                // the body and compared the APK against it, so every
+                // update failed SHA-256 verification.
+                String expectedSha = null;
+                if (checksumUrl != null) {
                     try {
                         expectedSha = findShaInText(fetchText(checksumUrl), apkName);
                     } catch (Exception ignored) {
                         // Checksum is best-effort; signature check still applies.
                     }
+                }
+                if (expectedSha == null) {
+                    expectedSha = findShaForFileInText(
+                            release.optString("body", ""), apkName);
                 }
 
                 final String fApkUrl = apkUrl;
@@ -147,7 +161,7 @@ final class UpdateManager {
                             .setNeutralButton("查看发布页", (d, w) -> openPage(htmlUrl));
                     if (fApkUrl != null) {
                         builder.setPositiveButton("下载并安装",
-                                (d, w) -> downloadAndInstall(fApkUrl, fSha));
+                                (d, w) -> downloadAndInstall(fApkUrl, fSha, htmlUrl));
                     }
                     builder.show();
                 });
@@ -166,7 +180,7 @@ final class UpdateManager {
         }).start();
     }
 
-    private void downloadAndInstall(String apkUrl, String expectedSha) {
+    private void downloadAndInstall(String apkUrl, String expectedSha, String htmlUrl) {
         ProgressDialog progress = new ProgressDialog(themedContext());
         progress.setTitle("下载更新");
         progress.setMessage("正在从 GitHub 下载 APK…");
@@ -180,6 +194,10 @@ final class UpdateManager {
                 File dir = new File(activity.getCacheDir(), "updates");
                 if (!dir.exists() && !dir.mkdirs()) throw new Exception("无法创建下载目录");
                 outFile = new File(dir, PREFERRED_APK);
+                // Two attempts: a truncated/corrupt first download (or a
+                // replaced asset) retries once before giving up.
+                for (int attempt = 1; ; attempt++) {
+                try {
                 HttpURLConnection conn = open(apkUrl);
                 int total = conn.getContentLength();
                 try (InputStream in = conn.getInputStream();
@@ -201,11 +219,18 @@ final class UpdateManager {
                 if (outFile.length() == 0) throw new Exception("下载文件为空");
                 if (expectedSha != null) {
                     String actual = sha256(outFile);
-                    if (!actual.equalsIgnoreCase(expectedSha)) {
+                    if (!actual.equalsIgnoreCase(expectedSha.trim())) {
                         //noinspection ResultOfMethodCallIgnored
                         outFile.delete();
                         throw new Exception("SHA-256 校验失败，已删除下载文件");
                     }
+                }
+                break;
+                } catch (Exception attemptError) {
+                    if (attempt >= 2) throw attemptError;
+                    activity.runOnUiThread(() -> progress.setMessage(
+                            "下载校验未通过，正在重试…"));
+                }
                 }
                 final File ready = outFile;
                 activity.runOnUiThread(() -> {
@@ -221,7 +246,13 @@ final class UpdateManager {
                 }
                 activity.runOnUiThread(() -> {
                     progress.dismiss();
-                    Toast.makeText(activity, "下载失败：" + safeMessage(e), Toast.LENGTH_LONG).show();
+                    dialog()
+                            .setTitle("下载失败")
+                            .setMessage(safeMessage(e)
+                                    + "\n\n可到 GitHub 发布页手动下载 APK 安装（覆盖安装，数据保留）。")
+                            .setPositiveButton("打开发布页", (d, w) -> openPage(htmlUrl))
+                            .setNegativeButton("关闭", null)
+                            .show();
                 });
             }
         }).start();
@@ -288,7 +319,7 @@ final class UpdateManager {
                     .getPackageInfo(activity.getPackageName(), 0);
             if (info.versionName != null) return normalizeVersion(info.versionName);
         } catch (Exception ignored) { }
-        return "1.8.7";
+        return "1.8.8";
     }
 
     private void openPage(String url) {
@@ -338,18 +369,31 @@ final class UpdateManager {
         return sb.toString();
     }
 
+    /** Checksum-file parsing: line naming the APK wins; a bare hash is
+     *  accepted only when it is the ONLY hash in the file. */
     private static String findShaInText(String text, String apkName) {
         if (text == null || text.isEmpty()) return null;
-        if (apkName != null) {
-            for (String line : text.split("\n")) {
-                if (line.contains(apkName)) {
-                    Matcher m = SHA256.matcher(line);
-                    if (m.find()) return m.group();
-                }
+        String byName = findShaForFileInText(text, apkName);
+        if (byName != null) return byName;
+        Matcher m = SHA256.matcher(text);
+        String only = null;
+        while (m.find()) {
+            if (only != null && !only.equalsIgnoreCase(m.group())) return null;
+            only = m.group();
+        }
+        return only;
+    }
+
+    /** Release-notes parsing: ONLY a line that names the APK file. */
+    private static String findShaForFileInText(String text, String apkName) {
+        if (text == null || text.isEmpty() || apkName == null) return null;
+        for (String line : text.split("\n")) {
+            if (line.contains(apkName)) {
+                Matcher m = SHA256.matcher(line);
+                if (m.find()) return m.group();
             }
         }
-        Matcher m = SHA256.matcher(text);
-        return m.find() ? m.group() : null;
+        return null;
     }
 
     private static String normalizeVersion(String v) {

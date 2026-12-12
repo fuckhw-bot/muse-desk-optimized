@@ -14,6 +14,11 @@ or other apps' network settings):
     path, this service generates its config, spawns it as a local SOCKS5
     (127.0.0.1:18788) and routes this app's outbound checks through it.
 
+Routes: GET / is an open status/setup page (no token needed, never shows an
+existing token); /sync, /sync/meta and /proxy/* stay token-authenticated.
+First run (no token set yet): the page generates a token in the browser and
+POSTs it to /setup/token, accepted only from the LAN and only while unset.
+
 Env:
   AI_PRO_SYNC_PORT   listen port            (default: TRIM_SERVICE_PORT or 18787)
   AI_PRO_SYNC_HOST   bind host              (default: 0.0.0.0)
@@ -41,7 +46,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = os.environ.get("AI_PRO_SYNC_VERSION") or os.environ.get("TRIM_APPVER") or "1.8.7"
+VERSION = os.environ.get("AI_PRO_SYNC_VERSION") or os.environ.get("TRIM_APPVER") or "1.8.8"
 PORT = int(os.environ.get("AI_PRO_SYNC_PORT") or os.environ.get("TRIM_SERVICE_PORT") or "18787")
 HOST = os.environ.get("AI_PRO_SYNC_HOST") or "0.0.0.0"
 MAX_BLOB = 10 * 1024 * 1024  # 10 MiB cap
@@ -94,7 +99,9 @@ def blob_meta():
 
 
 def atomic_write(path, data: bytes, mode=0o600):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     tmp = path + ".tmp.%d" % os.getpid()
     with open(tmp, "wb") as f:
         f.write(data)
@@ -576,7 +583,7 @@ class Handler(BaseHTTPRequestHandler):
     def client_is_lan(self):
         try:
             ip = ipaddress.ip_address(self.client_address[0])
-            return ip.is_private or ip.is_loopback
+            return ip.is_private or ip.is_loopback or ip.is_link_local
         except ValueError:
             return False
 
@@ -589,7 +596,9 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if self.authed(allow_query):
             return True
-        self.send_json(401, {"error": "unauthorized: 需要 Authorization: Bearer <token>"})
+        self.send_json(401, {"error": "unauthorized: 需要 Authorization: Bearer <token>"
+                                      "（在 AI Pro「设置 → NAS同步」中填写访问令牌；"
+                                      "用浏览器打开本服务根页面可查看填写说明）"})
         return False
 
     # routes
@@ -607,6 +616,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "service": "ai-pro-sync", "version": VERSION})
         if path == "/":
             return self.status_page()
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if path == "/sync/meta":
             if self.require_auth():
                 meta = blob_meta()
@@ -630,6 +644,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
+        if path == "/setup/token":
+            return self.setup_token()
         if path not in ("/proxy/config", "/proxy/check", "/proxy/subscription/refresh"):
             return self.send_json(404, {"error": "not found"})
         if not self.require_auth(allow_query=True, config_change=True):
@@ -687,6 +703,49 @@ class Handler(BaseHTTPRequestHandler):
             save_proxy_cfg(cfg)
             log("subscription refreshed: %d nodes" % len(nodes))
             return self.send_json(200, public_proxy_status(cfg))
+
+    def setup_token(self):
+        """First-run only: persist a browser-generated token (0600).
+
+        Accepted only while no token is set and only from the LAN, so an
+        existing token can never be read back or overwritten from the web.
+        The custom header + JSON content type + same-origin check keep other
+        websites from POSTing here cross-origin (CSRF) while unset.
+        """
+        if not self.client_is_lan():
+            return self.send_json(403, {"error": "首次设置令牌仅限局域网访问；"
+                                                 "请在家里网络打开本服务根页面完成设置"})
+        if self.headers.get("X-AI-Pro-Setup") != "1" or \
+                "application/json" not in (self.headers.get("Content-Type") or ""):
+            return self.send_json(403, {"error": "请从本服务根页面的首次设置区域保存令牌"})
+        origin = self.headers.get("Origin")
+        if origin and urllib.parse.urlsplit(origin).netloc != (self.headers.get("Host") or ""):
+            return self.send_json(403, {"error": "跨站请求已拒绝；请从本服务根页面保存令牌"})
+        if current_token():
+            return self.send_json(409, {"error": "访问令牌已设置，不能通过网页查看或覆盖；"
+                                                 "如需更换，请在 fnOS「系统设置 → 应用设置 → "
+                                                 "AI Pro 同步」中重置，再同步更新三端"})
+        if "AI_PRO_SYNC_TOKEN" in os.environ:
+            return self.send_json(409, {"error": "令牌由环境变量 AI_PRO_SYNC_TOKEN 管理"
+                                                 "（当前为空），网页设置不会生效；"
+                                                 "请改环境变量或取消该变量后重试"})
+        raw = self.read_body(4096)
+        if raw is None:
+            return self.send_json(413, {"error": "body too large"})
+        try:
+            token = str(json.loads(raw).get("token") or "").strip()
+        except (ValueError, AttributeError):
+            return self.send_json(400, {"error": "请求格式不对：需要 JSON {\"token\": \"...\"}"})
+        if not re.fullmatch(r"[!-~]{16,256}", token):
+            return self.send_json(400, {"error": "令牌需为 16–256 位可见 ASCII 字符（不能含空格）；"
+                                                 "建议用页面「生成令牌」生成"})
+        with LOCK:
+            if current_token():  # re-check under lock: first writer wins
+                return self.send_json(409, {"error": "访问令牌刚刚已被设置，不能通过网页覆盖"})
+            atomic_write(TOKEN_FILE, token.encode(), 0o600)
+        log("access token set via first-run setup page")
+        # Deliberately do not echo the token back; the page already has it.
+        return self.send_json(200, {"ok": True, "token_set": True})
 
     def get_sync(self):
         if not self.require_auth():
@@ -746,89 +805,344 @@ class Handler(BaseHTTPRequestHandler):
                               {"ETag": new_meta["etag"]})
 
     def status_page(self):
-        if not self.require_auth(allow_query=True):
-            return
+        """Open status/setup page: no token needed, never shows an existing
+        token or saved proxy secrets. Proxy state is loaded by the page via
+        the token-authenticated /proxy/status API (token kept in
+        sessionStorage only)."""
         meta, token_set = blob_meta(), bool(current_token())
-        ps = public_proxy_status()
         uptime = int(time.time() - STARTED)
-        warn = "" if token_set else (
-            "<p class='warn'>⚠️ 未设置访问令牌：局域网内任何设备都能读写加密同步文件、"
-            "修改代理设置。请在 fnOS「应用设置 → AI Pro 同步」中设置令牌，"
-            "且不要把 %d 端口映射到公网。</p>" % PORT)
-        blob = ("存在，%d 字节，更新于 %s" % (meta["size"], meta["updated"])) if meta["exists"] else "尚不存在（等待任一端首次上传）"
-        check = ps.get("last_check") or {}
-        check_txt = ("未检测" if not check else
-                     "%s · %s ms · %s · %s" % ("✅ 通" if check.get("ok") else "❌ 不通",
-                                                check.get("latency_ms"), check.get("via"),
-                                                check.get("at")))
-        if check.get("error"):
-            check_txt += " · " + html.escape(str(check["error"]))
-        node_opts = "".join(
-            "<option value='%s'%s>%s（%s %s:%s）</option>" % (
-                html.escape(str(n["name"]), quote=True),
-                " selected" if n["name"] == ps["selected_node"] else "",
-                html.escape(str(n["name"])), html.escape(str(n["type"])),
-                html.escape(str(n["server"])), n["port"]) for n in ps["nodes"])
-        mode_opts = "".join(
-            "<option value='%s'%s>%s</option>" % (m, " selected" if ps["mode"] == m else "", label)
-            for m, label in [("none", "不用代理（直连）"), ("socks5", "SOCKS5 代理"),
-                             ("http", "HTTP 代理"), ("subscription", "机场订阅（需 sing-box 核心）")])
+        blob_txt = ("存在（%d 字节，更新于 %s）" % (meta["size"], meta["updated"])
+                    if meta["exists"] else "尚不存在（等待任一端首次上传）")
+        token_txt = ("已设置（本页不会显示令牌内容）" if token_set
+                     else "未设置（请按下方「首次设置」生成并保存）")
+        if token_set:
+            setup_section = """
+<p>✅ 访问令牌已设置。出于安全，本页<b>不会显示</b>令牌内容，也不能在这里覆盖它。</p>
+<p>在下方填入你在安装向导 / fnOS 应用设置里设置的同一令牌，即可加载和修改代理设置。
+如果忘了令牌：到 fnOS「系统设置 → 应用设置 → AI Pro 同步」重置一个新令牌，
+然后在 AI Pro 三端同步更新。</p>"""
+        else:
+            setup_section = """
+<p class="warn">⚠️ 还没有设置访问令牌。安装向导里留空也没关系，在这里完成首次设置即可：
+未设置期间，局域网内任何设备都能读写加密同步文件、修改代理设置，
+请尽快设置，且不要把 __PORT__ 端口映射到公网。</p>
+<ol>
+<li>点「生成令牌」，页面会在你的浏览器里生成一个随机令牌（不会上传到任何第三方）。</li>
+<li>点「保存令牌」，令牌只会保存到 NAS 本机（文件权限 0600）。仅限局域网、且仅在未设置时可保存一次。</li>
+<li>把令牌复制保存好（密码管理器），再按上方说明填到 AI Pro 三端。保存后本页不会再显示它。</li>
+</ol>
+<label>新令牌（也可自己改成 16 位以上的一串字符）</label>
+<input id="generated_token" autocomplete="off" spellcheck="false"
+ placeholder="点「生成令牌」后会出现在这里">
+<div class="row">
+<button type="button" id="generate_token">生成令牌</button>
+<button type="button" id="save_generated_token">保存令牌</button>
+<button type="button" id="copy_generated">复制令牌</button>
+</div>
+<p id="setup_msg"></p>
+<div id="setup_done" class="ok" hidden>
+<p>🎉 令牌已保存。现在请：</p>
+<ol>
+<li>复制上方令牌，保存到密码管理器（关掉本页后就看不到了）。</li>
+<li>在 AI Pro 三端打开「设置 → NAS同步」：服务器地址填
+<code class="addr_copy">（本页地址）</code>，访问令牌填刚复制的令牌，三端填同一个。</li>
+<li>回到本页，下方代理设置已可用（令牌已填入本页会话）。</li>
+</ol>
+</div>"""
         page = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AI Pro 同步</title><style>
-body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.7}
-.warn{background:#fff3cd;border:1px solid #e6c200;padding:10px 14px;border-radius:8px}
-code{background:#eee;padding:1px 6px;border-radius:4px} label{display:block;margin:10px 0 2px}
-input,select{width:100%%;padding:8px;box-sizing:border-box} button{margin:12px 8px 0 0;padding:8px 18px}
-fieldset{border:1px solid #ccc;border-radius:8px;margin-top:24px}</style></head><body>
+<title>AI Pro 同步 · 状态与设置</title><style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+ max-width:760px;margin:0 auto;padding:24px 16px 48px;line-height:1.7}
+h1{font-size:24px;margin:8px 0 4px} h2{font-size:17px;margin:0 0 8px}
+.sub{opacity:.75;margin:0 0 16px}
+.card{border:1px solid #8884;border-radius:12px;padding:16px 18px;margin:16px 0}
+.warn{background:#fff3cd;color:#664d03;border:1px solid #e6c200;padding:10px 14px;border-radius:8px}
+.ok{background:#e6f4ea;color:#14532d;border:1px solid #34a853;padding:10px 14px;border-radius:8px}
+@media(prefers-color-scheme:dark){.warn{background:#3a3005;color:#ffe58a}
+ .ok{background:#0d2b18;color:#a7f3c0}}
+code{background:#8883;padding:1px 7px;border-radius:5px;word-break:break-all}
+label{display:block;margin:12px 0 3px;font-weight:600}
+input,select{width:100%;padding:9px 10px;border:1px solid #8888;border-radius:8px;
+ background:transparent;color:inherit;font-size:15px}
+button{padding:8px 16px;border:0;border-radius:8px;background:#1677ff;color:#fff;
+ font-size:15px;cursor:pointer}
+button.ghost{background:transparent;color:#1677ff;border:1px solid #1677ff}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:4px 12px}
+.kv dt{opacity:.75}.kv dd{margin:0}
+.small{font-size:13px;opacity:.8}
+</style></head><body>
 <h1>AI Pro 同步服务</h1>
-<p>版本 %s · 已运行 %d 秒 · 端口 %d</p>
-<p>加密同步文件：%s</p>
-<p>令牌保护：%s。服务器只保存客户端加密后的文件，看不到明文与同步密码。</p>
-%s
-<fieldset><legend>本应用代理（仅本应用，不影响 NAS 系统与其他应用）</legend>
-<p>当前模式：<b>%s</b> · 节点：%s · sing-box 核心：%s</p>
-<p>连通性：%s</p>
-<label>模式</label><select id="mode">%s</select>
+<p class="sub">三端加密同步的 NAS 端。服务器只保存客户端加密后的文件，
+看不到明文、同步密码与账号凭据。</p>
+
+<section class="card"><h2>服务状态</h2>
+<dl class="kv">
+<dt>健康状态</dt><dd>✅ 正常运行</dd>
+<dt>版本</dt><dd>__VERSION__</dd>
+<dt>端口</dt><dd>__PORT__（已运行 __UPTIME__ 秒）</dd>
+<dt>同步文件</dt><dd>__BLOB__</dd>
+<dt>访问令牌</dt><dd id="token_status_text">__TOKEN_TXT__</dd>
+</dl></section>
+
+<section class="card"><h2>在 AI Pro 三端里怎么填</h2>
+<ol>
+<li>打开 AI Pro（Android / Windows / macOS），进入「设置 → NAS同步」。</li>
+<li>服务器地址填：<code id="server_addr">（本页地址）</code>
+<button type="button" class="ghost" id="copy_addr">复制地址</button></li>
+<li>访问令牌填：与本服务设置的令牌相同，三端填同一个。</li>
+<li>同步密码另行设置、三端一致（它和访问令牌是两回事，NAS 上没有同步密码）。</li>
+<li>先在常用的一端保存并同步上传，再到其他端下载合并。</li>
+</ol>
+<p class="small">本服务是局域网明文 HTTP：不要把 __PORT__ 端口映射到公网；
+外网使用请走 VPN / FN Connect / 反向代理 HTTPS。密文即使被截获也解不开，
+但令牌需要保护。</p></section>
+
+<section class="card"><h2>访问令牌</h2>
+__SETUP_SECTION__
+<label for="access_token">本页使用的访问令牌（管理下方代理设置时用）</label>
+<input id="access_token" type="password" autocomplete="off" spellcheck="false"
+ placeholder="填入与 AI Pro 三端相同的令牌">
+<div class="row">
+<button type="button" id="save_token_session">保存并加载代理状态</button>
+<button type="button" class="ghost" id="clear_token">清除</button>
+<label style="margin:0;font-weight:400"><input type="checkbox" id="show_token"
+ style="width:auto"> 显示令牌</label>
+</div>
+<p class="small">令牌只保存在本标签页的 sessionStorage 里，关掉标签页即清除；
+它只会作为 Authorization 头发送给本服务，不会发往任何第三方。</p>
+</section>
+
+<section class="card"><h2>本应用代理（仅本应用，不影响 NAS 系统与其他应用）</h2>
+<p id="proxy_status_text">填写上方访问令牌后，将自动加载当前代理状态。</p>
+<label>模式</label><select id="mode">
+<option value="none">不用代理（直连）</option>
+<option value="socks5">SOCKS5 代理</option>
+<option value="http">HTTP 代理</option>
+<option value="subscription">机场订阅（需 sing-box 核心）</option>
+</select>
 <label>SOCKS5 / HTTP 代理地址（如 socks5://127.0.0.1:7890）</label>
-<input id="proxy_url" placeholder="socks5://user:pass@host:port">
+<input id="proxy_url" autocomplete="off" spellcheck="false"
+ placeholder="socks5://user:pass@host:port（已保存时留空=保留原值）">
 <label>机场订阅链接（Clash / sing-box / base64）</label>
-<input id="subscription_url" placeholder="https://…">
+<input id="subscription_url" autocomplete="off" spellcheck="false"
+ placeholder="https://…（已保存时留空=保留原值）">
 <label>sing-box 核心路径（订阅节点走流量必需；SOCKS5/HTTP 不需要）</label>
-<input id="core_path" value="%s" placeholder="/vol1/…/sing-box">
-<label>节点</label><select id="selected_node">%s</select>
-<button onclick="save()">保存设置</button>
-<button onclick="refresh()">刷新订阅</button>
-<button onclick="check()">连通性检测</button>
+<input id="core_path" autocomplete="off" spellcheck="false" placeholder="/vol1/…/sing-box">
+<label>节点</label><select id="selected_node"></select>
+<div class="row">
+<button type="button" id="save_proxy">保存设置</button>
+<button type="button" id="refresh_sub">刷新订阅</button>
+<button type="button" id="check_proxy">连通性检测</button>
+</div>
 <p id="msg"></p>
-<p>说明：SOCKS5/HTTP 代理由本服务直接实现出站；订阅里的 ss/vmess/trojan/vless
-节点本服务只负责解析与列出，真正走流量需要你提供 sing-box 二进制路径，
-本服务会生成配置并以本地 SOCKS5（127.0.0.1:%d）拉起它，仅供本应用使用。</p>
-</fieldset>
+<p class="small">说明：SOCKS5/HTTP 代理由本服务直接实现出站；订阅里的
+ss/vmess/trojan/vless 节点本服务只负责解析与列出，真正走流量需要你提供
+sing-box 二进制路径，本服务会生成配置并以本地 SOCKS5（127.0.0.1:__CORE_PORT__）
+拉起它，仅供本应用使用。已保存的代理/订阅密钥不会回显到本页。</p>
+</section>
+
 <script>
-const q=new URLSearchParams(location.search),tok=q.get('token')||'';
-const H={'Content-Type':'application/json'}; if(tok)H['Authorization']='Bearer '+tok;
-const v=id=>document.getElementById(id).value.trim();
-async function post(path,body){const r=await fetch(path,{method:'POST',headers:H,body:JSON.stringify(body)});
- const j=await r.json().catch(()=>({}));document.getElementById('msg').textContent=
- r.ok?'✅ 成功，刷新页面查看':('❌ '+(j.error||r.status)); if(r.ok)setTimeout(()=>location.reload(),600);}
-function save(){post('/proxy/config',{mode:v('mode'),proxy_url:v('proxy_url'),
- subscription_url:v('subscription_url'),core_path:v('core_path'),selected_node:v('selected_node')});}
-function refresh(){post('/proxy/subscription/refresh',{subscription_url:v('subscription_url')});}
-function check(){post('/proxy/check',{});}
-</script></body></html>""" % (
-            VERSION, uptime, PORT, blob, "已开启" if token_set else "未开启", warn,
-            html.escape(ps["mode"]), html.escape(ps["selected_node"] or "—"),
-            "运行中" if ps["core_running"] else "未运行", check_txt, mode_opts,
-            html.escape(ps["core_path"], quote=True), node_opts, CORE_SOCKS_PORT)
+"use strict";
+const TOKEN_SET = __TOKEN_SET__;
+const $ = id => document.getElementById(id);
+const SESSION_KEY = "ai-pro-sync-token";
+$("server_addr").textContent = location.origin;
+document.querySelectorAll(".addr_copy").forEach(el => el.textContent = location.origin);
+
+// Migrate legacy ?token= links into sessionStorage and strip it from the URL.
+try {
+  const q = new URLSearchParams(location.search);
+  if (q.get("token")) {
+    sessionStorage.setItem(SESSION_KEY, q.get("token"));
+    history.replaceState(null, "", location.pathname);
+  }
+  const saved = sessionStorage.getItem(SESSION_KEY);
+  if (saved) $("access_token").value = saved;
+} catch (e) { /* sessionStorage unavailable: token input still works per-page */ }
+
+const tokenValue = () => $("access_token").value.trim();
+function authHeaders(json) {
+  const h = {};
+  if (json) h["Content-Type"] = "application/json";
+  if (tokenValue()) h["Authorization"] = "Bearer " + tokenValue();
+  return h;
+}
+function setMsg(text) { $("msg").textContent = text; }
+async function copyText(text, doneText, target) {
+  const el = target || $("msg");
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {  // plain-HTTP LAN page: clipboard API is usually unavailable
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      document.execCommand("copy"); ta.remove();
+    }
+    el.textContent = doneText;
+  } catch (e) { el.textContent = "复制失败，请长按/选中手动复制。"; }
+}
+
+async function loadProxy() {
+  let r, j;
+  try {
+    r = await fetch("/proxy/status", {headers: authHeaders(false)});
+    j = await r.json().catch(() => ({}));
+  } catch (e) { setMsg("❌ 无法连接本服务，请确认 NAS 与本页地址可达。"); return; }
+  if (r.status === 401) {
+    $("proxy_status_text").textContent =
+      "🔒 代理状态需要访问令牌：在上方填入与 AI Pro 三端相同的令牌后点「保存并加载代理状态」。";
+    return;
+  }
+  if (!r.ok) { setMsg("❌ " + (j.error || ("HTTP " + r.status))); return; }
+  $("mode").value = j.mode || "none";
+  $("core_path").value = j.core_path || "";
+  if (j.proxy) $("proxy_url").placeholder = "已保存：" + j.proxy + "（留空=保留原值）";
+  if (j.subscription) $("subscription_url").placeholder =
+    "已保存：" + j.subscription + "（留空=保留原值）";
+  const sel = $("selected_node");
+  sel.innerHTML = "";
+  (j.nodes || []).forEach(n => {
+    const o = document.createElement("option");
+    o.value = n.name || "";
+    o.textContent = (n.name || "") + "（" + (n.type || "") + " " +
+      (n.server || "") + ":" + (n.port || "") + "）";
+    if (n.name === j.selected_node) o.selected = true;
+    sel.appendChild(o);
+  });
+  const c = j.last_check || {};
+  const checkTxt = !c.at ? "未检测" :
+    ((c.ok ? "✅ 通" : "❌ 不通") + " · " + c.latency_ms + " ms · " + c.via +
+     " · " + c.at + (c.error ? " · " + c.error : ""));
+  $("proxy_status_text").textContent =
+    "当前模式：" + (j.mode || "none") + " · 节点：" + (j.selected_node || "—") +
+    " · sing-box 核心：" + (j.core_running ? "运行中" : "未运行") +
+    " · 连通性：" + checkTxt;
+}
+
+async function postProxy(path, body) {
+  let r, j;
+  try {
+    r = await fetch(path, {method: "POST", headers: authHeaders(true),
+                           body: JSON.stringify(body)});
+    j = await r.json().catch(() => ({}));
+  } catch (e) { setMsg("❌ 无法连接本服务，请确认 NAS 与本页地址可达。"); return; }
+  if (r.status === 401) {
+    setMsg("❌ 令牌不正确或未填写：请在上方填入与 AI Pro 三端相同的访问令牌。");
+    return;
+  }
+  if (!r.ok) { setMsg("❌ " + (j.error || ("HTTP " + r.status))); return; }
+  setMsg("✅ 成功。");
+  loadProxy();
+}
+const val = id => $(id).value.trim();
+$("save_proxy").addEventListener("click", () => postProxy("/proxy/config", {
+  mode: val("mode"), proxy_url: val("proxy_url"),
+  subscription_url: val("subscription_url"), core_path: val("core_path"),
+  selected_node: val("selected_node")}));
+$("refresh_sub").addEventListener("click", () =>
+  postProxy("/proxy/subscription/refresh", {subscription_url: val("subscription_url")}));
+$("check_proxy").addEventListener("click", () => postProxy("/proxy/check", {}));
+
+$("copy_addr").addEventListener("click", () =>
+  copyText(location.origin, "✅ 服务器地址已复制，粘贴到 AI Pro「设置 → NAS同步」。"));
+$("save_token_session").addEventListener("click", () => {
+  try { sessionStorage.setItem(SESSION_KEY, tokenValue()); } catch (e) {}
+  setMsg(tokenValue() ? "令牌已保存在本标签页会话，正在加载代理状态…" : "尚未填写令牌。");
+  loadProxy();
+});
+$("clear_token").addEventListener("click", () => {
+  try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
+  $("access_token").value = "";
+  $("proxy_status_text").textContent = "已清除本页令牌。填写访问令牌后将自动加载代理状态。";
+  setMsg("");
+});
+$("show_token").addEventListener("change", e => {
+  $("access_token").type = e.target.checked ? "text" : "password";
+});
+$("access_token").addEventListener("change", () => {
+  try { sessionStorage.setItem(SESSION_KEY, tokenValue()); } catch (e) {}
+  if (tokenValue()) loadProxy();
+});
+
+// First-run token setup (elements exist only while no token is set).
+if ($("generate_token")) {
+  $("generate_token").addEventListener("click", () => {
+    try {
+      const bytes = new Uint8Array(32);
+      crypto.getRandomValues(bytes);
+      $("generated_token").value =
+        Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      $("setup_msg").textContent = "已生成（尚未保存）。确认无误后点「保存令牌」。";
+    } catch (e) {
+      $("setup_msg").textContent =
+        "浏览器无法生成随机令牌，请自己在上方输入 16 位以上的一串字符再保存。";
+    }
+  });
+  $("copy_generated").addEventListener("click", () => {
+    const t = $("generated_token").value.trim();
+    if (t) copyText(t, "✅ 令牌已复制，请保存到密码管理器，并填到 AI Pro 三端。",
+                    $("setup_msg"));
+    else $("setup_msg").textContent = "还没有令牌，先点「生成令牌」。";
+  });
+  $("save_generated_token").addEventListener("click", async () => {
+    const t = $("generated_token").value.trim();
+    if (t.length < 16) {
+      $("setup_msg").textContent = "令牌至少 16 位：先点「生成令牌」，或自己输入更长的一串。";
+      return;
+    }
+    let r, j;
+    try {
+      r = await fetch("/setup/token", {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "X-AI-Pro-Setup": "1"},
+        body: JSON.stringify({token: t})});
+      j = await r.json().catch(() => ({}));
+    } catch (e) {
+      $("setup_msg").textContent = "❌ 无法连接本服务，请确认 NAS 与本页地址可达。";
+      return;
+    }
+    if (!r.ok) { $("setup_msg").textContent = "❌ " + (j.error || ("HTTP " + r.status)); return; }
+    $("setup_msg").textContent = "✅ 令牌已保存到 NAS。";
+    $("setup_done").hidden = false;
+    $("generate_token").disabled = true;
+    $("save_generated_token").disabled = true;
+    $("token_status_text").textContent = "已设置（本页不会显示令牌内容）";
+    $("access_token").value = t;
+    try { sessionStorage.setItem(SESSION_KEY, t); } catch (e) {}
+    loadProxy();
+  });
+}
+
+if (tokenValue() || !TOKEN_SET) loadProxy();
+</script></body></html>"""
+        page = (page.replace("__SETUP_SECTION__", setup_section)
+                    .replace("__VERSION__", html.escape(VERSION))
+                    .replace("__PORT__", str(PORT))
+                    .replace("__CORE_PORT__", str(CORE_SOCKS_PORT))
+                    .replace("__UPTIME__", str(uptime))
+                    .replace("__BLOB__", html.escape(blob_txt))
+                    .replace("__TOKEN_TXT__", html.escape(token_txt))
+                    .replace("__TOKEN_SET__", "true" if token_set else "false"))
         body = page.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'unsafe-inline'; "
+                         "style-src 'unsafe-inline'; connect-src 'self'; "
+                         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
-
 
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)

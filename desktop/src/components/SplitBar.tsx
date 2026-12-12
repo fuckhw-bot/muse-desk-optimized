@@ -38,7 +38,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
         onClick={() => onFocusPane(pane)}
         aria-pressed={focused}
         aria-label={`${label} ${acct.note?.trim() || acct.name}${focused ? '（当前焦点）' : ''}`}
-        className={`flex-1 h-8 px-2.5 rounded-full flex items-center gap-2 transition-colors duration-150 ease-out min-w-0 ${
+        className={`flex-1 h-8 px-3 rounded-full flex items-center gap-2 transition-colors duration-150 ease-out min-w-0 ${
           focused
             ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] shadow-2xs border border-[var(--wf-hairline)]'
             : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
@@ -48,7 +48,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
           className={`text-[11px] font-medium px-1.5 py-px rounded-full shrink-0 ${
             pane === 'primary'
               ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]'
-              : 'bg-[#C8641E]/15 text-[#C8641E]'
+              : 'bg-[var(--wf-coral-soft)] text-[var(--wf-coral)]'
           }`}
         >
           {label}
@@ -62,7 +62,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
         ) : (
           <DefaultMuseAvatar color={acct.color} size={16} className="rounded-[4px]" />
         )}
-        <span className="text-[13px] truncate">{acct.note?.trim() || acct.name}</span>
+        <span className="text-[13px] font-medium truncate">{acct.note?.trim() || acct.name}</span>
         <span className="text-[11px] font-medium px-1.5 py-px rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">
           {PLATFORM_LABEL[accountPlatform(acct)]}
         </span>
@@ -71,7 +71,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
   };
 
   return (
-    <div className="mx-3 mt-2 mb-2 h-9 p-0.5 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)] flex items-center gap-1 shrink-0">
+    <div className="mx-3 mt-2 mb-2 h-10 p-1 rounded-full bg-[var(--wf-well)] border border-[var(--wf-hairline)] flex items-center gap-1 shrink-0">
       {renderPaneBadge(primary, 'primary', '左屏')}
       {renderPaneBadge(secondary, 'secondary', '右屏')}
       <button
@@ -79,7 +79,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
         disabled={accountPlatform(primary) !== 'muse' || accountPlatform(secondary) !== 'muse'}
         onClick={onToggleTheater}
         title={accountPlatform(primary) === 'muse' && accountPlatform(secondary) === 'muse' ? '开启/关闭双 Muse 互动剧场' : '互动剧场仅支持双 Muse 账号，Hark/自定义账号已禁用'}
-        className={`wf-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
+        className={`wf-press h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
           theaterOpen
             ? 'bg-[var(--wf-primary)] text-white'
             : 'bg-[var(--wf-page)] text-[var(--wf-accent)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-accent-soft)]'

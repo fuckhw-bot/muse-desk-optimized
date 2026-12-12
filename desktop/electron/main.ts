@@ -376,10 +376,18 @@ function createWindow(): void {
   });
 
   // Tray icon
-  const trayPath = resolveAssetPath('tray-icon.png');
-  const trayImg = fs.existsSync(trayPath)
+  // Menu-bar/tray icon at standard size: macOS 22pt (44px @2x asset),
+  // Windows 16px (32px @2x). The old 64px asset rendered oversized.
+  const isMac = process.platform === 'darwin';
+  const trayFile = isMac ? 'tray-icon.png' : 'tray-icon-win.png';
+  const trayPath = resolveAssetPath(trayFile);
+  let trayImg = fs.existsSync(trayPath)
     ? nativeImage.createFromPath(trayPath)
     : appIcon ?? nativeImage.createEmpty();
+  const trayPt = isMac ? 22 : 16;
+  if (!trayImg.isEmpty()) {
+    trayImg = trayImg.resize({ width: trayPt, height: trayPt, quality: 'best' });
+  }
   tray = new Tray(trayImg);
   tray.setToolTip('AI Pro — 20+ AI 平台多账号工作台');
   tray.on('click', () => {

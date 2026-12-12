@@ -149,10 +149,10 @@ public class MainActivity extends Activity {
     private static int DANGER = Color.parseColor("#D92D20"); // 4.83:1 on white (was #E5484D 3.91)
     private static int TAB_BG = Color.parseColor("#F7F7F7");    // WeChat BG-1 tab/input bar
     private static int SEARCH_BG = Color.parseColor("#FFFFFF"); // search box on canvas
-    private static int BADGE_RED = Color.parseColor("#FA5151"); // WeChat badge red (dot, no text)
+    private static int BADGE_RED = Color.parseColor("#D92D20"); // white badge text AA (was #FA5151 ~3:1)
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.8.7";
+    private static final String APP_VERSION = "1.8.8";
 
     static final class Account {
         String id;
@@ -354,7 +354,7 @@ public class MainActivity extends Activity {
             TEAL = Color.parseColor("#0F766E"); TEAL_SOFT = Color.parseColor("#D9ECE9");
             CUSTOM_SOFT = Color.parseColor("#DBEAFE"); DANGER = Color.parseColor("#D92D20");
             TAB_BG = Color.parseColor("#F7F7F7"); SEARCH_BG = Color.parseColor("#FFFFFF");
-            BADGE_RED = Color.parseColor("#FA5151");
+            BADGE_RED = Color.parseColor("#D92D20");
             WARN_BG = Color.parseColor("#FDF0E2"); WARN_INK = Color.parseColor("#9A5B13");
             PRIMARY = Color.parseColor("#0F66E0");
             ACCENT_TEXT = Color.parseColor("#0F66E0");
@@ -377,7 +377,7 @@ public class MainActivity extends Activity {
         CUSTOM_SOFT = Color.parseColor("#17345C");
         DANGER = Color.parseColor("#FA5151");
         TAB_BG = Color.parseColor("#1E1E1E"); SEARCH_BG = Color.parseColor("#2C2C2C");
-        BADGE_RED = Color.parseColor("#FA5151");
+        BADGE_RED = Color.parseColor("#D92D20");
         WARN_BG = Color.parseColor("#33270F");
         WARN_INK = Color.parseColor("#E0A526");
         PRIMARY = Color.parseColor("#0F66E0"); // white text stays AA on dark too
@@ -432,6 +432,8 @@ public class MainActivity extends Activity {
         t.setTextColor(color);
         if (bold) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); // WeChat 500, never 700
         t.setFontFeatureSettings("tnum"); // tabular digits: times/counts don't jitter
+        t.setIncludeFontPadding(false); // same optical box in rows/badges/buttons
+        t.setLetterSpacing(0f);
         return t;
     }
 
@@ -451,14 +453,24 @@ public class MainActivity extends Activity {
         input.setHintTextColor(SECONDARY); // TERTIARY on CHIP was <4.5:1
         input.setTextColor(INK);
         input.setTextSize(16 * fontScale);
-        input.setBackground(rounded(CHIP, 0, 8));
+        input.setIncludeFontPadding(false);
+        input.setLetterSpacing(0f);
+        input.setHighlightColor(CUSTOM_SOFT);
+        // Focus ring in accent blue: a plain filled box gave no focus cue.
+        android.graphics.drawable.StateListDrawable bg =
+                new android.graphics.drawable.StateListDrawable();
+        bg.addState(new int[]{android.R.attr.state_focused}, rounded(CHIP, ACCENT, 8));
+        bg.addState(new int[]{}, rounded(CHIP, 0, 8));
+        input.setBackground(bg);
         input.setPadding(dp(12), dp(12), dp(12), dp(12));
         input.setMinHeight(dp(52));
         if (multiline) {
             input.setMinLines(4);
             input.setGravity(Gravity.TOP);
+            input.setLineSpacing(0, 1.3f);
         } else {
             input.setSingleLine(true);
+            input.setGravity(Gravity.CENTER_VERTICAL);
         }
         return input;
     }
@@ -466,11 +478,30 @@ public class MainActivity extends Activity {
     /** Wrap a form field with dialog content margins (24dp sides). */
     private View dialogForm(View field) {
         LinearLayout holder = new LinearLayout(this);
-        holder.setPadding(dp(24), dp(8), dp(24), 0);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        holder.setPadding(dp(24), dp(8), dp(24), dp(8));
         holder.addView(field, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         return holder;
+    }
+
+    /** Form field label: one size/rhythm for NAS 设置 / 模板变量 etc.
+     *  (was 13sp 10/4 in NAS, 14sp 12/6 in templates). */
+    private TextView formLabel(String text) {
+        TextView t = label(text, 13, SECONDARY, false);
+        t.setPadding(0, dp(12), 0, dp(6));
+        t.setLineSpacing(0, 1.3f);
+        return t;
+    }
+
+    /** 0.5dp hairline at the shared weight (tab bar used a full 1dp). */
+    private View hairlineView() {
+        View d = new View(this);
+        d.setBackgroundColor(HAIRLINE);
+        d.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2)));
+        return d;
     }
 
     /** Pressed/focused background: base surface mixed 8% toward ink (works
@@ -523,8 +554,12 @@ public class MainActivity extends Activity {
         b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         b.setMinWidth(dp(48));
         b.setMinHeight(dp(48));
+        b.setIncludeFontPadding(false);
+        b.setLetterSpacing(0f);
+        b.setElevation(0f);
+        b.setStateListAnimator(null); // no Material lift over the flat chip
         b.setBackground(pressedBg(CHIP, 8));
-        b.setPadding(dp(16), dp(6), dp(16), dp(6));
+        b.setPadding(dp(16), 0, dp(16), 0);
         b.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
         return b;
@@ -618,6 +653,7 @@ public class MainActivity extends Activity {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.addView(bar);
+        wrap.addView(hairlineView()); // canvas bar vs search/list below
         return wrap;
     }
 
@@ -720,7 +756,8 @@ public class MainActivity extends Activity {
             return true;
         });
         searchInput.setBackgroundColor(Color.TRANSPARENT);
-        searchInput.setPadding(dp(8), 0, 0, 0);
+        searchInput.setPadding(dp(8), 0, dp(4), 0);
+        searchInput.setIncludeFontPadding(false);
         searchInput.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
             public void onTextChanged(CharSequence c, int a, int b, int d) {
@@ -732,11 +769,11 @@ public class MainActivity extends Activity {
         wrap.addView(searchInput, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         TextView clear = label("取消", 15, ACCENT_TEXT, false);
-        clear.setGravity(Gravity.CENTER);
+        clear.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         clear.setContentDescription("取消搜索");
         clear.setVisibility(View.GONE);
-        clear.setMinWidth(dp(48)); // 48dp touch target (was ~36x40)
-        clear.setPadding(dp(8), 0, dp(4), 0);
+        clear.setMinWidth(dp(52)); // touch target; text flush to 16dp page edge
+        clear.setPadding(dp(8), 0, 0, 0);
         clear.setBackground(pressedBg(CANVAS, 8));
         clear.setOnClickListener(v -> {
             searchInput.setText("");
@@ -752,11 +789,11 @@ public class MainActivity extends Activity {
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.HORIZONTAL);
         outer.setGravity(Gravity.CENTER_VERTICAL);
-        outer.setPadding(dp(12), dp(4), dp(8), dp(4));
+        outer.setPadding(dp(16), dp(8), dp(16), dp(8)); // 16dp page margin
         outer.addView(wrap, new LinearLayout.LayoutParams(
                 0, dp(44), 1f)); // was 40dp touch height
         outer.addView(clear, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
         return outer;
     }
 
@@ -801,10 +838,7 @@ public class MainActivity extends Activity {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setBackgroundColor(TAB_BG);
-        View divider = new View(this);
-        divider.setBackgroundColor(HAIRLINE);
-        wrap.addView(divider, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        wrap.addView(hairlineView());
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setPadding(0, dp(4), 0, dp(4));
@@ -825,7 +859,7 @@ public class MainActivity extends Activity {
                 tabBadge = label("", 10, Color.WHITE, true);
                 tabBadge.setGravity(Gravity.CENTER);
                 tabBadge.setBackground(rounded(BADGE_RED, 0, 999));
-                tabBadge.setPadding(dp(5), 0, dp(5), 0);
+                tabBadge.setPadding(dp(6), 0, dp(6), 0);
                 tabBadge.setMinWidth(dp(18));
                 tabBadge.setMinHeight(dp(18));
                 tabBadge.setVisibility(View.GONE);
@@ -839,6 +873,7 @@ public class MainActivity extends Activity {
             item.addView(iconWrap, new LinearLayout.LayoutParams(dp(28), dp(28)));
             TextView text = label(names[i], 10, SECONDARY, false);
             text.setGravity(Gravity.CENTER);
+            text.setPadding(0, dp(2), 0, 0);
             item.addView(text);
             tabIcons[i] = icon;
             tabLabels[i] = text;
@@ -985,6 +1020,7 @@ public class MainActivity extends Activity {
         col.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView t = label(text, 15, SECONDARY, false);
         t.setGravity(Gravity.CENTER);
+        t.setLineSpacing(0, 1.35f);
         t.setPadding(0, dp(16), 0, dp(16));
         col.addView(t);
         Button b = chipButton(buttonText);
@@ -1113,6 +1149,7 @@ public class MainActivity extends Activity {
         TextView badge = label(a.platformLabel(), 11, badgeTextColor(a), true);
         badge.setBackground(rounded(platformSoft(a), 0, 999));
         badge.setPadding(dp(8), dp(2), dp(8), dp(2));
+        badge.setMinHeight(dp(20));
         badge.setGravity(Gravity.CENTER);
         return badge;
     }
@@ -1131,20 +1168,20 @@ public class MainActivity extends Activity {
                     10, Color.WHITE, true);
             badge.setGravity(Gravity.CENTER);
             badge.setBackground(rounded(BADGE_RED, 0, 999));
-            badge.setPadding(dp(5), 0, dp(5), 0);
+            badge.setPadding(dp(6), 0, dp(6), 0);
             badge.setMinWidth(dp(18));
             badge.setMinHeight(dp(18));
             FrameLayout.LayoutParams rdlp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(18));
             rdlp.gravity = Gravity.TOP | Gravity.END;
-            rdlp.setMargins(0, -dp(4), -dp(6), 0); // straddle avatar corner (WeChat badge)
+            rdlp.setMargins(0, -dp(4), -dp(4), 0); // straddle avatar corner (WeChat badge)
             avatarHolder.addView(badge, rdlp);
         }
         row.addView(avatarHolder);
 
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
-        texts.setPadding(dp(12), 0, dp(8), 0);
+        texts.setPadding(dp(12), 0, dp(12), 0);
         LinearLayout nameRow = new LinearLayout(this);
         nameRow.setOrientation(LinearLayout.HORIZONTAL);
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1159,7 +1196,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.setMargins(dp(6), 0, 0, 0);
+        blp.setMargins(dp(8), 0, 0, 0);
         nameRow.addView(badge, blp);
         texts.addView(nameRow);
         String subtitle;
@@ -1200,11 +1237,16 @@ public class MainActivity extends Activity {
         if (!contactsStyle) {
             LinearLayout right = new LinearLayout(this);
             right.setOrientation(LinearLayout.VERTICAL);
-            right.setGravity(Gravity.END);
+            // Top-align with the name line (was vertically centred in the row).
+            right.setGravity(Gravity.END | Gravity.TOP);
             right.setPadding(0, dp(2), 0, 0);
             TextView time = label(timeLabel(a.lastUsed), 12, SECONDARY, false); // TERTIARY on pinned bg 4.24:1
             right.addView(time);
-            row.addView(right);
+            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rightLp.gravity = Gravity.TOP; // override row centre gravity
+            row.addView(right, rightLp);
         }
 
         row.setContentDescription(displayName(a) + "，" + a.platformLabel()
@@ -1275,11 +1317,13 @@ public class MainActivity extends Activity {
         if (value != null) {
             TextView v = label(value, 14, SECONDARY, false);
             v.setSingleLine(true);
+            v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            v.setMaxWidth(dp(132)); // long tag names ellipsize, title keeps room
             row.addView(v);
         }
         ImageView chevron = iconView(R.drawable.ic_chevron_right, 20, TERTIARY);
         LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(dp(20), dp(20));
-        chLp.setMargins(dp(4), 0, 0, 0);
+        chLp.setMargins(dp(8), 0, 0, 0);
         row.addView(chevron, chLp);
         row.setOnClickListener(v -> action.run());
         return row;
@@ -1325,18 +1369,18 @@ public class MainActivity extends Activity {
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
             header.setBackground(pressedBg(CANVAS, 0)); // WeChat group band
-            header.setPadding(dp(16), 0, dp(12), 0);
+            header.setPadding(dp(16), 0, dp(16), 0);
             header.setMinimumHeight(dp(44)); // was 32dp touch target
             TextView title = label(PLATFORM_LABELS[g] + " 好友", 13, SECONDARY, false);
             header.addView(title, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             header.addView(label(online + "/" + members.size() + " 已打开",
-                    12, SECONDARY, false)); // TERTIARY on canvas was 3.88:1
+                    13, SECONDARY, false)); // same size as group title; TERTIARY was 3.88:1
             ImageView fold = iconView(R.drawable.ic_chevron_right, 18, SECONDARY);
             fold.setRotation(collapsed ? 0 : 90); // vector, was ›/⌄ glyph chars
             LinearLayout.LayoutParams foldLp =
                     new LinearLayout.LayoutParams(dp(18), dp(18));
-            foldLp.setMargins(dp(4), 0, 0, 0);
+            foldLp.setMargins(dp(8), 0, 0, 0);
             header.addView(fold, foldLp);
             header.setContentDescription(PLATFORM_LABELS[g] + "好友分组，"
                     + members.size() + "个账号" + (collapsed ? "，已折叠" : ""));
@@ -1352,7 +1396,7 @@ public class MainActivity extends Activity {
                     TextView empty = label("暂无好友，点按添加", 14, SECONDARY, false);
                     empty.setBackground(pressedBg(PAGE, 0));
                     empty.setPadding(dp(16), dp(12), dp(16), dp(12));
-                    empty.setMinimumHeight(dp(48));
+                    empty.setMinimumHeight(dp(56));
                     empty.setGravity(Gravity.CENTER_VERTICAL);
                     empty.setContentDescription("暂无好友，点按添加朋友");
                     empty.setOnClickListener(v -> addFriendMenu());
@@ -1405,7 +1449,7 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------- 发现 page
 
     private TextView countValue(int n) {
-        return n > 0 ? label(String.valueOf(n), 14, TERTIARY, false) : null;
+        return n > 0 ? label(String.valueOf(n), 14, SECONDARY, false) : null; // match other cell values
     }
 
     /** 发现 = core tools only, one home each: 模板与短语（合并）/笔记本/
@@ -1438,6 +1482,9 @@ public class MainActivity extends Activity {
                                 14, SECONDARY, false),
                         v -> nasSyncMenu()),
         }));
+        View bottomPad = new View(this); // same 24dp tail as 我 page
+        col.addView(bottomPad, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(24)));
         return page;
     }
 
@@ -1498,8 +1545,11 @@ public class MainActivity extends Activity {
         LinearLayout headTexts = new LinearLayout(this);
         headTexts.setOrientation(LinearLayout.VERTICAL);
         headTexts.setPadding(dp(16), 0, 0, 0);
-        headTexts.addView(label("AI Pro · " + accounts.size() + " 个账号",
-                20, INK, true));
+        TextView headTitle = label("AI Pro · " + accounts.size() + " 个账号",
+                20, INK, true);
+        headTitle.setSingleLine(true);
+        headTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        headTexts.addView(headTitle);
         TextView sub = label(plat.toString(), 14, SECONDARY, false);
         sub.setPadding(0, dp(4), 0, 0);
         sub.setLineSpacing(0, 1.3f);
@@ -1509,22 +1559,22 @@ public class MainActivity extends Activity {
                 + " · 已打开 " + liveViews.size()
                 + (unreadTotal > 0 ? " · 未读 " + unreadTotal : "")
                 + "（未打开的账号不猜测登录态）", 13, SECONDARY, false);
-        sub2.setPadding(0, dp(2), 0, 0);
+        sub2.setPadding(0, dp(4), 0, 0);
         sub2.setLineSpacing(0, 1.3f);
         headTexts.addView(sub2);
         TextView pill = label(multiProfile
                         ? "账号隔离生效 · 每账号独立登录状态"
                         : "共享登录状态 · 本机 WebView 不支持隔离",
-                12, multiProfile ? ACCENT_TEXT : WARN_INK, false);
-        pill.setPadding(dp(12), dp(10), dp(12), dp(10));
-        pill.setMinHeight(dp(40));
+                13, multiProfile ? ACCENT_TEXT : WARN_INK, false);
+        pill.setPadding(dp(12), 0, dp(12), 0);
+        pill.setMinHeight(dp(48)); // tappable: full touch target
         pill.setBackground(pressedBg(multiProfile ? CUSTOM_SOFT : WARN_BG, 999));
         pill.setGravity(Gravity.CENTER);
         pill.setContentDescription("账号隔离状态，点按查看说明");
         LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        pillLp.setMargins(0, dp(10), 0, 0);
+        pillLp.setMargins(0, dp(12), 0, 0);
         pill.setLayoutParams(pillLp);
         pill.setOnClickListener(v -> showIsolationInfo());
         headTexts.addView(pill);
@@ -1886,7 +1936,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         dialog()
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.8.8：UI 细节全面打磨——三端对话框/页面间距对齐、字阶、输入框与按钮统一，编辑朋友表单重排（标签与说明分层、开关样式、粘性底栏），安卓对话框新主题（圆角/按钮/字号）、未读角标对比度达标、分割线与页边距统一；额度做实（设置→用量数据探针，显示剩余%与重置时间）；NAS 根页面免令牌友好设置页。\n\n1.8.7：核心精简与三端同步——删花里胡哨功能与通知中心、形象首次登录只取一次且静默、消息未读提醒、打开账号即显示、缓存默认不留机、我页总览、消息页＋恢复、额度副标题、手机群聊、Gemini兼容、新图标；NAS同步（飞牛WebDAV/.fpk服务）同步账号/模板/笔记本/设置与可选登录状态，三端免重复登录；后台保活加强（安卓前台服务/桌面托盘防挂起）。\n\n1.8.6：修复安卓 CI 图标检查路径错误导致 APK 未附到 Release；缓存治理——启动自动清理更新包/过期拍摄截图、网页缓存超 300MB 自动清理、存储分析分项显示。\n\n1.8.5：桌面收藏夹也删除（与安卓一致），工具箱收敛为四页签。\n\n1.8.4：功能精简——删除摇一摇切号、头像框、无痕模式、阅读模式、剪贴板历史、收藏夹、通知中心、使用统计、智能切号、技能·MCP共享中心、半成品英文界面等无用/重复功能，发现页与聊天＋面板更清爽；核心多账号、上传、头像同步、模板、备份保留。\n\n1.8.3：修复头像同步误抓附件文件图标（MD/PDF 等）与会话标题覆盖账号形象/名称；头像与名称候选可信度评分，弱候选不再覆盖已有形象。\n\n1.8.2：修复 19 个图标不显示（矢量 pathData 属性写错，设置中心/搜索/上传等图标缺失），全量图标审计+回归检查。\n\n1.8.1：UI 深度打磨——发现页 4×4 重组+实时计数、28 个新语义图标、弹窗跟随应用主题、表单统一、对比度 AA、聊天加载进度；桌面修复设置中心空白页、mac 红绿灯重叠、命令面板滚动、键盘可达。\n\n1.8.0：新增 42 项功能——Prompt 模板库/快捷短语/收藏夹/剪贴板历史/全局搜索/标签分组/账号备注/批量管理/账号排序/头像框颜色/桌面 UA/无痕账号/页面缩放/阅读模式/页内查找/对话导出/截图分享/总结本页/翻译选中/账号提醒/深链 aipro:// /桌面快捷方式/定时深色/屏幕常亮/声音触感/摇一摇切号/配置导入导出/备份提醒/诊断信息/新手引导/中英切换/账号列表导出/分享账号/双击回顶/每账号清缓存/使用统计/账号健康中心/网络诊断/存储分析/通知中心/最近文件/无障碍描述。\n\n1.7.3：头像改为登录后自动获取（未登录不误抓、不覆盖缓存）；全面对标微信 39 项偏差修复。\n\n1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -2043,12 +2093,9 @@ public class MainActivity extends Activity {
         for (int i = 0; i < cells.length; i++) {
             group.addView(cells[i]);
             if (i < cells.length - 1) {
-                View d = new View(this);
-                d.setBackgroundColor(HAIRLINE);
-                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2));
-                dlp.setMargins(dp(64), 0, 0, 0);
-                d.setLayoutParams(dlp);
+                View d = hairlineView();
+                LinearLayout.LayoutParams dlp = (LinearLayout.LayoutParams) d.getLayoutParams();
+                dlp.setMargins(dp(64), 0, 0, 0); // starts at cell text edge
                 group.addView(d);
             }
         }
@@ -2062,7 +2109,7 @@ public class MainActivity extends Activity {
         cell.setOrientation(LinearLayout.HORIZONTAL);
         cell.setGravity(Gravity.CENTER_VERTICAL);
         cell.setBackground(pressedBg(PAGE, 0));
-        cell.setPadding(dp(16), 0, dp(12), 0);
+        cell.setPadding(dp(16), 0, dp(16), 0); // chevron edge = 16dp page margin
         cell.setMinimumHeight(dp(56));
         FrameLayout iconHolder = new FrameLayout(this);
         ImageView icon = iconView(iconRes, 26, iconColor);
@@ -2079,6 +2126,7 @@ public class MainActivity extends Activity {
         if (valueView != null) {
             valueView.setSingleLine(true);
             valueView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            valueView.setMaxWidth(dp(160)); // storage summary etc. can't squeeze title
             cell.addView(valueView);
             // Keep a11y description in sync when the value changes in place.
             valueView.addTextChangedListener(new TextWatcher() {
@@ -2091,7 +2139,7 @@ public class MainActivity extends Activity {
         }
         ImageView chevron = iconView(R.drawable.ic_chevron_right, 20, TERTIARY);
         LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(dp(20), dp(20));
-        chLp.setMargins(dp(4), 0, 0, 0);
+        chLp.setMargins(dp(8), 0, 0, 0);
         cell.addView(chevron, chLp);
         cell.setContentDescription(valueView != null
                 ? title + "，" + valueView.getText() : title);
@@ -2174,7 +2222,7 @@ public class MainActivity extends Activity {
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.HORIZONTAL);
         titles.setGravity(Gravity.CENTER_VERTICAL);
-        titles.setPadding(dp(12), 0, dp(8), 0);
+        titles.setPadding(dp(4), 0, dp(8), 0); // 12dp visual gap from 32dp avatar in its 48dp holder
         webTitle = label("", 17, INK, true);
         webTitle.setContentDescription("账号名（点按查看详情）");
         webTitle.setMinHeight(dp(48));
@@ -2187,10 +2235,12 @@ public class MainActivity extends Activity {
         webTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titles.addView(webTitle);
         webBadge = label("", 11, CORAL, true);
+        webBadge.setMinHeight(dp(20));
+        webBadge.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.setMargins(dp(6), 0, 0, 0);
+        blp.setMargins(dp(8), 0, 0, 0);
         titles.addView(webBadge, blp);
         bar.addView(titles, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -2198,10 +2248,7 @@ public class MainActivity extends Activity {
         overflow.setOnClickListener(v -> webOverflowMenu());
         bar.addView(overflow);
         screen.addView(bar);
-        View divider = new View(this);
-        divider.setBackgroundColor(HAIRLINE);
-        screen.addView(divider, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2)));
+        screen.addView(hairlineView());
 
         stage = new FrameLayout(this);
         stage.setBackgroundColor(PAGE);
@@ -2228,13 +2275,14 @@ public class MainActivity extends Activity {
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         bottom.setBackgroundColor(TAB_BG);
-        bottom.setPadding(dp(12), dp(4), dp(12), dp(4));
+        bottom.setPadding(dp(4), dp(4), dp(4), dp(4)); // glyph edge = 16dp, like top bar
         ImageView gridBtn = iconView(R.drawable.ic_plus_circle, 48, SECONDARY);
         gridBtn.setContentDescription("更多功能：相册、拍摄、文件");
-        gridBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        gridBtn.setPadding(dp(12), dp(12), dp(12), dp(12)); // 24dp glyph, same as iconButton
         gridBtn.setBackground(pressedBg(TAB_BG, 12));
         gridBtn.setOnClickListener(v -> showChatGridMenu());
         bottom.addView(gridBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        screen.addView(hairlineView());
         screen.addView(bottom);
         return screen;
     }
@@ -2291,8 +2339,12 @@ public class MainActivity extends Activity {
         Dialog dialog = new Dialog(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackgroundColor(TAB_BG);
-        col.setPadding(dp(16), dp(8), dp(16), dp(20));
+        GradientDrawable sheetBg = new GradientDrawable();
+        sheetBg.setColor(TAB_BG);
+        float sr = dp(12); // top corners only, like the action sheet
+        sheetBg.setCornerRadii(new float[]{sr, sr, sr, sr, 0, 0, 0, 0});
+        col.setBackground(sheetBg);
+        col.setPadding(dp(16), dp(12), dp(16), dp(24));
         View handle = new View(this); // sheet affordance
         handle.setBackground(rounded(TERTIARY, 0, 999));
         LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(36), dp(4));
@@ -2337,7 +2389,7 @@ public class MainActivity extends Activity {
                 item.setOrientation(LinearLayout.VERTICAL);
                 item.setGravity(Gravity.CENTER);
                 FrameLayout tile = new FrameLayout(this);
-                tile.setBackground(rounded(SEARCH_BG, 0, 12));
+                tile.setBackground(rounded(SEARCH_BG, HAIRLINE, 12)); // white tile needs an edge on #F7F7F7
                 ImageView icon = iconView(icons[idx], 28, SECONDARY);
                 FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(28), dp(28));
                 ilp.gravity = Gravity.CENTER;
@@ -2346,7 +2398,7 @@ public class MainActivity extends Activity {
                 TextView text = label(labels[idx], 12, SECONDARY, false);
                 text.setGravity(Gravity.CENTER);
                 text.setSingleLine(true);
-                text.setPadding(0, dp(6), 0, 0);
+                text.setPadding(0, dp(8), 0, 0);
                 item.addView(text);
                 item.setContentDescription(labels[idx]);
                 item.setBackground(pressedBg(TAB_BG, 12));
@@ -2361,6 +2413,8 @@ public class MainActivity extends Activity {
         if (window != null) {
             window.setGravity(Gravity.BOTTOM);
             window.setWindowAnimations(R.style.BottomSheetAnim);
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                    Color.TRANSPARENT)); // rounded sheet corners show through
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.WRAP_CONTENT);
         }
@@ -3352,6 +3406,10 @@ public class MainActivity extends Activity {
         public void onReply() {
             uiHandler.post(() -> onReplyActivity(accountId));
         }
+        @JavascriptInterface
+        public void quotaResult(String label) {
+            uiHandler.post(() -> onQuotaResult(accountId, label));
+        }
     }
 
     /**
@@ -3473,47 +3531,44 @@ public class MainActivity extends Activity {
      * for quota/usage/reset signals. Only stored when a real signal
      * (with a number/time) is found — never fabricated.
      */
+    /**
+     * Quota probe inside the account's logged-in page. Muse quota is
+     * NOT on the chat page — Settings>General>Usage via
+     * fetchSubscriptionAction (percentUsed/resetsAt/topupLabel); probe
+     * also scans visible text, storage, usage-like endpoints. Label
+     * only from explicit signals; cached with timestamp.
+     */
+    private static final String QUOTA_PROBE_JS = "(async () => {\n  const lines = [], payloads = [], seen = new Set();\n  const pushLine = (t) => { t = String(t||'').replace(/\\s+/g,' ').trim();\n    if (t.length<4||t.length>90||seen.has(t)||!/\\d/.test(t)) return;\n    if (!/(\u5269\u4f59|\u989d\u5ea6|\u7528\u91cf|\u914d\u989d|\u9650\u989d|\u53ef\u7528|\u5df2\u7528|quota|usage|remaining|limit|resets?|\u91cd\u7f6e|\u6062\u590d|weekly|additional tokens|tokens? left)/i.test(t)) return;\n    seen.add(t); if (lines.length<80) lines.push(t); };\n  try { const raw=(document.body?document.body.innerText:'').split(/\\n+/)\n      .map(x=>x.replace(/\\s+/g,' ').trim()).filter(Boolean);\n    raw.forEach(pushLine);\n    for(let i=0;i+1<raw.length;i++) pushLine(raw[i]+' '+raw[i+1]); } catch(e){}\n  const scan = (s) => { if (s && s.length<=200000 &&\n    /(percentUsed|usedPercent|remainingPercent|resetsAt|topupLabel|quota|usage)/i.test(s))\n    payloads.push(s.slice(0,20000)); };\n  try { for (const st of [localStorage,sessionStorage])\n    for (let i=0;i<st.length&&i<200;i++){ const k=st.key(i);\n      if(k&&/(usage|quota|subscription|billing|entitlement|plan)/i.test(k)) scan(st.getItem(k)); } } catch(e){}\n  const fetchText = async (url,init) => { try {\n      const ctl=new AbortController(); const t=setTimeout(()=>ctl.abort(),5000);\n      const r=await fetch(url,Object.assign({credentials:'include',signal:ctl.signal},init||{}));\n      clearTimeout(t); if(!r.ok) return '';\n      const ct=r.headers.get('content-type')||'';\n      if(!/(json|text|flight|x-component)/i.test(ct)) return '';\n      return (await r.text()).slice(0,60000); } catch(e){ return ''; } };\n  try { const urls=new Set();\n    performance.getEntriesByType('resource').forEach(e=>{ try{ const u=new URL(e.name);\n      if(u.origin===location.origin&&/(usage|subscription|quota|billing|entitlement)/i.test(u.pathname))\n        urls.add(u.pathname+u.search); }catch(err){} });\n    ['/api/usage','/api/account/usage','/api/subscription','/api/me/usage','/api/user/usage','/api/billing/usage','/api/quota','/api/entitlements'].forEach(p=>urls.add(p));\n    for (const u of Array.from(urls).slice(0,10)) { scan(await fetchText(u));\n      if (payloads.length>=4) break; } } catch(e){}\n  try { if (/(^|\\.)muse\\.ai$/i.test(location.hostname) && payloads.length===0) {\n      const chunkUrls=new Set();\n      performance.getEntriesByType('resource').forEach(e=>{\n        if(/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name); });\n      document.querySelectorAll('script[src]').forEach(s=>{\n        if(/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src); });\n      let actionId=''; const chunks=Array.from(chunkUrls).slice(0,48);\n      for(let i=0;i<chunks.length&&!actionId;i+=8){\n        const texts=await Promise.all(chunks.slice(i,i+8).map(async u=>{\n          try{const r=await fetch(u);return r.ok?(await r.text()).slice(0,400000):'';}catch(e){return '';} }));\n        for(const txt of texts){ if(!txt.includes('fetchSubscriptionAction')) continue;\n          const m=txt.match(/fetchSubscriptionAction[^a-zA-Z0-9]{0,120}?([a-f0-9]{40,64})/)||\n                  txt.match(/([a-f0-9]{40,64})[^a-zA-Z0-9]{0,120}?fetchSubscriptionAction/);\n          if(m){actionId=m[1];break;} } }\n      if(actionId) scan(await fetchText(location.pathname,{method:'POST',\n        headers:{'Next-Action':actionId,'Content-Type':'text/plain;charset=UTF-8'},body:'[]'}));\n  } } catch(e){}\n  // ---- compute label (mirror desktop parseQuotaPayload/Label) ----\n  const fmtReset=(raw)=>{ let d=null; const n=Number(raw);\n    if(isFinite(n)&&n>1e11)d=new Date(n); else if(isFinite(n)&&n>1e9)d=new Date(n*1000);\n    else { const t=Date.parse(raw); if(isFinite(t))d=new Date(t); }\n    if(!d||isNaN(d.getTime()))return '';\n    const wd=['\u5468\u65e5','\u5468\u4e00','\u5468\u4e8c','\u5468\u4e09','\u5468\u56db','\u5468\u4e94','\u5468\u516d'][d.getDay()];\n    const p=v=>String(v).padStart(2,'0');\n    return (d.getMonth()+1)+'\u6708'+d.getDate()+'\u65e5 '+wd+' '+p(d.getHours())+':'+p(d.getMinutes())+' \u91cd\u7f6e'; };\n  for (const text of payloads) {\n    const num=re=>{const m=text.match(re);return m&&isFinite(Number(m[1]))?Number(m[1]):null;};\n    let used=num(/\"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n    const rem=num(/\"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n    if(used==null&&rem!=null)used=100-rem;\n    const rm=text.match(/\"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt)\"\\s*[:=]\\s*\"?([^\",}\\]]+)/i);\n    const top=text.match(/\"topupLabel\"\\s*[:=]\\s*\"([^\"]{2,60})\"/i);\n    if(used!=null&&used>=0&&used<=100){\n      let label='\u5269\u4f59 '+Math.max(0,Math.min(100,Math.round(100-used)))+'%\uff08\u5df2\u7528 '+Math.round(used)+'%\uff09';\n      const rs=rm?fmtReset(rm[1].trim()):''; if(rs)label+=' \u00b7 '+rs;\n      if(top)label+=' \u00b7 \u9644\u52a0 '+top[1];\n      return label.slice(0,72); }\n    if(top) return ('\u9644\u52a0\u989d\u5ea6 '+top[1]).slice(0,64);\n  }\n  const cand=lines.filter(l=>!/(\u5347\u7ea7|\u5f00\u901a|\u8d2d\u4e70|pricing|upgrade to|subscribe now)/i.test(l));\n  if(!cand.length) return '';\n  const score=l=>(/(\u5269\u4f59|remaining|tokens? left)/i.test(l)?4:0)+\n    (/(\u7528\u91cf|\u989d\u5ea6|usage|quota|weekly|% used|\u5df2\u7528)/i.test(l)?3:0)+\n    (/(\u91cd\u7f6e|resets?)/i.test(l)?2:0)+(/%|tokens?|credits?/i.test(l)?1:0);\n  cand.sort((a,b)=>score(b)-score(a)||a.length-b.length);\n  let best=cand[0];\n  if(!/(\u91cd\u7f6e|resets?)/i.test(best)){ const r=cand.find(l=>l!==best&&/(\u91cd\u7f6e|resets?)/i.test(l));\n    if(r)best=(best+' \u00b7 '+r).slice(0,64); }\n  return best;\n})().then(label=>{try{AiProBridge.quotaResult(label||'');}catch(e){}})\n  .catch(()=>{try{AiProBridge.quotaResult('');}catch(e){}});\n";
+
     private void extractQuota(Account a) {
         WebView w = liveViews.get(a.id);
         if (w == null || isLoginUrl(a, w.getUrl())) return;
         long now = System.currentTimeMillis();
         Long last = lastQuotaCheckAt.get(a.id);
-        if (last != null && now - last < 60_000) return;
+        if (last != null && now - last < 300_000) return;
         lastQuotaCheckAt.put(a.id, now);
-        String js = "(function(){try{"
-                + "var lines=(document.body?document.body.innerText:'')"
-                + ".split(/\\n+/).map(function(x){return x.replace(/\\s+/g,' ').trim();})"
-                + ".filter(function(x){return x.length>=4&&x.length<=80;});"
-                + "var quota='',reset='',best=0;"
-                + "var qre=/(剩余|额度|用量|已用|可用|credits?|quota|usage|remaining|limit|次数|tokens?)/i;"
-                + "var rre=/(重置|恢复|刷新|reset|renews?|refills?)/i;"
-                + "lines.forEach(function(x){"
-                + "var hasNum=/\\d/.test(x);"
-                + "if(qre.test(x)&&hasNum){var sc=x.length<50?2:1;"
-                + "if(/%|\\//.test(x))sc+=2;if(sc>best){best=sc;quota=x;}}"
-                + "if(rre.test(x)&&(hasNum||/明天|今晚|小时|分钟|天后/.test(x))&&!reset)reset=x;"
-                + "});"
-                + "return JSON.stringify({quota:quota.slice(0,60),reset:reset.slice(0,60)});"
-                + "}catch(e){return JSON.stringify({quota:'',reset:''});}})()";
-        w.evaluateJavascript(js, value -> {
-            JSONObject o = parseJsJson(value);
-            if (o == null) return;
-            String quota = o.optString("quota", "").trim();
-            String reset = o.optString("reset", "").trim();
-            a.quotaCheckedAt = System.currentTimeMillis();
-            boolean changed = false;
-            if (!quota.isEmpty() && quota.matches(".*\\d.*")
-                    && !quota.equals(a.quotaText)) {
-                a.quotaText = quota;
-                changed = true;
+        w.evaluateJavascript(QUOTA_PROBE_JS, null);
+    }
+
+    private void onQuotaResult(String accountId, String label) {
+        Account a = findAccount(accountId);
+        if (a == null) return;
+        a.quotaCheckedAt = System.currentTimeMillis();
+        if (label != null && !label.trim().isEmpty()
+                && label.matches(".*\\d.*")) {
+            String q = label.trim();
+            // Split reset tail for the detail view; subtitle rejoins.
+            int cut = q.indexOf(" · ");
+            if (cut > 0 && q.substring(cut).contains("重置")) {
+                a.quotaText = q.substring(0, cut);
+                a.quotaResetText = q.substring(cut + 3);
+            } else {
+                a.quotaText = q;
+                a.quotaResetText = "";
             }
-            if (!reset.isEmpty() && !reset.equals(a.quotaResetText)) {
-                a.quotaResetText = reset;
-                changed = true;
-            }
-            saveAccounts();
-            if (changed) refreshAll();
-        });
+        }
+        saveAccounts();
+        refreshAll();
     }
 
     // ---------------------------------------------------------- 群聊
@@ -3873,11 +3928,9 @@ public class MainActivity extends Activity {
     private void nasSettings() {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(24), dp(8), dp(24), 0);
+        col.setPadding(dp(24), dp(8), dp(24), dp(16));
         final boolean[] serviceMode = {nasServiceMode()};
-        TextView modeLab = label("同步方式", 13, SECONDARY, false);
-        modeLab.setPadding(0, dp(10), 0, dp(4));
-        col.addView(modeLab);
+        col.addView(formLabel("同步方式"));
         Button modeBtn = chipButton(serviceMode[0]
                 ? "NAS 服务（飞牛 .fpk）" : "WebDAV");
         modeBtn.setOnClickListener(v -> {
@@ -3894,13 +3947,13 @@ public class MainActivity extends Activity {
         serviceToken.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         serviceToken.setText(decryptPref("nasTokenEnc"));
-        TextView svcLab = label("NAS 服务地址 / 令牌（服务模式用）", 13, SECONDARY, false);
-        svcLab.setPadding(0, dp(10), 0, dp(4));
-        col.addView(svcLab);
+        col.addView(formLabel("NAS 服务地址 / 令牌（服务模式用）"));
         col.addView(serviceUrl, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
-        col.addView(serviceToken, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        LinearLayout.LayoutParams tokenLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        tokenLp.setMargins(0, dp(8), 0, 0); // filled fields need a gap to read as two
+        col.addView(serviceToken, tokenLp);
         EditText host = formInput("服务器（预设 yuanyiwei.top）", false);
         host.setText(prefs.getString("nasHost", "yuanyiwei.top"));
         EditText port = formInput("WebDAV 端口（飞牛/群晖 5005，HTTPS 5006）", false);
@@ -3935,21 +3988,31 @@ public class MainActivity extends Activity {
                 "NAS 密码", "同步密码（至少 8 位）"};
         EditText[] fields = {host, port, path, user, pass, syncPass};
         for (int i = 0; i < fields.length; i++) {
-            TextView lab = label(labels[i], 13, SECONDARY, false);
-            lab.setPadding(0, dp(10), 0, dp(4));
-            col.addView(lab);
+            col.addView(formLabel(labels[i]));
             col.addView(fields[i], new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
         }
-        col.addView(httpsBox);
-        col.addView(autoBox);
-        col.addView(loginBox);
+        // Raw CheckBoxes were default-size and stacked flush; match form type.
+        android.widget.CheckBox[] boxes = {httpsBox, autoBox, loginBox};
+        for (int i = 0; i < boxes.length; i++) {
+            boxes[i].setTextSize(15 * fontScale);
+            boxes[i].setIncludeFontPadding(false);
+            boxes[i].setMinHeight(dp(48));
+            boxes[i].setCompoundDrawablePadding(dp(8));
+            boxes[i].setButtonTintList(
+                    android.content.res.ColorStateList.valueOf(ACCENT));
+            LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i == 0) boxLp.setMargins(0, dp(8), 0, 0);
+            col.addView(boxes[i], boxLp);
+        }
         TextView loginWarn = label("登录状态同步：逐账号长按开启后，该账号 "
                 + "Cookie 随加密同步文件传输，其他设备免重新登录。"
                 + "Cookie 等同密码：NAS 文件已加密，但同步密码勿泄露、"
                 + "NAS 勿映射公网。关闭上方总开关后本机不发送也不接收登录状态。",
                 13, DANGER, false);
-        loginWarn.setPadding(0, dp(8), 0, dp(4));
+        loginWarn.setPadding(0, dp(12), 0, dp(4));
         loginWarn.setLineSpacing(0, 1.35f);
         col.addView(loginWarn);
         TextView help = label("NAS 服务模式：安装 AI Pro 飞牛 .fpk 服务后，"
@@ -3963,7 +4026,7 @@ public class MainActivity extends Activity {
                 + "仅逐账号开启登录状态同步的账号含 Cookie）；"
                 + "HTTP 为明文传输，建议 HTTPS。",
                 13, SECONDARY, false);
-        help.setPadding(0, dp(12), 0, dp(8));
+        help.setPadding(0, dp(12), 0, 0);
         help.setLineSpacing(0, 1.35f);
         col.addView(help);
         ScrollView scroll = new ScrollView(this);
@@ -4940,7 +5003,10 @@ public class MainActivity extends Activity {
         if (title != null && !title.isEmpty()) {
             TextView t = label(title, 13, SECONDARY, false);
             t.setGravity(Gravity.CENTER);
-            t.setPadding(dp(16), dp(8), dp(16), dp(8));
+            t.setMaxLines(2); // long phrase/template titles can't fill the sheet
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            t.setLineSpacing(0, 1.3f);
+            t.setPadding(dp(16), dp(12), dp(16), dp(4));
             sheet.addView(t);
         }
         java.util.Set<Integer> danger = new HashSet<>();
@@ -4954,6 +5020,7 @@ public class MainActivity extends Activity {
                     isDisabled ? TERTIARY : danger.contains(i) ? DANGER : INK, false);
             row.setBackground(pressedBg(PAGE, 0));
             row.setGravity(Gravity.CENTER);
+            row.setLineSpacing(0, 1.25f);
             row.setPadding(dp(16), dp(8), dp(16), dp(8));
             row.setMinimumHeight(dp(56));
             row.setEnabled(!isDisabled);
@@ -4966,12 +5033,9 @@ public class MainActivity extends Activity {
             }
             sheet.addView(row);
             if (i < labels.length - 1) {
-                View d = new View(this);
-                d.setBackgroundColor(HAIRLINE);
-                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2));
+                View d = hairlineView();
+                LinearLayout.LayoutParams dlp = (LinearLayout.LayoutParams) d.getLayoutParams();
                 dlp.setMargins(dp(16), 0, dp(16), 0);
-                d.setLayoutParams(dlp);
                 sheet.addView(d);
             }
         }
@@ -4992,6 +5056,7 @@ public class MainActivity extends Activity {
         TextView cancel = label("取消", 17, INK, true);
         cancel.setContentDescription("取消");
         cancel.setGravity(Gravity.CENTER);
+        cancel.setPadding(dp(16), dp(8), dp(16), dp(8));
         cancel.setMinimumHeight(dp(56));
         cancel.setBackground(pressedBg(PAGE, 0));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
@@ -5028,12 +5093,14 @@ public class MainActivity extends Activity {
         searchWrap.addView(iconView(R.drawable.ic_search, 20, TERTIARY));
         EditText search = formInput("搜索 AI 平台（ChatGPT / 豆包 / Kimi…）", false);
         search.setBackgroundColor(Color.TRANSPARENT);
-        search.setPadding(dp(8), 0, 0, 0);
+        search.setTextSize(15 * fontScale); // same as 消息页 search field
+        search.setMinHeight(0); // formInput's 52dp overflowed the 44dp wrap
+        search.setPadding(dp(8), 0, dp(4), 0);
         searchWrap.addView(search, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        slp.setMargins(dp(16), dp(16), dp(16), dp(8));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        slp.setMargins(dp(16), dp(16), dp(16), 0);
         searchWrap.setLayoutParams(slp);
         col.addView(searchWrap);
         ScrollView scroll = new ScrollView(this);
@@ -5077,16 +5144,16 @@ public class MainActivity extends Activity {
                     TextView glyph = label(PLATFORM_GLYPHS[i], 17, Color.WHITE, true);
                     glyph.setGravity(Gravity.CENTER);
                     glyph.setBackground(rounded(darken(PLATFORM_COLORS[i], 0.25f), 0, 8)); // white glyph AA
-                    row.addView(glyph, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                    row.addView(glyph, new LinearLayout.LayoutParams(dp(48), dp(48))); // avatar column width
                     LinearLayout texts = new LinearLayout(this);
                     texts.setOrientation(LinearLayout.VERTICAL);
                     texts.setPadding(dp(12), 0, 0, 0);
-                    texts.addView(label(PLATFORM_LABELS[i], 16, INK, false));
+                    texts.addView(label(PLATFORM_LABELS[i], 17, INK, false)); // same as friend name
                     TextView url = label("custom".equals(PLATFORM_IDS[i])
                                     ? "输入任意网址" // was example.com placeholder
                                     : PLATFORM_URLS[i].replace("https://", ""),
                             12, SECONDARY, false);
-                    url.setPadding(0, dp(2), 0, 0);
+                    url.setPadding(0, dp(4), 0, 0);
                     texts.addView(url);
                     row.addView(texts, new LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -5102,12 +5169,13 @@ public class MainActivity extends Activity {
                                 || PLATFORM_LABELS[j].toLowerCase(Locale.ROOT).contains(q)
                                 || PLATFORM_IDS[j].contains(q)) moreInRegion = true;
                     }
-                    if (moreInRegion) list.addView(insetDivider(72)); // text edge
+                    if (moreInRegion) list.addView(insetDivider(76)); // text edge 16+48+12
                 }
             }
             if (list.getChildCount() == 0) {
                 TextView none = label("没有匹配的平台，换个关键词试试", 14, SECONDARY, false);
                 none.setGravity(Gravity.CENTER);
+                none.setLineSpacing(0, 1.35f);
                 none.setBackgroundColor(PAGE);
                 none.setPadding(dp(24), dp(32), dp(24), dp(32));
                 list.addView(none);
@@ -5472,14 +5540,10 @@ public class MainActivity extends Activity {
     private void promptName(String title, String initial, NameCallback cb) {
         EditText input = formInput(title, false);
         input.setText(initial);
-        LinearLayout holder = new LinearLayout(this);
-        holder.setPadding(dp(24), dp(8), dp(24), 0);
-        holder.addView(input, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
         input.setSelection(initial.length());
         dialog()
                 .setTitle(title)
-                .setView(holder)
+                .setView(dialogForm(input))
                 .setPositiveButton("确定", (d, w) -> {
                     String name = input.getText().toString().trim();
                     if (name.isEmpty()) toast("名称不能为空");
@@ -5918,14 +5982,9 @@ public class MainActivity extends Activity {
                             boolean multiline, TextCallback cb) {
         EditText input = formInput(hint, multiline);
         input.setText(initial == null ? "" : initial);
-        LinearLayout holder = new LinearLayout(this);
-        holder.setPadding(dp(24), dp(8), dp(24), 0);
-        holder.addView(input, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
         dialog()
                 .setTitle(title)
-                .setView(holder)
+                .setView(dialogForm(input))
                 .setPositiveButton("确定", (d, w) -> cb.onText(input.getText().toString()))
                 .setNegativeButton("取消", null)
                 .show();
@@ -6069,12 +6128,10 @@ public class MainActivity extends Activity {
         }
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(24), dp(8), dp(24), 0);
+        col.setPadding(dp(24), dp(8), dp(24), dp(16));
         List<EditText> inputs = new ArrayList<>();
         for (String var : vars) {
-            TextView labelView = label(var, 14, SECONDARY, false);
-            labelView.setPadding(0, dp(12), 0, dp(6));
-            col.addView(labelView);
+            col.addView(formLabel(var));
             EditText input = formInput("填写「" + var + "」", true);
             input.setMinLines(2);
             col.addView(input, new LinearLayout.LayoutParams(
@@ -6463,11 +6520,11 @@ public class MainActivity extends Activity {
         EditText input = formInput("在当前页面查找…", false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(24), dp(8), dp(24), 0);
+        col.setPadding(dp(24), dp(8), dp(24), dp(16));
         col.addView(input, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
         TextView status = label("输入关键词后点「查找」", 13, SECONDARY, false);
-        status.setPadding(0, dp(8), 0, dp(4));
+        status.setPadding(0, dp(8), 0, dp(8));
         col.addView(status);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);

@@ -183,6 +183,9 @@ export interface Account {
   syncLoginState?: boolean;
   /** Local only: last time this account's session was up/downloaded. */
   sessionLastSyncedAt?: number;
+  /** Cached quota label from logged-in page probe (never fabricated). */
+  quotaLabel?: string;
+  quotaCheckedAt?: number;
   createdAt: number;
 }
 
@@ -216,6 +219,7 @@ export interface AccountRuntimeState {
   unreadCount?: number;
   /** Quota/reset label from explicit in-page text; absent = unknown. */
   quotaLabel?: string;
+  quotaCheckedAt?: number;
   lastActiveAt: number;
   tabs: AccountTab[];
   activeTabId: string | null;

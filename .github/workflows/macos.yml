@@ -31,10 +31,14 @@ jobs:
         run: |
           npm run typecheck
           npm test
-      - name: Build universal dmg and zip (unsigned)
+      - name: Build universal dmg and zip (ad-hoc signed)
         run: npm run dist:mac
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Verify ad-hoc code signature (ShipIt auto-update)
+        run: |
+          APP=$(find release -maxdepth 3 -name '*.app' | head -1)
+          echo "app: $APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv "$APP" 2>&1 | grep -E 'Signature|TeamIdentifier|Identifier' || true
       - uses: actions/upload-artifact@v4
         with:
           name: AI-Pro-macOS

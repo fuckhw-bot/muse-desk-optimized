@@ -232,8 +232,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const preview = acct.note?.trim()
       ? `${acct.name} · ${extractHost(rt?.currentUrl || acct.url)}`
       : extractHost(rt?.currentUrl || acct.url);
-    const quotaText = rt?.quotaLabel
-      ? rt.quotaLabel
+    const quotaText = rt?.quotaLabel ?? acct.quotaLabel
+      ? (rt?.quotaLabel ?? acct.quotaLabel)
       : rt?.profileSyncState === 'synced' ? '额度未知' : null;
     const subtitle = anomaly ?? (quotaText
       ? `${statusText} · ${quotaText}`
@@ -333,17 +333,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </div>
 
-          <div className="absolute right-3 top-1/2 -translate-y-1/2 hidden group-hover:flex group-focus-within:flex items-center gap-1">
+          <div className="absolute right-3 top-1/2 -translate-y-1/2 hidden group-hover:flex group-focus-within:flex items-center gap-1.5">
             {accounts.length > 1 && !isSecondary && (
               <button type="button" title="在右侧分屏打开" aria-label={`在右侧分屏打开 ${displayName}`}
                 onClick={(e) => { e.stopPropagation(); onOpenInSplit(acct.id); }}
-                className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--wf-list)] border border-[var(--wf-hairline)] text-[var(--wf-secondary)] hover:text-[var(--wf-accent)]">
+                className="w-9 h-9 rounded-full flex items-center justify-center bg-[var(--wf-list)] border border-[var(--wf-hairline)] text-[var(--wf-secondary)] hover:text-[var(--wf-accent)]">
                 <Columns2 className="w-3.5 h-3.5" />
               </button>
             )}
             <button type="button" title="更多操作（备注 / 置顶 / 删除）" aria-label={`${displayName} 更多操作`}
               onClick={(e) => { e.stopPropagation(); window.museDesk.showAccountContextMenu(acct.id); }}
-              className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--wf-list)] border border-[var(--wf-hairline)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]">
+              className="w-9 h-9 rounded-full flex items-center justify-center bg-[var(--wf-list)] border border-[var(--wf-hairline)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]">
               <MoreHorizontal className="w-4 h-4" />
             </button>
           </div>
@@ -361,7 +361,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div key={key} ref={(el) => { groupRefs.current[key] = el; }}>
         <button type="button" aria-expanded={!isCollapsedGroup}
           onClick={() => setCollapsedGroups((s) => ({ ...s, [key]: !s[key] }))}
-          className="sticky top-0 z-10 w-full flex items-center gap-1.5 h-8 px-4 bg-[var(--wf-canvas)] text-left text-[13px] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]">
+          className="sticky top-0 z-10 w-full flex items-center gap-1.5 h-9 px-4 bg-[var(--wf-canvas)] text-left text-[13px] font-medium text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]">
           <span>{label}</span>
           <span className="text-[12px] tabular-nums text-[var(--wf-tertiary)]">
             {showOnline ? `${online}/${list.length} 在线` : list.length}
@@ -484,10 +484,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <div className="relative w-[300px] shrink-0 flex flex-col min-h-0 bg-[var(--wf-list)] border-r border-[var(--wf-hairline)] overflow-hidden">
         {/* WeChat top bar: centered title, search + ⊕ at right */}
-        <div className="relative px-4 pt-4 pb-3">
+        <div className="relative px-4 pt-5 pb-3">
           <div className="flex items-center justify-between min-h-[36px]">
             <span className="w-[72px]" aria-hidden="true" />
-            <h1 className="absolute left-1/2 -translate-x-1/2 text-[17px] font-medium leading-tight text-[var(--wf-ink)]">
+            <h1 className="absolute left-1/2 -translate-x-1/2 text-[17px] font-semibold leading-tight text-[var(--wf-ink)]">
               {viewTitle}
             </h1>
             <span className="w-[72px] flex items-center justify-end gap-1">
@@ -501,7 +501,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {(view === 'messages' || view === 'contacts') && (
             <>
-              <label className="mt-3 flex items-center gap-2 h-9 px-3 rounded-md bg-[var(--wf-well)]/80 text-[var(--wf-tertiary)] focus-within:ring-2 focus-within:ring-[var(--wf-primary)]/40">
+              <label className="mt-3 flex items-center gap-2 h-10 px-3 rounded-lg bg-[var(--wf-well)]/80 text-[var(--wf-tertiary)] focus-within:ring-2 focus-within:ring-[var(--wf-primary)]/40">
                 <Search className="w-4 h-4 shrink-0" />
                 <input id="friend-search" value={query} onChange={(e) => setQuery(e.target.value)}
                   placeholder={'搜索'} aria-label="搜索朋友"
@@ -509,7 +509,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] [&::placeholder]:text-center [&::placeholder]:pr-6 outline-none select-text" />
                 {query && (
                   <button type="button" aria-label="清除搜索" onClick={() => setQuery('')}
-                    className="wf-press shrink-0 w-6 h-6 -mr-1 rounded-full flex items-center justify-center bg-[var(--wf-border-strong)]/60 text-[var(--wf-page)] hover:bg-[var(--wf-tertiary)]">
+                    className="wf-press shrink-0 w-7 h-7 -mr-1 rounded-full flex items-center justify-center bg-[var(--wf-border-strong)]/60 text-[var(--wf-page)] hover:bg-[var(--wf-tertiary)]">
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -520,7 +520,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {(view === 'messages' || view === 'contacts') && platformFilter !== 'all' && (
           <button type="button" onClick={() => setPlatformFilter('all')}
-            className="mx-4 mb-1 text-left text-[12px] text-[var(--wf-accent)]">
+            className="mx-4 mb-1 px-1 py-1 text-left text-[12px] font-medium text-[var(--wf-accent)]">
             平台筛选：{platformFilter === 'intl' ? '国际 AI' : platformFilter === 'cn' ? '国内 AI' : '自定义'}（点击清除）
           </button>
         )}
@@ -552,9 +552,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="flex items-center gap-4">
                   <span className="w-16 h-16 shrink-0 rounded-[10px] bg-[var(--wf-primary)] text-white flex items-center justify-center text-[22px] font-semibold" aria-hidden="true">AI</span>
                   <div className="flex-1 min-w-0">
-                    <p className="text-[20px] font-medium leading-tight text-[var(--wf-ink)]">AI Pro</p>
-                    <p className="mt-1 text-[13px] text-[var(--wf-secondary)]">多平台账号 · 每账号独立隔离登录</p>
-                    <span className="mt-2 inline-flex items-center gap-1.5 h-7 px-3 rounded-full border border-[var(--wf-border-strong)] text-[12px] text-[var(--wf-secondary)]">
+                    <p className="text-[20px] font-semibold leading-tight text-[var(--wf-ink)]">AI Pro</p>
+                    <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--wf-secondary)]">多平台账号 · 每账号独立隔离登录</p>
+                    <span className="mt-2.5 inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full border border-[var(--wf-border-strong)] text-[12px] font-medium text-[var(--wf-secondary)]">
                       <span className={`w-2 h-2 rounded-full ${activeCount > 0 ? 'bg-[var(--wf-wechat)]' : 'bg-[var(--wf-tertiary)]'}`} aria-hidden="true" />
                       {activeCount > 0 ? `${activeCount} 个账号在线` : '暂无账号在线'}
                     </span>
@@ -567,9 +567,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     { label: '已登录', value: loggedInCount },
                     { label: '隔离空间', value: accounts.length },
                   ].map((stat) => (
-                    <div key={stat.label} className="rounded-[8px] bg-[var(--wf-well)]/70 py-2.5">
+                    <div key={stat.label} className="rounded-[10px] bg-[var(--wf-well)]/70 px-1 py-3">
                       <p className="text-[17px] font-medium tabular-nums text-[var(--wf-ink)]">{stat.value}</p>
-                      <p className="mt-0.5 text-[11px] text-[var(--wf-tertiary)]">{stat.label}</p>
+                      <p className="mt-1 text-[12px] text-[var(--wf-tertiary)] truncate">{stat.label}</p>
                     </div>
                   ))}
                 </div>
@@ -604,7 +604,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </p>
                 {accounts.length === 0 && (
                   <button type="button" onClick={onAddAccount}
-                    className="wf-press mt-5 h-10 px-5 rounded-[8px] inline-flex items-center gap-2 text-[14px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)]">
+                    className="wf-press mt-5 h-10 px-5 rounded-full inline-flex items-center gap-2 text-[14px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)]">
                     <UserPlus className="w-4 h-4" /> 添加朋友
                   </button>
                 )}
@@ -640,7 +640,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button key={key} type="button" onClick={() => scrollToGroup(key)}
                 title={key === 'pinned' ? '星标朋友' : GROUP_LABEL[key as AccountPlatform]}
                 aria-label={`跳到${key === 'pinned' ? '星标朋友' : GROUP_LABEL[key as AccountPlatform]}`}
-                className="w-6 h-6 text-[11px] text-[var(--wf-tertiary)] hover:text-[var(--wf-wechat)] transition-colors flex items-center justify-center rounded-full">
+                className="w-7 h-7 text-[11px] text-[var(--wf-tertiary)] hover:text-[var(--wf-wechat)] hover:bg-[var(--wf-well)] transition-colors flex items-center justify-center rounded-full">
                 {key === 'pinned'
                   ? <Star className="w-3 h-3" aria-hidden="true" />
                   : <PlatformIcon platform={key as AccountPlatform} className="w-3 h-3" />}

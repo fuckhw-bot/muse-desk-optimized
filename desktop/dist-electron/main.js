@@ -1815,6 +1815,10 @@ function formatReleaseNotes(raw) {
   if (!formatted) return void 0;
   return formatted.length > 1200 ? `${formatted.slice(0, 1200)}\u2026` : formatted;
 }
+function isSignatureError(msg) {
+  return /code signature|did not pass validation|not signed|未签名|签名.*(失败|无效)/i.test(msg);
+}
+var SIGNATURE_FALLBACK = "\u81EA\u52A8\u66F4\u65B0\u7B7E\u540D\u6821\u9A8C\u672A\u901A\u8FC7\uFF08\u65E7\u7248\u672C\u672A\u7B7E\u540D\uFF09\u3002\u8BF7\u70B9\u300C\u6253\u5F00 GitHub \u53D1\u5E03\u9875\u300D\u624B\u52A8\u4E0B\u8F7D\u6700\u65B0\u7248 dmg \u5B89\u88C5\u4E00\u6B21\uFF0C\u4E4B\u540E\u5373\u53EF\u81EA\u52A8\u66F4\u65B0\u3002";
 var UpdateService = class {
   mainWindow;
   onBeforeInstall;
@@ -1889,11 +1893,18 @@ var UpdateService = class {
       });
     });
     import_electron_updater.autoUpdater.on("error", (err) => {
-      this.emitState({
-        status: "error",
-        errorMessage: err instanceof Error ? err.message : String(err),
-        checkedAt: Date.now()
-      });
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isSignatureError(msg)) {
+        this.emitState({
+          status: "error",
+          canAutoInstall: false,
+          errorMessage: SIGNATURE_FALLBACK,
+          releaseUrl: this.state.latestVersion ? `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/v${this.state.latestVersion}` : RELEASES_PAGE,
+          checkedAt: Date.now()
+        });
+        return;
+      }
+      this.emitState({ status: "error", errorMessage: msg, checkedAt: Date.now() });
     });
   }
   getState() {
@@ -1983,10 +1994,13 @@ var UpdateService = class {
     try {
       await import_electron_updater.autoUpdater.downloadUpdate();
     } catch (err) {
-      this.emitState({
+      const msg = err instanceof Error ? err.message : "\u4E0B\u8F7D\u66F4\u65B0\u5931\u8D25";
+      this.emitState(isSignatureError(msg) ? {
         status: "error",
-        errorMessage: err instanceof Error ? err.message : "\u4E0B\u8F7D\u66F4\u65B0\u5931\u8D25"
-      });
+        canAutoInstall: false,
+        errorMessage: SIGNATURE_FALLBACK,
+        releaseUrl: RELEASES_PAGE
+      } : { status: "error", errorMessage: msg });
     }
   }
   installUpdate() {
@@ -2518,46 +2532,175 @@ function decideProfileUpdate(existing, candidate, opts = {}) {
 }
 
 // src/lib/quota.ts
-var KEYWORD = /(剩余|额度|用量|配额|限额|可用次数|quota|usage|remaining|limit|resets?|重置|恢复|刷新)/i;
+var KEYWORD = /(剩余|额度|用量|配额|限额|可用次数|已用|quota|usage|remaining|limit|resets?|重置|恢复|刷新|weekly|additional tokens)/i;
 var HAS_NUMBER = /\d/;
-var NOISE = /(升级|开通|购买|会员|套餐|价格|¥|\$|pricing|upgrade|subscribe|plan\b)/i;
+var NOISE = /(升级|开通|购买|会员价格|套餐价格|pricing|upgrade to|subscribe now)/i;
 function compact(line) {
-  return line.replace(/\s+/g, " ").trim().slice(0, 42);
+  return line.replace(/\s+/g, " ").trim().slice(0, 64);
 }
 function parseQuotaLabel(lines) {
-  const candidates = lines.map(compact).filter((l) => l.length >= 4 && l.length <= 42).filter((l) => KEYWORD.test(l) && HAS_NUMBER.test(l)).filter((l) => !NOISE.test(l));
+  const candidates = lines.map(compact).filter((l) => l.length >= 4 && l.length <= 64).filter((l) => KEYWORD.test(l) && HAS_NUMBER.test(l)).filter((l) => !NOISE.test(l));
   if (candidates.length === 0) return null;
-  const score = (l) => (/(剩余|可用次数|remaining)/i.test(l) ? 4 : 0) + (/(用量|配额|额度|usage|quota)/i.test(l) ? 2 : 0) + (/(重置|恢复|刷新|resets?)/i.test(l) ? 1 : 0) + (/%|次|条|tokens?|credits?/i.test(l) ? 1 : 0);
+  const score = (l) => (/(剩余|可用次数|remaining|tokens? left)/i.test(l) ? 4 : 0) + (/(用量|配额|额度|usage|quota|weekly|% used|已用)/i.test(l) ? 3 : 0) + (/(重置|恢复|刷新|resets?)/i.test(l) ? 2 : 0) + (/%|次|条|tokens?|credits?/i.test(l) ? 1 : 0);
   candidates.sort((a, b) => score(b) - score(a) || a.length - b.length);
   const best = candidates[0];
   if (!/(重置|恢复|刷新|resets?)/i.test(best)) {
     const reset = candidates.find(
       (l) => l !== best && /(重置|恢复|刷新|resets?)/i.test(l)
     );
-    if (reset) return `${best} \xB7 ${reset}`.slice(0, 56);
+    if (reset) return `${best} \xB7 ${reset}`.slice(0, 64);
   }
   return best;
 }
-var QUOTA_COLLECT_SCRIPT = `(() => {
+function fmtReset(raw) {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  let d = null;
+  if (Number.isFinite(n) && n > 1e11) d = new Date(n);
+  else if (Number.isFinite(n) && n > 1e9) d = new Date(n * 1e3);
+  else if (typeof raw === "string") {
+    const t = Date.parse(raw);
+    if (Number.isFinite(t)) d = new Date(t);
+  }
+  if (!d || Number.isNaN(d.getTime())) return null;
+  const wd = ["\u5468\u65E5", "\u5468\u4E00", "\u5468\u4E8C", "\u5468\u4E09", "\u5468\u56DB", "\u5468\u4E94", "\u5468\u516D"][d.getDay()];
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${d.getMonth() + 1}\u6708${d.getDate()}\u65E5 ${wd} ${hh}:${mm} \u91CD\u7F6E`;
+}
+function parseQuotaPayload(text) {
+  if (!text) return null;
+  const num2 = (re) => {
+    const m = text.match(re);
+    if (!m) return null;
+    const v = Number(m[1]);
+    return Number.isFinite(v) ? v : null;
+  };
+  let used = num2(/"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)"\s*[:=]\s*"?([\d.]+)/i);
+  const remaining = num2(/"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)"\s*[:=]\s*"?([\d.]+)/i);
+  if (used == null && remaining != null) used = 100 - remaining;
+  if (used == null) {
+    const frac = num2(/"(?:usedRatio|usageRatio|usedFraction)"\s*[:=]\s*"?([\d.]+)/i);
+    if (frac != null && frac >= 0 && frac <= 1) used = frac * 100;
+  }
+  const resetRaw = text.match(/"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt)"\s*[:=]\s*"?([^",}\]]+)/i)?.[1] ?? null;
+  const topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{2,60})"/i)?.[1] ?? null;
+  if (used == null || used < 0 || used > 100) {
+    return topup ? `\u9644\u52A0\u989D\u5EA6 ${topup}`.slice(0, 64) : null;
+  }
+  const left = Math.max(0, Math.min(100, Math.round(100 - used)));
+  let label = `\u5269\u4F59 ${left}%\uFF08\u5DF2\u7528 ${Math.round(used)}%\uFF09`;
+  const reset = resetRaw ? fmtReset(resetRaw.trim()) : null;
+  if (reset) label += ` \xB7 ${reset}`;
+  if (topup) label += ` \xB7 \u9644\u52A0 ${topup}`;
+  return label.slice(0, 72);
+}
+function parseQuotaProbe(r) {
+  if (!r) return null;
+  for (const p of r.payloads ?? []) {
+    const label = parseQuotaPayload(p);
+    if (label) return label;
+  }
+  return parseQuotaLabel(r.lines ?? []);
+}
+var QUOTA_PROBE_SCRIPT = `(async () => {
+  const out = { lines: [], payloads: [] };
+  const seen = new Set();
+  const pushLine = (t) => {
+    t = String(t || '').replace(/\\s+/g, ' ').trim();
+    if (t.length < 4 || t.length > 90 || seen.has(t)) return;
+    if (!/\\d/.test(t)) return;
+    if (!/(\u5269\u4F59|\u989D\u5EA6|\u7528\u91CF|\u914D\u989D|\u9650\u989D|\u53EF\u7528|\u5DF2\u7528|quota|usage|remaining|limit|resets?|\u91CD\u7F6E|\u6062\u590D|weekly|additional tokens|tokens? left)/i.test(t)) return;
+    seen.add(t); if (out.lines.length < 80) out.lines.push(t);
+  };
   try {
-    const out = [];
-    const seen = new Set();
-    const els = document.querySelectorAll('span, div, p, li, a, button');
-    for (const el of els) {
-      if (out.length >= 80) break;
-      if (el.children && el.children.length > 2) continue;
-      const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-      if (!text || text.length < 4 || text.length > 60) continue;
-      if (!/\\d/.test(text)) continue;
-      if (!/(\u5269\u4F59|\u989D\u5EA6|\u7528\u91CF|\u914D\u989D|\u9650\u989D|\u53EF\u7528\u6B21\u6570|quota|usage|remaining|limit|resets?|\u91CD\u7F6E|\u6062\u590D|\u5237\u65B0)/i.test(text)) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0) continue;
-      if (seen.has(text)) continue;
-      seen.add(text);
-      out.push(text);
+    const raw = (document.body ? document.body.innerText : '').split(/\\n+/)
+      .map((x) => x.replace(/\\s+/g, ' ').trim()).filter(Boolean);
+    raw.forEach(pushLine);
+    for (let i = 0; i + 1 < raw.length; i++) pushLine(raw[i] + ' ' + raw[i + 1]);
+    document.querySelectorAll('[role=progressbar],[aria-valuenow]').forEach((el) => {
+      const now = el.getAttribute('aria-valuenow');
+      const lab = el.getAttribute('aria-label') || '';
+      if (now != null) pushLine((lab || 'usage') + ' ' + now + '%');
+    });
+  } catch (e) {}
+  const scanJson = (s) => {
+    if (!s || s.length > 200000) return;
+    if (/(percentUsed|usedPercent|remainingPercent|resetsAt|topupLabel|quota|usage)/i.test(s)) {
+      out.payloads.push(s.slice(0, 20000));
     }
-    return out;
-  } catch { return []; }
+  };
+  try {
+    for (const store of [localStorage, sessionStorage]) {
+      for (let i = 0; i < store.length && i < 200; i++) {
+        const k = store.key(i);
+        if (k && /(usage|quota|subscription|billing|entitlement|plan)/i.test(k)) scanJson(store.getItem(k));
+      }
+    }
+  } catch (e) {}
+  const fetchText = async (url, init) => {
+    try {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 5000);
+      const r = await fetch(url, Object.assign({ credentials: 'include', signal: ctl.signal }, init || {}));
+      clearTimeout(t);
+      if (!r.ok) return '';
+      const ct = r.headers.get('content-type') || '';
+      if (!/(json|text|flight|x-component)/i.test(ct)) return '';
+      return (await r.text()).slice(0, 60000);
+    } catch (e) { return ''; }
+  };
+  try {
+    const urls = new Set();
+    performance.getEntriesByType('resource').forEach((e) => {
+      try {
+        const u = new URL(e.name);
+        if (u.origin === location.origin &&
+            /(usage|subscription|quota|billing|entitlement)/i.test(u.pathname)) urls.add(u.pathname + u.search);
+      } catch (err) {}
+    });
+    ['/api/usage', '/api/account/usage', '/api/subscription', '/api/me/usage',
+     '/api/user/usage', '/api/billing/usage', '/api/quota', '/api/entitlements']
+      .forEach((p) => urls.add(p));
+    for (const u of Array.from(urls).slice(0, 10)) {
+      scanJson(await fetchText(u));
+      if (out.payloads.length >= 4) break;
+    }
+  } catch (e) {}
+  // muse.ai: quota lives behind fetchSubscriptionAction (Settings>Usage).
+  try {
+    if (/(^|\\.)muse\\.ai$/i.test(location.hostname) && out.payloads.length === 0) {
+      const chunkUrls = new Set();
+      performance.getEntriesByType('resource').forEach((e) => {
+        if (/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name);
+      });
+      document.querySelectorAll('script[src]').forEach((s) => {
+        if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
+      });
+      let actionId = '';
+      const chunks = Array.from(chunkUrls).slice(0, 48);
+      for (let i = 0; i < chunks.length && !actionId; i += 8) {
+        const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
+          try { const r = await fetch(u); return r.ok ? (await r.text()).slice(0, 400000) : ''; }
+          catch (e) { return ''; }
+        }));
+        for (const txt of texts) {
+          if (!txt.includes('fetchSubscriptionAction')) continue;
+          const m = txt.match(/fetchSubscriptionAction[^a-zA-Z0-9]{0,120}?([a-f0-9]{40,64})/) ||
+                    txt.match(/([a-f0-9]{40,64})[^a-zA-Z0-9]{0,120}?fetchSubscriptionAction/);
+          if (m) { actionId = m[1]; break; }
+        }
+      }
+      if (actionId) {
+        const body = await fetchText(location.pathname, {
+          method: 'POST',
+          headers: { 'Next-Action': actionId, 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: '[]',
+        });
+        scanJson(body);
+      }
+    }
+  } catch (e) {}
+  return out;
 })()`;
 
 // electron/colorExtract.ts
@@ -4077,7 +4220,9 @@ var ViewManager = class {
       activeTabId: null,
       authExpired: false,
       profileSyncState: "unknown",
-      profileSyncing: false
+      profileSyncing: false,
+      quotaLabel: account.quotaLabel,
+      quotaCheckedAt: account.quotaCheckedAt
     };
   }
   getPartition(accountId) {
@@ -4361,19 +4506,23 @@ var ViewManager = class {
   /** Quota/reset label from explicit in-page text; absent = unknown. */
   async refreshQuota(accountId, force = false) {
     const now = Date.now();
-    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 6e4) return;
+    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 3e5) return;
     const tab = this.getActiveTab(accountId);
     if (!tab || tab.loading || tab.view.webContents.isDestroyed()) return;
     this.lastQuotaAt.set(accountId, now);
     try {
-      const lines = await tab.view.webContents.executeJavaScript(
-        QUOTA_COLLECT_SCRIPT,
+      const probe = await tab.view.webContents.executeJavaScript(
+        QUOTA_PROBE_SCRIPT,
         true
       );
-      const label = parseQuotaLabel(Array.isArray(lines) ? lines : []);
+      const label = parseQuotaProbe(probe);
       const rt = this.runtime.get(accountId);
-      if (rt && rt.quotaLabel !== (label ?? void 0)) {
-        rt.quotaLabel = label ?? void 0;
+      if (rt) {
+        rt.quotaCheckedAt = now;
+        if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
+        if (label) {
+          this.store.updateAccount(accountId, { quotaLabel: label, quotaCheckedAt: now });
+        }
         this.emitSnapshot();
       }
     } catch {
@@ -6617,8 +6766,14 @@ function createWindow() {
     updateService.scheduleStartupCheck(settings.autoCheckUpdates);
     scheduleAutoSync();
   });
-  const trayPath = resolveAssetPath("tray-icon.png");
-  const trayImg = import_node_fs4.default.existsSync(trayPath) ? import_electron9.nativeImage.createFromPath(trayPath) : appIcon ?? import_electron9.nativeImage.createEmpty();
+  const isMac = process.platform === "darwin";
+  const trayFile = isMac ? "tray-icon.png" : "tray-icon-win.png";
+  const trayPath = resolveAssetPath(trayFile);
+  let trayImg = import_node_fs4.default.existsSync(trayPath) ? import_electron9.nativeImage.createFromPath(trayPath) : appIcon ?? import_electron9.nativeImage.createEmpty();
+  const trayPt = isMac ? 22 : 16;
+  if (!trayImg.isEmpty()) {
+    trayImg = trayImg.resize({ width: trayPt, height: trayPt, quality: "best" });
+  }
   tray = new import_electron9.Tray(trayImg);
   tray.setToolTip("AI Pro \u2014 20+ AI \u5E73\u53F0\u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
   tray.on("click", () => {

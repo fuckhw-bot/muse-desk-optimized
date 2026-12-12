@@ -8,19 +8,123 @@
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:colorAccent">#0F66E0</item>
     </style>
+
     <!-- Dialogs follow the app theme pref (MainActivity.dialog()), not the
-         system theme, so forced dark/light stays consistent. -->
+         system theme, so forced dark/light stays consistent. Type scale
+         matches the in-app rows: title 18 medium / body 15 / list 17 /
+         buttons 16 (positive accent medium, negative/neutral secondary),
+         12dp corners like the bottom sheets. Previously every dialog
+         used stock Material sizes, all-accent buttons and square corners. -->
+    <style name="DialogTitleLight" parent="android:TextAppearance.Material.Title">
+        <item name="android:textSize">18sp</item>
+        <item name="android:textColor">#1A1A1A</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="DialogTitleDark" parent="android:TextAppearance.Material.Title">
+        <item name="android:textSize">18sp</item>
+        <item name="android:textColor">#EDEDED</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="DialogBodyLight" parent="android:TextAppearance.Material.Body1">
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">#595959</item>
+        <item name="android:lineSpacingMultiplier">1.35</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="DialogBodyDark" parent="android:TextAppearance.Material.Body1">
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">#A6A6A6</item>
+        <item name="android:lineSpacingMultiplier">1.35</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="DialogListItemLight" parent="android:TextAppearance.Material.Body1">
+        <item name="android:textSize">17sp</item>
+        <item name="android:textColor">#1A1A1A</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="DialogListItemDark" parent="android:TextAppearance.Material.Body1">
+        <item name="android:textSize">17sp</item>
+        <item name="android:textColor">#EDEDED</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="DialogBtnPositiveLight" parent="android:Widget.Material.Button.Borderless.Colored">
+        <item name="android:textSize">16sp</item>
+        <item name="android:textColor">#0F66E0</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:paddingLeft">16dp</item>
+        <item name="android:paddingRight">16dp</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="DialogBtnPositiveDark" parent="android:Widget.Material.Button.Borderless.Colored">
+        <item name="android:textSize">16sp</item>
+        <item name="android:textColor">#5EA8FF</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:paddingLeft">16dp</item>
+        <item name="android:paddingRight">16dp</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="DialogBtnSecondaryLight" parent="android:Widget.Material.Button.Borderless">
+        <item name="android:textSize">16sp</item>
+        <item name="android:textColor">#595959</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:paddingLeft">16dp</item>
+        <item name="android:paddingRight">16dp</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="DialogBtnSecondaryDark" parent="android:Widget.Material.Button.Borderless">
+        <item name="android:textSize">16sp</item>
+        <item name="android:textColor">#A6A6A6</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:paddingLeft">16dp</item>
+        <item name="android:paddingRight">16dp</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+
     <style name="DialogLight" parent="android:Theme.Material.Light.Dialog.Alert">
         <item name="android:colorAccent">#0F66E0</item>
-        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:colorControlActivated">#0F66E0</item>
+        <item name="android:windowBackground">@drawable/dialog_bg_light</item>
+        <item name="android:backgroundDimAmount">0.4</item>
         <item name="android:textColorPrimary">#1A1A1A</item>
         <item name="android:textColorSecondary">#595959</item>
+        <item name="android:textAppearanceLarge">@style/DialogTitleLight</item>
+        <item name="android:textAppearanceMedium">@style/DialogBodyLight</item>
+        <item name="android:textAppearanceListItem">@style/DialogListItemLight</item>
+        <item name="android:listPreferredItemHeight">56dp</item>
+        <item name="android:listPreferredItemPaddingStart">24dp</item>
+        <item name="android:listPreferredItemPaddingEnd">24dp</item>
+        <item name="android:buttonBarPositiveButtonStyle">@style/DialogBtnPositiveLight</item>
+        <item name="android:buttonBarNegativeButtonStyle">@style/DialogBtnSecondaryLight</item>
+        <item name="android:buttonBarNeutralButtonStyle">@style/DialogBtnSecondaryLight</item>
     </style>
     <style name="DialogDark" parent="android:Theme.Material.Dialog.Alert">
         <item name="android:colorAccent">#5EA8FF</item>
-        <item name="android:windowBackground">#232323</item>
+        <item name="android:colorControlActivated">#5EA8FF</item>
+        <item name="android:windowBackground">@drawable/dialog_bg_dark</item>
+        <item name="android:backgroundDimAmount">0.4</item>
         <item name="android:textColorPrimary">#EDEDED</item>
         <item name="android:textColorSecondary">#A6A6A6</item>
+        <item name="android:textAppearanceLarge">@style/DialogTitleDark</item>
+        <item name="android:textAppearanceMedium">@style/DialogBodyDark</item>
+        <item name="android:textAppearanceListItem">@style/DialogListItemDark</item>
+        <item name="android:listPreferredItemHeight">56dp</item>
+        <item name="android:listPreferredItemPaddingStart">24dp</item>
+        <item name="android:listPreferredItemPaddingEnd">24dp</item>
+        <item name="android:buttonBarPositiveButtonStyle">@style/DialogBtnPositiveDark</item>
+        <item name="android:buttonBarNegativeButtonStyle">@style/DialogBtnSecondaryDark</item>
+        <item name="android:buttonBarNeutralButtonStyle">@style/DialogBtnSecondaryDark</item>
     </style>
     <style name="BottomSheetAnim">
         <item name="android:windowEnterAnimation">@anim/sheet_slide_up</item>

@@ -277,7 +277,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }}
     >
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="命令面板" tabIndex={-1} className="w-full max-w-[520px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
-        <div className="px-4 h-14 border-b border-[var(--wf-hairline)] flex items-center gap-2.5">
+        <div className="px-5 h-14 border-b border-[var(--wf-hairline)] flex items-center gap-3">
           <Search className="w-4 h-4 text-[var(--wf-tertiary)] shrink-0" />
           <input
             type="text"
@@ -305,19 +305,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               }
             }}
             placeholder="搜索朋友、切号或执行操作…" aria-label="搜索朋友、切号或执行操作" role="combobox" aria-expanded="true" aria-controls="command-listbox" aria-activedescendant={items[clampedIdx] ? `cmd-${items[clampedIdx].id}` : undefined}
-            className="flex-1 bg-transparent text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
+            className="flex-1 min-w-0 bg-transparent text-[15px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
           />
-          <kbd className="rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-well)] px-1.5 py-0.5 font-sans text-[11px] text-[var(--wf-secondary)]">
+          <kbd className="rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-well)] px-2 py-1 font-sans text-[11px] font-medium text-[var(--wf-secondary)] shrink-0">
             ESC
           </kbd>
         </div>
 
-        <div ref={listRef} id="command-listbox" role="listbox" aria-label="命令" className="wf-scroll max-h-[360px] overflow-y-auto p-2">
+        <div ref={listRef} id="command-listbox" role="listbox" aria-label="命令" className="wf-scroll max-h-[360px] overflow-y-auto p-2.5">
           {items.length === 0 ? (
             <div className="py-10 flex flex-col items-center text-center">
               <Search className="w-6 h-6 text-[var(--wf-tertiary)]" />
-              <p className="mt-3 text-[13px] text-[var(--wf-secondary)]">没有匹配的命令或朋友</p>
-              <p className="mt-1 text-[12px] text-[var(--wf-tertiary)]">换个关键词，或按 Esc 关闭</p>
+              <p className="mt-3 text-[14px] font-medium text-[var(--wf-ink)]">没有匹配的命令或朋友</p>
+              <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--wf-tertiary)]">换个关键词，或按 Esc 关闭</p>
             </div>
           ) : (
             items.map((item, idx) => (
@@ -328,18 +328,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 ref={idx === clampedIdx ? (el) => { el?.scrollIntoView({ block: 'nearest' }); } : undefined}
                 onMouseEnter={() => setSelectedIndex(idx)}
                 onClick={() => executeItem(item)}
-                className={`w-full min-h-[52px] px-3 py-2 rounded-[8px] flex items-center justify-between gap-2 text-left transition-colors ${
+                className={`w-full min-h-[56px] px-3.5 py-2.5 rounded-[10px] flex items-center justify-between gap-3 text-left transition-colors ${
                   idx === clampedIdx
                     ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-ink)]'
                     : 'text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]'
                 }`}
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-8 h-8 rounded-[8px] bg-[var(--wf-well)] flex items-center justify-center shrink-0 overflow-hidden">
+                  <span className="w-9 h-9 rounded-[10px] bg-[var(--wf-well)] flex items-center justify-center shrink-0 overflow-hidden">
                     {item.avatarUrl ? (
-                      <img src={item.avatarUrl} alt="" className="w-8 h-8 object-cover" />
+                      <img src={item.avatarUrl} alt="" className="w-9 h-9 object-cover" />
                     ) : item.avatarColor ? (
-                      <DefaultMuseAvatar color={item.avatarColor} size={32} className="rounded-[8px]" />
+                      <DefaultMuseAvatar color={item.avatarColor} size={36} className="rounded-[10px]" />
                     ) : (
                       item.icon
                     )}
@@ -349,7 +349,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       {item.label}
                     </div>
                     {item.sublabel && (
-                      <div className="text-[12px] text-[var(--wf-tertiary)] truncate">
+                      <div className="mt-0.5 text-[12px] leading-relaxed text-[var(--wf-tertiary)] truncate">
                         {item.sublabel}
                       </div>
                     )}
@@ -357,7 +357,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 </div>
 
                 {item.badge && (
-                  <kbd className="shrink-0 ml-auto rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-well)] px-1.5 py-0.5 font-sans text-[11px] tabular-nums text-[var(--wf-secondary)]">
+                  <kbd className="shrink-0 ml-auto rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-well)] px-2 py-1 font-sans text-[11px] font-medium tabular-nums text-[var(--wf-secondary)]">
                     {item.badge}
                   </kbd>
                 )}
@@ -365,7 +365,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             ))
           )}
         </div>
-        <div className="px-4 py-2 border-t border-[var(--wf-hairline)] flex items-center gap-4 text-[11px] text-[var(--wf-tertiary)]">
+        <div className="px-5 py-2.5 border-t border-[var(--wf-hairline)] flex items-center gap-4 text-[12px] text-[var(--wf-tertiary)]">
           <span>↑↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span>
           <span className="ml-auto tabular-nums">{items.length} 项</span>
         </div>

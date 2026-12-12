@@ -38,7 +38,7 @@ start_process() {
     AI_PRO_SYNC_PORT="${TRIM_SERVICE_PORT:-18787}" \
     AI_PRO_SYNC_DATA="${TRIM_PKGVAR}/data" \
     AI_PRO_SYNC_TOKEN_FILE="${TRIM_PKGETC}/token" \
-    AI_PRO_SYNC_VERSION="${TRIM_APPVER:-1.8.7}" \
+    AI_PRO_SYNC_VERSION="${TRIM_APPVER:-1.8.8}" \
         nohup "${PY}" "${TRIM_APPDEST}/server.py" >> "${LOG_FILE}" 2>&1 &
     printf "%s" "$!" > "${PID_FILE}"
     # Wait briefly and confirm it actually stays up (port clash etc.).

@@ -66,14 +66,14 @@ export const NotesModal: React.FC<Props> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px] p-4"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="笔记本" tabIndex={-1} className="w-full max-w-[820px] h-[80vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
-        <div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
+        <div className="px-6 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between gap-4 shrink-0">
           <div>
-            <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">笔记本</h2>
-            <p className="text-[12px] text-[var(--wf-secondary)] mt-0.5">全局笔记，本地保存，可导出 Markdown 或填入当前账号输入框</p>
+            <h2 className="text-[17px] font-semibold leading-tight text-[var(--wf-ink)]">笔记本</h2>
+            <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">全局笔记，本地保存，可导出 Markdown 或填入当前账号输入框</p>
           </div>
           <div className="flex items-center gap-1.5">
             <button type="button" onClick={exportMd} disabled={sorted.length === 0}
-              className="wf-press h-9 px-3 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5 disabled:opacity-50">
+              className="wf-press h-10 px-4 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5 disabled:opacity-50">
               <Download className="w-3.5 h-3.5" /> 导出 .md
             </button>
             <button type="button" onClick={onClose} aria-label="关闭"
@@ -86,24 +86,24 @@ export const NotesModal: React.FC<Props> = ({
         <div className="flex flex-1 min-h-0">
           <div className="w-[240px] shrink-0 border-r border-[var(--wf-hairline)] flex flex-col min-h-0 bg-[var(--wf-list)]">
             <button type="button" onClick={() => void createNote()}
-              className="wf-press m-3 h-9 rounded-md bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium inline-flex items-center justify-center gap-1.5">
+              className="wf-press m-3 h-10 rounded-full bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium inline-flex items-center justify-center gap-1.5">
               <Plus className="w-4 h-4" /> 新建笔记
             </button>
             <div className="flex-1 min-h-0 overflow-y-auto">
               {sorted.map((note) => (
                 <button key={note.id} type="button" aria-current={selected?.id === note.id || undefined} onClick={() => { setSelectedId(note.id); setTagsDraft(null); setFeedback(''); }}
-                  className={`w-full text-left px-4 py-3 border-b border-[var(--wf-hairline)]/60 ${
+                  className={`w-full min-h-[64px] text-left px-4 py-3 border-b border-[var(--wf-hairline)] ${
                     selected?.id === note.id ? 'bg-[var(--wf-list-selected)]' : 'hover:bg-[var(--wf-list-hover)]'
                   }`}>
                   <p className="flex items-center gap-1 text-[14px] font-medium text-[var(--wf-ink)] truncate">
                     {note.pinned && <Pin className="w-3 h-3 shrink-0 text-[var(--wf-accent)]" />}
                     <span className="truncate">{note.title.trim() || '未命名笔记'}</span>
                   </p>
-                  <p className="mt-0.5 text-[12px] text-[var(--wf-secondary)] truncate">
+                  <p className="mt-1 text-[12px] leading-relaxed text-[var(--wf-secondary)] truncate">
                     {note.body.trim() || '（空）'}
                   </p>
                   {note.tags.length > 0 && (
-                    <p className="mt-1 text-[11px] text-[var(--wf-tertiary)] truncate">
+                    <p className="mt-1 text-[12px] text-[var(--wf-tertiary)] truncate">
                       {note.tags.map((t) => `#${t}`).join(' ')}
                     </p>
                   )}
@@ -115,12 +115,12 @@ export const NotesModal: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="flex-1 min-w-0 flex flex-col min-h-0 p-5">
+          <div className="flex-1 min-w-0 flex flex-col min-h-0 px-6 py-5">
             {selected ? (
               <>
                 <input value={selected.title} onChange={(e) => patch({ title: e.target.value })}
                   placeholder="标题" aria-label="笔记标题"
-                  className="h-10 px-3 rounded-md bg-[var(--wf-well)] text-[15px] font-medium text-[var(--wf-ink)] outline-none select-text" />
+                  className="h-11 px-3.5 rounded-xl bg-[var(--wf-well)] text-[16px] font-semibold text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] placeholder:font-normal outline-none select-text" />
                 <input value={tagsDraft ?? selected.tags.join(', ')}
                   onChange={(e) => setTagsDraft(e.target.value)}
                   onBlur={(e) => {
@@ -128,17 +128,17 @@ export const NotesModal: React.FC<Props> = ({
                     setTagsDraft(null);
                   }}
                   placeholder="标签，逗号分隔" aria-label="笔记标签"
-                  className="mt-2 h-9 px-3 rounded-md bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none select-text" />
+                  className="mt-2.5 h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text" />
                 <textarea value={selected.body} onChange={(e) => patch({ body: e.target.value })}
                   placeholder="写点什么…" aria-label="笔记正文"
-                  className="mt-2 flex-1 min-h-0 px-3 py-2.5 rounded-md bg-[var(--wf-well)] text-[14px] leading-relaxed text-[var(--wf-ink)] outline-none select-text resize-none" />
-                <div className="mt-3 flex items-center gap-2 shrink-0">
+                  className="mt-2.5 flex-1 min-h-0 px-3.5 py-3 rounded-xl bg-[var(--wf-well)] text-[14px] leading-relaxed text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text resize-none" />
+                <div className="mt-4 flex items-center gap-2 shrink-0 flex-wrap">
                   <button type="button" onClick={() => patch({ pinned: !selected.pinned })}
-                    className="wf-press h-9 px-3 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5">
+                    className="wf-press h-10 px-4 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5">
                     <Pin className="w-3.5 h-3.5" /> {selected.pinned ? '取消置顶' : '置顶'}
                   </button>
                   <button type="button" onClick={() => void insertIntoComposer()}
-                    className="wf-press h-9 px-3 rounded-md bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium inline-flex items-center gap-1.5">
+                    className="wf-press h-10 px-4 rounded-full bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium inline-flex items-center gap-1.5">
                     <SendHorizonal className="w-3.5 h-3.5" /> 填入当前账号输入框
                   </button>
                   <button type="button"
@@ -147,12 +147,12 @@ export const NotesModal: React.FC<Props> = ({
                       void window.museDesk.deleteNote(selected.id);
                       setSelectedId(null);
                     }}
-                    className="wf-press h-9 px-3 rounded-md bg-[var(--wf-well)] hover:text-[var(--wf-flag)] text-[13px] font-medium text-[var(--wf-secondary)] inline-flex items-center gap-1.5 ml-auto">
+                    className="wf-press h-10 px-4 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] hover:text-[var(--wf-flag)] text-[13px] font-medium text-[var(--wf-secondary)] inline-flex items-center gap-1.5 ml-auto">
                     <Trash2 className="w-3.5 h-3.5" /> 删除
                   </button>
                 </div>
-                {feedback && <p role="status" className="mt-2 text-[12px] text-[var(--wf-secondary)]">{feedback}</p>}
-                <p className="mt-1 text-[11px] text-[var(--wf-tertiary)]">标题与正文自动保存到本机</p>
+                {feedback && <p role="status" className="mt-2.5 text-[12px] leading-relaxed text-[var(--wf-secondary)]">{feedback}</p>}
+                <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--wf-tertiary)]">标题与正文自动保存到本机</p>
               </>
             ) : (
               <p className="flex-1 flex items-center justify-center text-[13px] text-[var(--wf-secondary)]">

@@ -2,9 +2,12 @@
 """Stdlib tests: sync blob, auth, subscription parsing, SOCKS5/HTTP proxy outbound.
 Run: python3 -m unittest discover -s nas/tests -v   (from repo root)"""
 import base64
+import contextlib
 import json
 import os
+import shutil
 import socket
+import stat
 import sys
 import tempfile
 import threading
@@ -144,6 +147,114 @@ class SyncTest(unittest.TestCase):
     def test_rejects_bad_envelope_and_oversize(self):
         self.assertEqual(req("PUT", "/sync", b'{"hello":1}')[0], 400)
         self.assertEqual(req("PUT", "/sync", b"not json")[0], 400)
+
+
+@contextlib.contextmanager
+def token_unset():
+    """Simulate first run: no env token, token file in a fresh temp dir."""
+    old_env = os.environ.pop("AI_PRO_SYNC_TOKEN", None)
+    old_file = server.TOKEN_FILE
+    tmp = tempfile.mkdtemp(prefix="ai-pro-sync-setup-")
+    server.TOKEN_FILE = os.path.join(tmp, "etc", "token")
+    try:
+        yield server.TOKEN_FILE
+    finally:
+        server.TOKEN_FILE = old_file
+        if old_env is not None:
+            os.environ["AI_PRO_SYNC_TOKEN"] = old_env
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+SETUP_HEADERS = {"Content-Type": "application/json", "X-AI-Pro-Setup": "1"}
+
+
+class RootAndSetupTest(unittest.TestCase):
+    def test_root_no_token_200_html_when_token_set(self):
+        code, hdrs, body = req("GET", "/", token=None)
+        self.assertEqual(code, 200)
+        self.assertIn("text/html", hdrs.get("Content-Type"))
+        page = body.decode()
+        for needle in ("AI Pro 同步", server.VERSION, "正常运行", "同步文件",
+                       "设置 → NAS同步", "服务器地址", "sessionStorage",
+                       'id="access_token"', 'id="mode"', 'id="proxy_url"',
+                       'id="subscription_url"', "已设置"):
+            self.assertIn(needle, page)
+        self.assertNotIn("test-token-123", page)  # existing token never exposed
+        self.assertNotIn("unauthorized", page)
+        self.assertEqual(req("HEAD", "/", token=None)[0], 200)
+
+    def test_api_endpoints_still_require_token(self):
+        for path in ("/sync", "/sync/meta", "/proxy/status"):
+            self.assertEqual(req("GET", path, token=None)[0], 401, path)
+        for path in ("/proxy/config", "/proxy/check", "/proxy/subscription/refresh"):
+            code = req("POST", path, b"{}", token=None,
+                       headers={"Content-Type": "application/json"})[0]
+            self.assertEqual(code, 401, path)
+
+    def test_root_first_run_guidance_when_token_unset(self):
+        with token_unset():
+            code, _, body = req("GET", "/", token=None)
+            self.assertEqual(code, 200)
+            page = body.decode()
+            for needle in ("未设置", "首次设置", "生成令牌", "保存令牌",
+                           'id="generated_token"', "/setup/token",
+                           'id="access_token"', "设置 → NAS同步"):
+                self.assertIn(needle, page)
+
+    def test_setup_token_flow(self):
+        new_token = "0123456789abcdef" * 4  # like the page-generated hex token
+        with token_unset() as token_file:
+            body = json.dumps({"token": new_token}).encode()
+            # Cross-site style POST (no custom header) is refused, nothing saved.
+            code = req("POST", "/setup/token", body, token=None,
+                       headers={"Content-Type": "application/json"})[0]
+            self.assertEqual(code, 403)
+            self.assertFalse(os.path.exists(token_file))
+            # Non-LAN client is refused even with the header.
+            orig = server.Handler.client_is_lan
+            server.Handler.client_is_lan = lambda self: False
+            try:
+                code = req("POST", "/setup/token", body, token=None,
+                           headers=SETUP_HEADERS)[0]
+            finally:
+                server.Handler.client_is_lan = orig
+            self.assertEqual(code, 403)
+            self.assertFalse(os.path.exists(token_file))
+            # Too-short token rejected.
+            code = req("POST", "/setup/token", b'{"token":"short"}', token=None,
+                       headers=SETUP_HEADERS)[0]
+            self.assertEqual(code, 400)
+            # Happy path: persisted 0600, token not echoed back.
+            code, _, resp = req("POST", "/setup/token", body, token=None,
+                                headers=SETUP_HEADERS)
+            self.assertEqual(code, 200)
+            self.assertNotIn(new_token, resp.decode())
+            with open(token_file) as f:
+                self.assertEqual(f.read(), new_token)
+            self.assertEqual(stat.S_IMODE(os.stat(token_file).st_mode), 0o600)
+            # API is now protected by the new token.
+            self.assertEqual(req("GET", "/sync", token=None)[0], 401)
+            self.assertIn(req("GET", "/sync", token=new_token)[0], (200, 404))
+            self.assertEqual(req("GET", "/proxy/status", token=new_token)[0], 200)
+            # Second setup cannot overwrite the now-existing token.
+            code = req("POST", "/setup/token",
+                       json.dumps({"token": "f" * 64}).encode(), token=None,
+                       headers=SETUP_HEADERS)[0]
+            self.assertEqual(code, 409)
+            with open(token_file) as f:
+                self.assertEqual(f.read(), new_token)
+            # Root page reports set status without exposing the token.
+            code, _, resp = req("GET", "/", token=None)
+            self.assertEqual(code, 200)
+            self.assertIn("已设置", resp.decode())
+            self.assertNotIn(new_token, resp.decode())
+
+    def test_setup_rejected_when_token_already_set(self):
+        code, _, resp = req("POST", "/setup/token",
+                            json.dumps({"token": "a" * 64}).encode(), token=None,
+                            headers=SETUP_HEADERS)
+        self.assertEqual(code, 409)
+        self.assertNotIn("test-token-123", resp.decode())
 
 
 class ProxyParseTest(unittest.TestCase):

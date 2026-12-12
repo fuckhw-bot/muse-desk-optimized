@@ -5,7 +5,7 @@ import {
   buildSyncPayload, parseSyncPayload, mergeSyncPayload, legacyConfigToSyncPayload,
   parseSyncSessions, shouldApplySession, canonicalSessionCookies,
 } from '../src/lib/syncPayload.ts';
-import { parseQuotaLabel } from '../src/lib/quota.ts';
+import { parseQuotaLabel, parseQuotaPayload, parseQuotaProbe } from '../src/lib/quota.ts';
 import { PLATFORM_HOME_URL } from '../src/types.ts';
 
 const settings = {
@@ -91,6 +91,18 @@ test('quota label only from explicit in-page signals', () => {
   assert.equal(parseQuotaLabel(['升级会员 剩余 3 天优惠']), null);
   assert.match(parseQuotaLabel(['剩余 12 次', '额度将在 3 小时后重置']), /剩余 12 次/);
   assert.match(parseQuotaLabel(['用量 80%', 'Resets in 2 hours']), /80%/);
+});
+
+test('quota payload: muse fetchSubscriptionAction shape', () => {
+  const flight = '1:{\"tier\":\"HATCH_FREE\",\"percentUsed\":25,\"resetsAt\":\"2026-12-17T01:00:00.000Z\",\"topupLabel\":\"0% used (1B tokens left)\"}';
+  const label = parseQuotaPayload(flight);
+  assert.match(label, /剩余 75%/);
+  assert.match(label, /重置/);
+  assert.match(label, /附加/);
+  assert.equal(parseQuotaPayload('{"hello":1}'), null);
+  assert.equal(parseQuotaPayload('{"percentUsed":150}'), null);
+  assert.match(parseQuotaProbe({lines:['Weekly limit 40% used','Resets Thu 9:00 AM'],payloads:[]}), /40%/);
+  assert.equal(parseQuotaProbe({lines:[],payloads:[]}), null);
 });
 
 test('opted-in session roundtrips; invalid cookies dropped, caps applied', () => {

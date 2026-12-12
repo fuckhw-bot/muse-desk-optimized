@@ -63,7 +63,7 @@ export const App: React.FC = () => {
   }, []);
   const [updateState, setUpdateState] = useState<UpdateState>({
     status: 'idle',
-    currentVersion: '1.8.7',
+    currentVersion: '1.8.8',
     canAutoInstall: false,
   });
 

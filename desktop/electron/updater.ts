@@ -56,6 +56,12 @@ function formatReleaseNotes(raw: unknown): string | undefined {
   return formatted.length > 1200 ? `${formatted.slice(0, 1200)}…` : formatted;
 }
 
+function isSignatureError(msg: string): boolean {
+  return /code signature|did not pass validation|not signed|未签名|签名.*(失败|无效)/i.test(msg);
+}
+const SIGNATURE_FALLBACK =
+  '自动更新签名校验未通过（旧版本未签名）。请点「打开 GitHub 发布页」手动下载最新版 dmg 安装一次，之后即可自动更新。';
+
 export class UpdateService {
   private mainWindow: BrowserWindow;
   private onBeforeInstall: () => void;
@@ -143,11 +149,22 @@ export class UpdateService {
     });
 
     autoUpdater.on('error', (err) => {
-      this.emitState({
-        status: 'error',
-        errorMessage: err instanceof Error ? err.message : String(err),
-        checkedAt: Date.now(),
-      });
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isSignatureError(msg)) {
+        // Unsigned legacy build: ShipIt rejects the update. Fall back
+        // to manual dmg download with a clear message, not raw error.
+        this.emitState({
+          status: 'error',
+          canAutoInstall: false,
+          errorMessage: SIGNATURE_FALLBACK,
+          releaseUrl: this.state.latestVersion
+            ? `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/v${this.state.latestVersion}`
+            : RELEASES_PAGE,
+          checkedAt: Date.now(),
+        });
+        return;
+      }
+      this.emitState({ status: 'error', errorMessage: msg, checkedAt: Date.now() });
     });
   }
 
@@ -250,10 +267,11 @@ export class UpdateService {
     try {
       await autoUpdater.downloadUpdate();
     } catch (err) {
-      this.emitState({
-        status: 'error',
-        errorMessage: err instanceof Error ? err.message : '下载更新失败',
-      });
+      const msg = err instanceof Error ? err.message : '下载更新失败';
+      this.emitState(isSignatureError(msg)
+        ? { status: 'error', canAutoInstall: false, errorMessage: SIGNATURE_FALLBACK,
+            releaseUrl: RELEASES_PAGE }
+        : { status: 'error', errorMessage: msg });
     }
   }
 

@@ -36,16 +36,16 @@ export const TasksModal: React.FC<TasksModalProps> = ({
       }}
     >
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="预定任务日程看板" tabIndex={-1} className="w-full max-w-[520px] max-h-[82vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] wf-modal-pop overflow-hidden">
-        <div className="px-5 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
+        <div className="px-6 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-[var(--wf-accent-soft)] flex items-center justify-center">
+            <div className="w-10 h-10 rounded-xl bg-[var(--wf-accent-soft)] flex items-center justify-center shrink-0">
               <CalendarClock className="w-4 h-4 text-[var(--wf-accent)]" />
             </div>
             <div>
-              <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">
+              <h2 className="text-[17px] font-semibold leading-tight text-[var(--wf-ink)]">
                 预定任务日程看板
               </h2>
-              <p className="text-[12px] text-[var(--wf-secondary)]">
+              <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
                 汇总所有 Muse 账号的预定任务（共 {totalCount} 项），点击直达对应账号
               </p>
             </div>
@@ -59,14 +59,14 @@ export const TasksModal: React.FC<TasksModalProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="wf-scroll flex-1 overflow-y-auto px-6 py-5 space-y-5">
           {accountsWithTasks.length === 0 ? (
             <div className="py-10 text-center space-y-2">
               <CalendarClock className="w-8 h-8 mx-auto text-[var(--wf-tertiary)] opacity-60" />
-              <p className="text-[16px] text-[var(--wf-ink)]">
+              <p className="text-[16px] font-medium text-[var(--wf-ink)]">
                 暂未采集到预定任务
               </p>
-              <p className="text-[12px] text-[var(--wf-secondary)] max-w-xs mx-auto leading-relaxed">
+              <p className="text-[12px] text-[var(--wf-tertiary)] max-w-xs mx-auto leading-relaxed">
                 在 Muse 页面中打开右侧个人资料面板显示「预定任务」后，会自动同步汇总到这里。
               </p>
             </div>
@@ -74,7 +74,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
             accountsWithTasks.map((acct) => (
               <div
                 key={acct.id}
-                className="pb-3 border-b border-[var(--wf-hairline)] last:border-b-0 space-y-2"
+                className="pb-4 border-b border-[var(--wf-hairline)] last:border-b-0 last:pb-0 space-y-2.5"
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -82,21 +82,21 @@ export const TasksModal: React.FC<TasksModalProps> = ({
                       <img
                         src={acct.avatarUrl}
                         alt={acct.name}
-                        className="w-6 h-6 rounded-lg object-cover border border-[var(--wf-hairline)]"
+                        className="w-7 h-7 rounded-[8px] object-cover border border-[var(--wf-hairline)] shrink-0"
                       />
                     ) : (
-                      <DefaultMuseAvatar color={acct.color} size={24} className="rounded-lg" />
+                      <DefaultMuseAvatar color={acct.color} size={28} className="rounded-[8px]" />
                     )}
-                    <span className="text-[15px] text-[var(--wf-ink)]">
+                    <span className="text-[15px] font-medium text-[var(--wf-ink)] truncate">
                       {acct.note?.trim() || acct.name}
                     </span>
                   </div>
-                  <span className="text-[11px] tabular-nums text-[var(--wf-tertiary)]">
+                  <span className="text-[12px] tabular-nums text-[var(--wf-tertiary)] shrink-0">
                     {acct.scheduledTasks?.length ?? 0} 项
                   </span>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   {acct.scheduledTasks?.map((task, idx) => (
                     <button
                       key={`${acct.id}-${idx}`}
@@ -105,17 +105,17 @@ export const TasksModal: React.FC<TasksModalProps> = ({
                         onClose();
                         onSelectAccount(acct.id);
                       }}
-                      className="wf-press w-full px-3 py-2 rounded-xl bg-[var(--wf-well)]/80 hover:bg-[var(--wf-well)] flex items-center justify-between gap-2 text-left"
+                      className="wf-press w-full min-h-[52px] px-3.5 py-3 rounded-xl bg-[var(--wf-well)]/80 hover:bg-[var(--wf-well)] flex items-center justify-between gap-3 text-left"
                     >
                       <div className="min-w-0">
-                        <div className="text-[13px] font-medium text-[var(--wf-ink)] truncate">
+                        <div className="text-[14px] font-medium text-[var(--wf-ink)] truncate">
                           {task.title}
                         </div>
                         {(task.timeText || task.frequency) && (
-                          <div className="flex items-center gap-1.5 text-[11px] text-[var(--wf-secondary)] mt-0.5">
+                          <div className="flex items-center gap-1.5 text-[12px] text-[var(--wf-secondary)] mt-1">
                             {task.timeText && <span>{task.timeText}</span>}
                             {task.frequency && (
-                              <span className="px-1.5 py-px rounded-full text-[11px] bg-[var(--wf-chip)]">
+                              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--wf-chip)]">
                                 {task.frequency}
                               </span>
                             )}

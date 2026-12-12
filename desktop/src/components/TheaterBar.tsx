@@ -229,10 +229,10 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
   };
 
   return (
-    <div className="px-3 py-2 bg-[var(--wf-list)] border-b border-[var(--wf-hairline)] space-y-2 shrink-0">
+    <div className="px-4 py-3 bg-[var(--wf-list)] border-b border-[var(--wf-hairline)] space-y-2.5 shrink-0">
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--wf-accent)]">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--wf-accent)]">
             <Sparkles className="w-3.5 h-3.5" />
             双 Muse 互动剧场
           </span>
@@ -243,7 +243,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
                 type="button"
                 disabled={autoRunning} aria-pressed={mode === item.id}
                 onClick={() => setMode(item.id)}
-                className={`px-2 py-0.5 rounded-full text-[11px] transition-colors ${
+                className={`h-7 px-3 rounded-full text-[12px] transition-colors ${
                   mode === item.id
                     ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-medium shadow-2xs'
                     : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
@@ -256,12 +256,12 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          <label className="inline-flex items-center gap-1 text-[11px] text-[var(--wf-secondary)] cursor-pointer">
+          <label className="inline-flex items-center gap-1.5 py-1 text-[12px] text-[var(--wf-secondary)] cursor-pointer">
             <input
               type="checkbox"
               checked={noMemoryGuard}
               onChange={(e) => setNoMemoryGuard(e.target.checked)}
-              className="w-3.5 h-3.5 accent-[var(--wf-accent)]"
+              className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
             />
             免写入长期记忆
           </label>
@@ -270,7 +270,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
             disabled={busy || autoRunning}
             onClick={() => void handleOpenSideChats()}
             title="尝试自动点击两侧的「旁聊 +」开启独立旁聊"
-            className="wf-press h-6.5 px-2.5 rounded-full text-[11px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)] inline-flex items-center gap-1 disabled:opacity-40"
+            className="wf-press h-8 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)] inline-flex items-center gap-1 disabled:opacity-40"
           >
             <MessageSquarePlus className="w-3 h-3 text-[var(--wf-accent)]" />
             开启旁聊
@@ -278,7 +278,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
           <button
             type="button"
             onClick={onClose} title="关闭互动剧场" aria-label="关闭互动剧场"
-            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -298,14 +298,14 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
             }
           }}
           placeholder="输入开场话题（如：猫派和狗派谁更胜一筹？）" aria-label="开场话题"
-          className="flex-1 min-w-[190px] h-7.5 px-3 rounded-full bg-[var(--wf-well)] text-[12px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
+          className="flex-1 min-w-[190px] h-9 px-3.5 rounded-full bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
         />
 
         <button
           type="button"
           disabled={busy || autoRunning || !topic.trim()}
           onClick={() => void handleStartOpening(false)}
-          className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] disabled:opacity-40"
+          className="wf-press h-9 px-4 rounded-full text-[13px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] disabled:opacity-40"
         >
           左屏开场
         </button>
@@ -316,7 +316,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
             disabled={busy || autoRunning}
             onClick={() => void handleRelayOnce('left-to-right')}
             title={`抓取「${(primary.note?.trim() || primary.name)}」最后一条回复直接发给「${(secondary.note?.trim() || secondary.name)}」`}
-            className="wf-press h-6.5 px-2.5 rounded-full text-[11px] font-medium text-[var(--wf-ink)] hover:bg-[var(--wf-page)] inline-flex items-center gap-1 disabled:opacity-40"
+            className="wf-press h-8 px-3 rounded-full text-[12px] font-medium text-[var(--wf-ink)] hover:bg-[var(--wf-page)] inline-flex items-center gap-1.5 disabled:opacity-40"
           >
             传给右屏
             <ArrowRight className="w-3 h-3 text-[var(--wf-accent)]" />
@@ -326,9 +326,9 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
             disabled={busy || autoRunning}
             onClick={() => void handleRelayOnce('right-to-left')}
             title={`抓取「${(secondary.note?.trim() || secondary.name)}」最后一条回复直接发给「${(primary.note?.trim() || primary.name)}」`}
-            className="wf-press h-6.5 px-2.5 rounded-full text-[11px] font-medium text-[var(--wf-ink)] hover:bg-[var(--wf-page)] inline-flex items-center gap-1 disabled:opacity-40"
+            className="wf-press h-8 px-3 rounded-full text-[12px] font-medium text-[var(--wf-ink)] hover:bg-[var(--wf-page)] inline-flex items-center gap-1.5 disabled:opacity-40"
           >
-            <ArrowLeft className="w-3 h-3 text-[#C8641E]" />
+            <ArrowLeft className="w-3 h-3 text-[var(--wf-coral)]" />
             传给左屏
           </button>
         </div>
@@ -339,7 +339,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
             value={rounds}
             disabled={autoRunning}
             onChange={(e) => setRounds(Number(e.target.value))}
-            className="h-7 px-2 rounded-full bg-[var(--wf-well)] text-[11px] text-[var(--wf-ink)] outline-none"
+            className="h-9 px-2.5 rounded-full bg-[var(--wf-well)] text-[12px] text-[var(--wf-ink)] outline-none"
           >
             <option value={2}>2 轮</option>
             <option value={3}>3 轮</option>
@@ -354,7 +354,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
                 setAutoRunning(false);
                 setStatusText('已手动停止自动接力');
               }}
-              className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-danger-solid)] text-white inline-flex items-center gap-1"
+              className="wf-press h-9 px-4 rounded-full text-[13px] font-medium bg-[var(--wf-danger-solid)] text-white inline-flex items-center gap-1"
             >
               <Square className="w-3 h-3" />
               停止
@@ -364,7 +364,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
               type="button"
               disabled={busy || !topic.trim()}
               onClick={() => void handleStartOpening(true)}
-              className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)] inline-flex items-center gap-1 disabled:opacity-40"
+              className="wf-press h-9 px-4 rounded-full text-[13px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)] inline-flex items-center gap-1 disabled:opacity-40"
             >
               <Play className="w-3 h-3 text-[var(--wf-accent)]" />
               自动接力
@@ -373,7 +373,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
         </div>
       </div>
 
-      <div className="text-[11px] text-[var(--wf-tertiary)] truncate" role="status" aria-live="polite" title={statusText}>{statusText}</div>
+      <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] truncate" role="status" aria-live="polite" title={statusText}>{statusText}</div>
     </div>
   );
 };

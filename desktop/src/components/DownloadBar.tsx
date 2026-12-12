@@ -29,23 +29,23 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
   const accountNameMap = new Map(accounts.map((a) => [a.id, a.note?.trim() || a.name]));
 
   return (
-    <div className="px-3.5 py-2 bg-[var(--wf-list)] border-t border-[var(--wf-hairline)] shrink-0">
-      <div className="flex items-center justify-between mb-1.5">
-        <span className="text-[12px] font-medium text-[var(--wf-secondary)]">
+    <div className="px-4 py-3 bg-[var(--wf-list)] border-t border-[var(--wf-hairline)] shrink-0">
+      <div className="flex items-center justify-between gap-3 mb-2">
+        <span className="text-[13px] font-medium text-[var(--wf-secondary)] truncate">
           最近下载 ({downloads.length}{downloads.length > 5 ? '，显示最近 5 个' : ''})
         </span>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onClearCompleted}
-            className="text-[11px] text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] transition-colors"
+            className="h-8 px-2 text-[12px] font-medium text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] transition-colors shrink-0"
           >
             清空已完成/已中断
           </button>
           <button
             type="button"
             onClick={onClose} title="关闭下载列表" aria-label="关闭下载列表"
-            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:bg-[var(--wf-well)]"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -62,7 +62,7 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
           return (
             <div
               key={item.id}
-              className="shrink-0 w-[235px] px-3 py-1.5 rounded-xl bg-[var(--wf-well)] flex items-center justify-between gap-2"
+              className="shrink-0 w-[248px] px-3.5 py-2.5 rounded-xl bg-[var(--wf-well)] flex items-center justify-between gap-2"
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
@@ -71,11 +71,11 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
                   ) : (
                     <FileDown className="w-3.5 h-3.5 text-[var(--wf-accent)] shrink-0" />
                   )}
-                  <span className="text-[12px] font-medium text-[var(--wf-ink)] truncate">
+                  <span className="text-[13px] font-medium text-[var(--wf-ink)] truncate" title={item.filename}>
                     {item.filename}
                   </span>
                 </div>
-                <div className="text-[11px] text-[var(--wf-tertiary)] truncate mt-0.5">
+                <div className="text-[12px] tabular-nums text-[var(--wf-tertiary)] truncate mt-1">
                   {acctName ? `${acctName} · ` : ''}
                   {item.state === 'completed'
                     ? formatBytes(item.receivedBytes)
@@ -84,7 +84,7 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
                       : '已中断'}
                 </div>
                 {item.state === 'progressing' && item.totalBytes > 0 && (
-                  <div className="mt-1 h-1 rounded-full bg-[var(--wf-page)] overflow-hidden" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="下载进度">
+                  <div className="mt-1.5 h-1 rounded-full bg-[var(--wf-page)] overflow-hidden" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="下载进度">
                     <div className="h-full rounded-full bg-[var(--wf-accent)] transition-[width] duration-200" style={{ width: `${pct}%` }} />
                   </div>
                 )}
@@ -96,7 +96,7 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
                   type="button"
                   onClick={() => window.museDesk.openDownloadFile(item.savePath)}
                   title="打开文件" aria-label={`打开 ${item.filename}`}
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] shrink-0"
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] shrink-0"
                 >
                   <Play className="w-3.5 h-3.5" />
                 </button>
@@ -104,7 +104,7 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
                   type="button"
                   onClick={() => window.museDesk.showDownloadInFolder(item.savePath)}
                   title="在文件夹中显示" aria-label={`在文件夹中显示 ${item.filename}`}
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] shrink-0"
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] shrink-0"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                 </button>

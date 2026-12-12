@@ -181,10 +181,10 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
         tabIndex={-1}
         className="w-full max-w-[720px] max-h-[88vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop"
       >
-        <div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
+        <div className="px-6 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between gap-4 shrink-0">
           <div>
-            <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">群聊编排</h2>
-            <p className="text-[12px] text-[var(--wf-secondary)] mt-0.5">
+            <h2 className="text-[17px] font-semibold leading-tight text-[var(--wf-ink)]">群聊编排</h2>
+            <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
               网页自动化版：把同一问题发给多个账号并回收回复。Muse
               选择器精确，其他平台为尽力而为的启发式抓取，可能失败或超时。
             </p>
@@ -200,7 +200,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-4">
+        <div className="wf-scroll flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5">
           <div>
             <div className="flex items-center gap-2 mb-2">
               <p className="text-[13px] font-medium text-[var(--wf-secondary)]">
@@ -214,7 +214,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
                     onClick={() =>
                       setSelected(Object.fromEntries(accounts.map((a) => [a.id, true])))
                     }
-                    className="text-[12px] text-[var(--wf-accent)] hover:underline disabled:opacity-50"
+                    className="px-2 py-1 -my-1 text-[12px] font-medium text-[var(--wf-accent)] hover:underline disabled:opacity-50"
                   >
                     全选
                   </button>
@@ -222,7 +222,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
                     type="button"
                     disabled={running || chosen.length === 0}
                     onClick={() => setSelected({})}
-                    className="text-[12px] text-[var(--wf-accent)] hover:underline disabled:opacity-50"
+                    className="px-2 py-1 -my-1 text-[12px] font-medium text-[var(--wf-accent)] hover:underline disabled:opacity-50"
                   >
                     清空
                   </button>
@@ -239,7 +239,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
                     setSelected((s) => ({ ...s, [acct.id]: !s[acct.id] }))
                   }
                   aria-pressed={Boolean(selected[acct.id])}
-                  className={`h-8 px-3 rounded-md text-[13px] border transition-colors disabled:opacity-50 ${
+                  className={`h-9 px-3.5 rounded-full text-[13px] border transition-colors disabled:opacity-50 max-w-full truncate ${
                     selected[acct.id]
                       ? 'border-[var(--wf-primary)] bg-[var(--wf-accent-soft)] text-[var(--wf-ink)] font-medium'
                       : 'border-[var(--wf-hairline)] bg-[var(--wf-list)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
@@ -271,7 +271,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
               rows={3}
               disabled={running}
               placeholder="例如：用一句话总结你对这个方案的看法…"
-              className="w-full px-3 py-2.5 rounded-md bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] outline-none select-text resize-y disabled:opacity-60"
+              className="w-full px-3.5 py-3 rounded-xl bg-[var(--wf-well)] text-[14px] leading-relaxed text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text resize-y disabled:opacity-60"
             />
           </div>
 
@@ -288,7 +288,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
                 disabled={running}
                 onClick={() => setMode(item.id)}
                 aria-pressed={mode === item.id}
-                className={`h-9 px-3.5 rounded-md text-[13px] transition-colors disabled:opacity-50 ${
+                className={`h-10 px-4 rounded-full text-[13px] transition-colors disabled:opacity-50 ${
                   mode === item.id
                     ? 'bg-[var(--wf-primary)] text-white font-medium'
                     : 'bg-[var(--wf-well)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
@@ -305,7 +305,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
                   cancelRef.current = true;
                   setFeedback('正在停止…');
                 }}
-                className="wf-press h-9 px-4 rounded-md bg-[var(--wf-danger-solid)] text-white text-[13px] font-medium inline-flex items-center gap-1.5"
+                className="wf-press h-10 px-5 rounded-full bg-[var(--wf-danger-solid)] text-white text-[13px] font-medium inline-flex items-center gap-1.5"
               >
                 <Square className="w-3.5 h-3.5" /> 停止
               </button>
@@ -321,7 +321,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
                       ? '先输入问题'
                       : undefined
                 }
-                className="wf-press h-9 px-4 rounded-md bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                className="wf-press h-10 px-5 rounded-full bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5" /> 开始
               </button>
@@ -333,18 +333,18 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
               {results.map((row) => (
                 <div
                   key={row.accountId}
-                  className="rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-4 py-3"
+                  className="rounded-xl border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-4 py-3.5"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[14px] font-medium text-[var(--wf-ink)]">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[14px] font-medium text-[var(--wf-ink)] truncate">
                       {row.name}
                     </span>
-                    <span className={`text-[12px] ${statusClass(row.status)}`}>
+                    <span className={`text-[12px] shrink-0 ${statusClass(row.status)}`}>
                       {statusLabel[row.status]}
                     </span>
                   </div>
                   {row.reply && (
-                    <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--wf-secondary)] whitespace-pre-wrap select-text">
+                    <p className="mt-2 text-[13px] leading-relaxed text-[var(--wf-secondary)] whitespace-pre-wrap select-text">
                       {row.reply}
                     </p>
                   )}
@@ -354,12 +354,12 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
                 type="button"
                 onClick={() => void saveToNotes()}
                 disabled={running || !results.some((r) => r.status === 'done')}
-                className="wf-press h-9 px-3.5 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5 disabled:opacity-50"
+                className="wf-press h-10 px-4 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5 disabled:opacity-50"
               >
                 <NotebookPen className="w-3.5 h-3.5" /> 保存结论到笔记本
               </button>
               {feedback && (
-                <span role="status" className="ml-2 text-[12px] text-[var(--wf-secondary)]">
+                <span role="status" className="ml-2 text-[12px] leading-relaxed text-[var(--wf-secondary)]">
                   {feedback}
                 </span>
               )}

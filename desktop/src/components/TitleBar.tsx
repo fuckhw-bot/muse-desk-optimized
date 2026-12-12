@@ -137,11 +137,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
   const modKey = isMac ? '⌘' : 'Ctrl+';
   const iconBtn =
-    'wf-press h-8 w-8 shrink-0 rounded-[8px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] disabled:opacity-30 disabled:pointer-events-none';
+    'wf-press h-9 w-9 shrink-0 rounded-[10px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)] disabled:opacity-30 disabled:pointer-events-none';
   const iconBtnActive =
-    'wf-press h-8 w-8 shrink-0 rounded-[8px] flex items-center justify-center text-[var(--wf-accent)] bg-[var(--wf-accent-soft)] disabled:opacity-30';
+    'wf-press h-9 w-9 shrink-0 rounded-[10px] flex items-center justify-center text-[var(--wf-accent)] bg-[var(--wf-accent-soft)] disabled:opacity-30';
   const menuItem =
-    'w-full h-9 px-3 rounded-[8px] flex items-center gap-2.5 text-[13px] text-[var(--wf-ink)] hover:bg-[var(--wf-well)] active:bg-[var(--wf-well-hover)] disabled:opacity-40 disabled:pointer-events-none text-left [&>svg]:text-[var(--wf-secondary)]';
+    'w-full h-10 px-3.5 rounded-[10px] flex items-center gap-2.5 text-[13px] text-[var(--wf-ink)] hover:bg-[var(--wf-well)] active:bg-[var(--wf-well-hover)] disabled:opacity-40 disabled:pointer-events-none text-left [&>svg]:text-[var(--wf-secondary)] [&>svg]:shrink-0';
 
   if (isMiniMode) {
     return (
@@ -159,7 +159,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 onClick={() => onSelectAccount(acct.id)}
                 title={acct.note?.trim() || acct.name}
                 aria-current={active || undefined}
-                className={`wf-press h-8 pl-1.5 pr-3 rounded-full flex items-center gap-2 text-[13px] shrink-0 transition-colors ${
+                className={`wf-press h-9 pl-1.5 pr-3.5 rounded-full flex items-center gap-2 text-[13px] shrink-0 transition-colors ${
                   active
                     ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-medium shadow-2xs border border-[var(--wf-accent)]'
                     : 'bg-[var(--wf-well)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
@@ -180,7 +180,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onClick={onToggleMiniMode}
             title={`还原主窗口 (${modKey}M)`} aria-label="还原主窗口"
-            className="wf-press h-8 px-3 rounded-full bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5 text-[12px] font-medium"
+            className="wf-press h-9 px-3.5 rounded-full bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5 text-[12px] font-medium"
           >
             <Maximize2 className="w-3.5 h-3.5" />
             <span>还原</span>
@@ -194,7 +194,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 type="button"
                 onClick={() => window.museDesk.windowClose()}
                 title="关闭" aria-label="关闭"
-                className="h-8 w-8 rounded-[8px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-danger-solid)] transition-colors"
+                className="h-9 w-9 rounded-[10px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-danger-solid)] transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -208,7 +208,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header className={`app-drag relative h-14 shrink-0 pr-4 ${isMac ? 'pl-[84px]' : 'pl-4'} flex items-center justify-between gap-3`}>
       {/* Left navigation */}
-      <div className="app-no-drag flex items-center gap-2">
+      <div className="app-no-drag flex items-center gap-1">
         <button
           type="button"
           onClick={onToggleSidebar}
@@ -251,7 +251,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {isEditingUrl ? (
           <form
             onSubmit={handleUrlSubmit}
-            className="app-no-drag relative w-full h-9 rounded-full bg-[var(--wf-page)] border border-[var(--wf-accent)] shadow-[var(--wf-shadow-card)] flex items-center gap-2 px-3.5 overflow-hidden"
+            className="app-no-drag relative w-full h-10 rounded-full bg-[var(--wf-page)] border border-[var(--wf-accent)] shadow-[var(--wf-shadow-card)] flex items-center gap-2 px-4 overflow-hidden"
           >
             <Globe className="w-4 h-4 text-[var(--wf-accent)] shrink-0" />
             <input
@@ -264,11 +264,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               placeholder="输入网址或搜索…" aria-label="输入网址或搜索"
               className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
             />
-            <span className="text-[11px] text-[var(--wf-tertiary)] shrink-0">Enter</span>
+            <span className="text-[11px] font-medium text-[var(--wf-tertiary)] shrink-0">Enter</span>
           </form>
         ) : (
           <div
-            className="app-no-drag relative h-9 max-w-full rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:border-[var(--wf-border-strong)] flex items-center gap-2 pl-1.5 pr-2 overflow-hidden transition-colors"
+            className="app-no-drag relative h-10 max-w-full rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:border-[var(--wf-border-strong)] flex items-center gap-2 pl-2 pr-1.5 overflow-hidden transition-colors"
           >
             <button
               type="button"
@@ -305,7 +305,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               type="button"
               onClick={onOpenCommandPalette}
               title={`快速命令面板 (${modKey}K)`} aria-label="打开快速命令面板"
-              className="shrink-0 inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium text-[var(--wf-secondary)] bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] transition-colors"
+              className="shrink-0 inline-flex items-center h-7 px-3 rounded-full text-[11px] font-medium text-[var(--wf-secondary)] bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] transition-colors"
             >
               {modKey}K
             </button>
@@ -320,13 +320,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       {/* Right: ≤5 visible actions + overflow */}
-      <div className="app-no-drag flex items-center gap-2">
+      <div className="app-no-drag flex items-center gap-1.5">
         {zoomPct !== 100 && focusedAccount && (
           <button
             type="button"
             onClick={() => window.museDesk.setZoom('reset', focusedAccount.id)}
             title={`点击重置缩放 (${modKey}0)`} aria-label={`当前缩放 ${zoomPct}%，点击重置`}
-            className="wf-press h-8 px-3 rounded-full text-[12px] font-medium tabular-nums text-[var(--wf-secondary)] bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)]"
+            className="wf-press h-9 px-3.5 rounded-full text-[12px] font-medium tabular-nums text-[var(--wf-secondary)] bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)]"
           >
             {zoomPct}%
           </button>
@@ -336,7 +336,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onClick={onInstallUpdate}
             title={`v${updateDownloadedVersion} 已就绪，点击立即重启安装`} aria-label={`重启安装 v${updateDownloadedVersion}`}
-            className="wf-press h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)]"
+            className="wf-press h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)]"
           >
             <ArrowUpCircle className="w-4 h-4" />
             <span className="hidden lg:inline">重启升级</span>
@@ -369,7 +369,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <>
               <div className="fixed inset-0 z-40" onClick={() => setOverflowOpen(false)} />
               <div role="menu"
-                className="wf-menu-pop absolute right-0 top-10 z-50 w-56 p-1.5 rounded-xl bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)]">
+                className="wf-menu-pop absolute right-0 top-11 z-50 w-60 p-2 rounded-xl bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)]">
                 {focusedAccount && (
                   <button type="button" role="menuitem" className={menuItem}
                     onClick={() => { setOverflowOpen(false); window.museDesk.toggleMute(focusedAccount.id); }}>
@@ -386,14 +386,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                   onClick={() => { setOverflowOpen(false); onToggleMiniMode(); }}>
                   <Minimize2 className="w-4 h-4" />
                   迷你小窗
-                  <span className="ml-auto text-[11px] text-[var(--wf-tertiary)]">{modKey}M</span>
+                  <span className="ml-auto text-[11px] tabular-nums text-[var(--wf-tertiary)]">{modKey}M</span>
                 </button>
                 {hasPin && (
                   <button type="button" role="menuitem" className={menuItem}
                     onClick={() => { setOverflowOpen(false); onLockApp(); }}>
                     <Lock className="w-4 h-4" />
                     立即锁定
-                    <span className="ml-auto text-[11px] text-[var(--wf-tertiary)]">{modKey}L</span>
+                    <span className="ml-auto text-[11px] tabular-nums text-[var(--wf-tertiary)]">{modKey}L</span>
                   </button>
                 )}
                 <button type="button" role="menuitem" className={menuItem} disabled={!hasDownloads}
@@ -417,7 +417,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               {isMaximized ? <Copy className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
             </button>
             <button type="button" onClick={() => window.museDesk.windowClose()} title="关闭" aria-label="关闭"
-              className="h-8 w-8 rounded-[8px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-danger-solid)] transition-colors">
+              className="h-9 w-9 rounded-[10px] flex items-center justify-center text-[var(--wf-secondary)] hover:text-white hover:bg-[var(--wf-danger-solid)] transition-colors">
               <X className="w-4 h-4" />
             </button>
           </>

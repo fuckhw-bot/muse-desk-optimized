@@ -13,7 +13,7 @@
     <dimen name="tab_bar_height">60dp</dimen>
     <dimen name="avatar_size">48dp</dimen>
     <dimen name="avatar_radius">6dp</dimen>
-    <dimen name="search_height">40dp</dimen>
+    <dimen name="search_height">44dp</dimen>
     <dimen name="search_radius">6dp</dimen>
     <dimen name="sheet_top_radius">12dp</dimen>
     <dimen name="divider_inset">76dp</dimen>
@@ -27,4 +27,11 @@
     <dimen name="text_subtitle">14sp</dimen>
     <dimen name="text_badge">11sp</dimen>
     <dimen name="text_tab">10sp</dimen>
+    <dimen name="text_section">13sp</dimen>
+    <dimen name="text_body">15sp</dimen>
+    <dimen name="text_input">16sp</dimen>
+    <dimen name="form_field_height">52dp</dimen>
+    <dimen name="dialog_margin">24dp</dimen>
+    <dimen name="dialog_radius">12dp</dimen>
+    <dimen name="badge_min">18dp</dimen>
 </resources>
