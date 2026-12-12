@@ -1,35 +1,20 @@
 import type { AccentColorKey } from '../types';
 
+/** Surface tokens — mirror src/index.css --wf-* exactly (WeChat neutrals,
+ *  blue accent). Kept for non-CSS consumers; CSS variables are the source
+ *  of truth at runtime. (Was a stale Warm Folio palette until 1.7.2.) */
 export const WARM_FOLIO_TOKENS = {
   light: {
-    canvas: '#F5EFE1',
-    page: '#FBF6EC',
-    well: '#EDE5D3',
-    hairline: '#E5DDC5',
-    ink: '#23251D',
-    secondary: '#5E5A52',
-    tertiary: '#9A9488',
-    accent: '#1677FF',
-    accentHover: '#264C39',
-    accentSoft: '#D7E3D2',
-    barMuted: '#AFC0A9',
-    chip: '#EEE7D6',
-    flag: '#E5484D',
+    canvas: '#EDEDED', page: '#FFFFFF', well: '#E7E7E7', hairline: '#E5E5E5',
+    ink: '#111111', secondary: '#666666', tertiary: '#767676',
+    accent: '#1677FF', accentHover: '#0F66E0', accentSoft: '#E3EEFF',
+    barMuted: '#767676', chip: '#EDEDED', flag: '#D93A3E',
   },
   dark: {
-    canvas: '#150E07',
-    page: '#2B2316',
-    well: '#362C1D',
-    hairline: '#3C3322',
-    ink: '#F2EDE8',
-    secondary: '#C5BCB0',
-    tertiary: '#8A7F70',
-    accent: '#8FBF9F',
-    accentHover: '#7CB08E',
-    accentSoft: '#2C3D31',
-    barMuted: '#4F5E4E',
-    chip: '#3A3021',
-    flag: '#F06A6E',
+    canvas: '#111111', page: '#191919', well: '#2C2C2C', hairline: '#2C2C2C',
+    ink: '#EDEDED', secondary: '#A6A6A6', tertiary: '#8A8A8A',
+    accent: '#4D9FFF', accentHover: '#6DB0FF', accentSoft: '#17345C',
+    barMuted: '#8A8A8A', chip: '#2C2C2C', flag: '#FA5151',
   },
 } as const;
 
@@ -107,9 +92,9 @@ export const SWATCH_LIST = Object.values(EDITORIAL_SWATCHES);
 export const DESIGN_TOKENS = {
   spacing: { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 },
   type: { xs: 12, sm: 13, base: 14, lg: 16, xl: 20 },
-  radius: { sm: 8, md: 12, lg: 16, pill: 999 },
+  radius: { sm: 6, md: 8, lg: 12, pill: 999 },
   layout: { railWidth: 64, railCollapsedWidth: 76, listWidth: 300, rowMinHeight: 68, pagePadding: 16 },
-  wechat: { green: '#1677FF', primary: '#1677FF', primaryHover: '#0F66E0', rail: '#16324F' },
+  wechat: { green: '#1677FF', primary: '#0F66E0', primaryHover: '#0B57C4', rail: '#E6E6E6' },
   platformBadge: {
     muse: { fg: 'var(--wf-coral)', bg: 'var(--wf-coral-soft)' },
     hark: { fg: 'var(--wf-teal)', bg: 'var(--wf-teal-soft)' },

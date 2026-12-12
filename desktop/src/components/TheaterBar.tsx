@@ -232,7 +232,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
     <div className="px-3 py-2 bg-[var(--wf-list)] border-b border-[var(--wf-hairline)] space-y-2 shrink-0">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--wf-accent)]">
+          <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--wf-accent)]">
             <Sparkles className="w-3.5 h-3.5" />
             双 Muse 互动剧场
           </span>
@@ -278,7 +278,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-well)]"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -305,7 +305,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
           type="button"
           disabled={busy || autoRunning || !topic.trim()}
           onClick={() => void handleStartOpening(false)}
-          className="wf-press h-7.5 px-3 rounded-full text-[11.5px] font-medium bg-[var(--wf-accent)] text-[var(--wf-page)] hover:bg-[var(--wf-accent-hover)] disabled:opacity-40"
+          className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] disabled:opacity-40"
         >
           左屏开场
         </button>
@@ -353,7 +353,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
                 setAutoRunning(false);
                 setStatusText('已手动停止自动接力');
               }}
-              className="wf-press h-7.5 px-3 rounded-full text-[11.5px] font-medium bg-[var(--wf-flag)] text-white inline-flex items-center gap-1"
+              className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-flag)] text-white inline-flex items-center gap-1"
             >
               <Square className="w-3 h-3" />
               停止
@@ -363,7 +363,7 @@ export const TheaterBar: React.FC<TheaterBarProps> = ({
               type="button"
               disabled={busy || !topic.trim()}
               onClick={() => void handleStartOpening(true)}
-              className="wf-press h-7.5 px-3 rounded-full text-[11.5px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)] inline-flex items-center gap-1 disabled:opacity-40"
+              className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)] inline-flex items-center gap-1 disabled:opacity-40"
             >
               <Play className="w-3 h-3 text-[var(--wf-accent)]" />
               自动接力

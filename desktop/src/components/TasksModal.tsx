@@ -33,7 +33,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[520px] max-h-[82vh] flex flex-col rounded-[22px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+      <div className="w-full max-w-[520px] max-h-[82vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] wf-modal-pop overflow-hidden">
         <div className="px-5 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-full bg-[var(--wf-accent-soft)] flex items-center justify-center">
@@ -43,7 +43,7 @@ export const TasksModal: React.FC<TasksModalProps> = ({
               <h2 className="text-[19px] text-[var(--wf-ink)]">
                 预定任务<em className="italic text-[var(--wf-accent)]">日程看板</em>
               </h2>
-              <p className="text-[11.5px] text-[var(--wf-secondary)]">
+              <p className="text-[12px] text-[var(--wf-secondary)]">
                 汇总所有 Muse 账号的预定任务（共 {totalCount} 项），点击直达对应账号
               </p>
             </div>
@@ -106,14 +106,14 @@ export const TasksModal: React.FC<TasksModalProps> = ({
                       className="wf-press w-full px-3 py-2 rounded-xl bg-[var(--wf-well)]/80 hover:bg-[var(--wf-well)] flex items-center justify-between gap-2 text-left"
                     >
                       <div className="min-w-0">
-                        <div className="text-[12.5px] font-medium text-[var(--wf-ink)] truncate">
+                        <div className="text-[13px] font-medium text-[var(--wf-ink)] truncate">
                           {task.title}
                         </div>
                         {(task.timeText || task.frequency) && (
                           <div className="flex items-center gap-1.5 text-[11px] text-[var(--wf-secondary)] mt-0.5">
                             {task.timeText && <span>{task.timeText}</span>}
                             {task.frequency && (
-                              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[var(--wf-chip)]">
+                              <span className="px-1.5 py-0.2 rounded-full text-[11px] bg-[var(--wf-chip)]">
                                 {task.frequency}
                               </span>
                             )}

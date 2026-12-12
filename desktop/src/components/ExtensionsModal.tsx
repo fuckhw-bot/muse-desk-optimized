@@ -248,7 +248,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[680px] max-h-[86vh] flex flex-col rounded-[22px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+      <div className="w-full max-w-[680px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] wf-modal-pop overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
@@ -259,7 +259,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
               <h2 className="text-[19px] text-[var(--wf-ink)]">
                 技能 &amp; MCP <em className="italic text-[var(--wf-accent)]">共享中心</em>
               </h2>
-              <p className="text-[11.5px] text-[var(--wf-secondary)]">
+              <p className="text-[12px] text-[var(--wf-secondary)]">
                 集中查看与备份自定义 Skill / MCP Connector（已收录 {mcpCount} 个 MCP · {skillCount} 个 Skill），一键同步到其他 Muse 账号
               </p>
             </div>
@@ -293,7 +293,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                 type="button"
                 disabled={busy || !auditAccountId}
                 onClick={() => void handleAuditSend()}
-                className="wf-press h-7.5 px-3 rounded-full text-[11.5px] font-medium bg-[var(--wf-accent)] text-[var(--wf-page)] hover:bg-[var(--wf-accent-hover)] inline-flex items-center gap-1 disabled:opacity-40"
+                className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1 disabled:opacity-40"
               >
                 <Send className="w-3 h-3" />
                 ① 让该 Muse 盘点已装列表
@@ -303,7 +303,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                 type="button"
                 disabled={busy || !auditAccountId}
                 onClick={() => void handleImportReply()}
-                className="wf-press h-7.5 px-3 rounded-full text-[11.5px] font-medium bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:border-[var(--wf-accent)] text-[var(--wf-ink)] inline-flex items-center gap-1 disabled:opacity-40"
+                className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:border-[var(--wf-accent)] text-[var(--wf-ink)] inline-flex items-center gap-1 disabled:opacity-40"
               >
                 <Download className="w-3 h-3 text-[var(--wf-accent)]" />
                 ② 读取回复并导入
@@ -313,7 +313,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
             <button
               type="button"
               onClick={() => (formOpen ? setFormOpen(false) : openCreateForm())}
-              className="wf-press h-7.5 px-3 rounded-full text-[11.5px] font-medium bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-well)] text-[var(--wf-ink)] inline-flex items-center gap-1"
+              className="wf-press h-7.5 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-page)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-well)] text-[var(--wf-ink)] inline-flex items-center gap-1"
             >
               <Plus className="w-3.5 h-3.5 text-[var(--wf-accent)]" />
               {formOpen ? '收起表单' : '手动添加'}
@@ -321,12 +321,12 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
           </div>
 
           {museAccounts.length === 0 && (
-            <div className="text-[11.5px] text-[var(--wf-flag)] font-medium">
+            <div className="text-[12px] text-[var(--wf-flag)] font-medium">
               技能/MCP 共享仅支持 Muse 账号；当前没有 Muse 账号，Hark/自定义账号不会被同步。
             </div>
           )}
           {statusText && (
-            <div className="text-[11.5px] text-[var(--wf-accent)] font-medium">
+            <div className="text-[12px] text-[var(--wf-accent)] font-medium">
               {statusText}
             </div>
           )}
@@ -344,9 +344,9 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setKind('mcp')}
-                    className={`px-3 py-1 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 ${
+                    className={`px-3 py-1 rounded-full text-[12px] font-medium inline-flex items-center gap-1 ${
                       kind === 'mcp'
-                        ? 'bg-[var(--wf-accent)] text-[var(--wf-page)]'
+                        ? 'bg-[var(--wf-primary)] text-white'
                         : 'text-[var(--wf-secondary)]'
                     }`}
                   >
@@ -356,9 +356,9 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setKind('skill')}
-                    className={`px-3 py-1 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 ${
+                    className={`px-3 py-1 rounded-full text-[12px] font-medium inline-flex items-center gap-1 ${
                       kind === 'skill'
-                        ? 'bg-[var(--wf-accent)] text-[var(--wf-page)]'
+                        ? 'bg-[var(--wf-primary)] text-white'
                         : 'text-[var(--wf-secondary)]'
                     }`}
                   >
@@ -378,14 +378,14 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder={kind === 'mcp' ? 'MCP 名称（如 Notion MCP）' : 'Skill 名称（如 日报生成器）'}
-                  className="h-8.5 px-3 rounded-xl bg-[var(--wf-page)] border border-[var(--wf-hairline)] text-[12.5px] text-[var(--wf-ink)] outline-none select-text"
+                  className="h-8.5 px-3 rounded-xl bg-[var(--wf-page)] border border-[var(--wf-hairline)] text-[13px] text-[var(--wf-ink)] outline-none select-text"
                 />
                 <input
                   type="text"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="一句话用途说明（可选）"
-                  className="h-8.5 px-3 rounded-xl bg-[var(--wf-page)] border border-[var(--wf-hairline)] text-[12.5px] text-[var(--wf-ink)] outline-none select-text"
+                  className="h-8.5 px-3 rounded-xl bg-[var(--wf-page)] border border-[var(--wf-hairline)] text-[13px] text-[var(--wf-ink)] outline-none select-text"
                 />
               </div>
 
@@ -468,7 +468,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                     return (
                       <label
                         key={a.id}
-                        className="inline-flex items-center gap-1 text-[11.5px] text-[var(--wf-ink)] cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[12px] text-[var(--wf-ink)] cursor-pointer"
                       >
                         <input
                           type="checkbox"
@@ -495,13 +495,13 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                       setFormOpen(false);
                       resetForm();
                     }}
-                    className="h-7.5 px-3 rounded-full text-[11.5px] text-[var(--wf-secondary)] hover:bg-[var(--wf-page)]"
+                    className="h-7.5 px-3 rounded-full text-[12px] text-[var(--wf-secondary)] hover:bg-[var(--wf-page)]"
                   >
                     取消
                   </button>
                   <button
                     type="submit"
-                    className="wf-press h-7.5 px-4 rounded-full text-[11.5px] font-medium bg-[var(--wf-accent)] text-[var(--wf-page)] hover:bg-[var(--wf-accent-hover)]"
+                    className="wf-press h-7.5 px-4 rounded-full text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)]"
                   >
                     保存
                   </button>
@@ -524,7 +524,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setFilterKind(tab.id)}
-                  className={`px-3 py-1 rounded-full text-[11.5px] transition-colors ${
+                  className={`px-3 py-1 rounded-full text-[12px] transition-colors ${
                     filterKind === tab.id
                       ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-medium shadow-2xs'
                       : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
@@ -548,7 +548,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleSyncAllToAccount(acct)}
-                      className="wf-press h-7 px-3 rounded-full text-[11.5px] font-medium bg-[var(--wf-accent)] text-[var(--wf-page)] hover:bg-[var(--wf-accent-hover)] inline-flex items-center gap-1 disabled:opacity-40"
+                      className="wf-press h-7 px-3 rounded-full text-[12px] font-medium bg-[var(--wf-primary)] text-white hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1 disabled:opacity-40"
                     >
                       <Send className="w-3 h-3" />
                       一键同步 ({pendingCount}项) → {acct.name}
@@ -588,7 +588,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                     <div className="min-w-0 space-y-1">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide ${
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold uppercase tracking-wide ${
                             ext.kind === 'mcp'
                               ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]'
                               : 'bg-[var(--wf-chip)] text-[var(--wf-ink)]'
@@ -629,7 +629,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                         type="button"
                         onClick={() => openEditForm(ext)}
                         title="编辑"
-                        className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]"
+                        className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)]"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
@@ -637,7 +637,7 @@ export const ExtensionsModal: React.FC<ExtensionsModalProps> = ({
                         type="button"
                         onClick={() => void window.museDesk.deleteExtension(ext.id)}
                         title="删除记录"
-                        className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-flag)] hover:bg-[var(--wf-page)]"
+                        className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-flag)] hover:bg-[var(--wf-page)]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

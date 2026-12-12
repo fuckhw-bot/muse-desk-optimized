@@ -23,7 +23,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
       <div className="h-screen w-screen flex flex-col items-center justify-center gap-3 bg-[var(--wf-canvas)] text-[var(--wf-ink)] px-6 text-center">
         <TriangleAlert className="w-8 h-8 text-[var(--wf-flag)]" aria-hidden="true" />
         <p className="text-[16px] font-medium">界面出错了，账号数据没有丢失</p>
-        <p className="text-[12.5px] text-[var(--wf-secondary)] max-w-[480px] break-all">
+        <p className="text-[13px] text-[var(--wf-secondary)] max-w-[480px] break-all">
           {this.state.error.message}
         </p>
         <button

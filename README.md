@@ -1,6 +1,6 @@
 # AI Pro（桌面版 + 安卓版）
 
-20+ 主流 AI 多账号工作台（原 MH 多开）：国际 Muse、Hark、ChatGPT、Claude、Gemini、Grok、Perplexity、Copilot、Poe、Meta AI，国内 DeepSeek、豆包、Kimi、通义千问、文心一言、智谱清言、腾讯元宝、讯飞星火、海螺 MiniMax、跃问 StepFun，另可自定义站点。每位账号像好友一样独立隔离。安卓 + Windows + macOS 三端。当前版本 **1.7.1**，通过 GitHub Releases 更新。
+20+ 主流 AI 多账号工作台（原 MH 多开）：国际 Muse、Hark、ChatGPT、Claude、Gemini、Grok、Perplexity、Copilot、Poe、Meta AI，国内 DeepSeek、豆包、Kimi、通义千问、文心一言、智谱清言、腾讯元宝、讯飞星火、海螺 MiniMax、跃问 StepFun，另可自定义站点。每位账号像好友一样独立隔离。安卓 + Windows + macOS 三端。当前版本 **1.7.2**，通过 GitHub Releases 更新。
 
 > 原项目：[Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）。本仓库全面对标微信的信息架构与交互（蓝色系身份），多账号隔离设计源自原项目。功能完整性对标 [叠号 multi-agent-account-manager](https://github.com/ldjx7/multi-agent-account-manager)（Apache-2.0，未复制代码，见 `NOTICE` 与 [`docs/DIEHAO-MATRIX.md`](docs/DIEHAO-MATRIX.md)）。非官方项目，与各 AI 平台厂商无关；平台名仅用于标识账号归属，不含其商标素材。
 
@@ -15,6 +15,7 @@
 | `docs/COMPARISON.md` | 与叠号的对比与采用/延期决策 |
 | `docs/ROADMAP.md` | 分期路线图 |
 | `docs/WECHAT-DEEP.md` | 微信模式深研与 1.6.2 落地映射表 |
+| `docs/UI-CRITIQUE-1.7.2.md` | 1.7.2 UI 设计评审（技能依据/发现/修复/延期） |
 | `dist/` | 预构建安卓包（统一发布签名） |
 
 ## 多平台账号（1.7.0 扩展至 20+）

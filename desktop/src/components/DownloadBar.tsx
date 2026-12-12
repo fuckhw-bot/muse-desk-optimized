@@ -31,7 +31,7 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
   return (
     <div className="px-3.5 py-2 bg-[var(--wf-list)] border-t border-[var(--wf-hairline)] shrink-0">
       <div className="flex items-center justify-between mb-1.5">
-        <span className="text-[11.5px] font-medium text-[var(--wf-secondary)]">
+        <span className="text-[12px] font-medium text-[var(--wf-secondary)]">
           最近下载 ({downloads.length})
         </span>
         <div className="flex items-center gap-2">
@@ -45,7 +45,7 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-5 h-5 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:bg-[var(--wf-well)]"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-tertiary)] hover:bg-[var(--wf-well)]"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -71,11 +71,11 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
                   ) : (
                     <FileDown className="w-3.5 h-3.5 text-[var(--wf-accent)] shrink-0" />
                   )}
-                  <span className="text-[11.5px] font-medium text-[var(--wf-ink)] truncate">
+                  <span className="text-[12px] font-medium text-[var(--wf-ink)] truncate">
                     {item.filename}
                   </span>
                 </div>
-                <div className="text-[10.5px] text-[var(--wf-tertiary)] truncate mt-0.5">
+                <div className="text-[11px] text-[var(--wf-tertiary)] truncate mt-0.5">
                   {acctName ? `${acctName} · ` : ''}
                   {item.state === 'completed'
                     ? formatBytes(item.receivedBytes)
@@ -90,7 +90,7 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
                   type="button"
                   onClick={() => window.museDesk.showDownloadInFolder(item.savePath)}
                   title="在文件夹中显示"
-                  className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] shrink-0"
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] shrink-0"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                 </button>

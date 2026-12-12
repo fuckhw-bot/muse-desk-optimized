@@ -137,7 +137,7 @@ public class MainActivity extends Activity {
     private static int DANGER = Color.parseColor("#E5484D");
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "1.7.1";
+    private static final String APP_VERSION = "1.7.2";
 
     static final class Account {
         String id;
@@ -249,8 +249,8 @@ public class MainActivity extends Activity {
                 || ("system".equals(theme) && night == Configuration.UI_MODE_NIGHT_YES);
         if (!dark) {
             CANVAS = Color.parseColor("#EDEDED"); PAGE = Color.parseColor("#FFFFFF");
-            INK = Color.parseColor("#1A1A1A"); SECONDARY = Color.parseColor("#737373");
-            TERTIARY = Color.parseColor("#B2B2B2"); ACCENT = Color.parseColor("#1677FF");
+            INK = Color.parseColor("#1A1A1A"); SECONDARY = Color.parseColor("#595959");
+            TERTIARY = Color.parseColor("#767676"); ACCENT = Color.parseColor("#1677FF");
             TAB_ACTIVE = Color.parseColor("#1677FF"); HAIRLINE = Color.parseColor("#E6E6E6");
             CHIP = Color.parseColor("#F7F7F7"); PINNED_BG = Color.parseColor("#F7F7F7");
             CORAL = Color.parseColor("#B85A42"); CORAL_SOFT = Color.parseColor("#F6E3DC");
@@ -261,12 +261,12 @@ public class MainActivity extends Activity {
         }
         CANVAS = Color.parseColor("#111111");
         PAGE = Color.parseColor("#191919");
-        INK = Color.parseColor("#CCCCCC");
-        SECONDARY = Color.parseColor("#808080");
-        TERTIARY = Color.parseColor("#4D4D4D");
+        INK = Color.parseColor("#EDEDED");
+        SECONDARY = Color.parseColor("#A6A6A6");
+        TERTIARY = Color.parseColor("#8A8A8A");
         ACCENT = Color.parseColor("#5EA8FF");
         TAB_ACTIVE = Color.parseColor("#5EA8FF");
-        HAIRLINE = Color.parseColor("#262626");
+        HAIRLINE = Color.parseColor("#2E2E2E");
         CHIP = Color.parseColor("#2C2C2C");
         PINNED_BG = Color.parseColor("#1E1E1E");
         CORAL = Color.parseColor("#F0A184");
@@ -312,7 +312,24 @@ public class MainActivity extends Activity {
         t.setTextSize(sizeSp * fontScale);
         t.setTextColor(color);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setFontFeatureSettings("tnum"); // tabular digits: times/counts don't jitter
         return t;
+    }
+
+    /** Pressed/focused background: base surface mixed 8% toward ink (works
+     *  light+dark since INK flips), accent ring for D-pad/keyboard focus.
+     *  Rows previously had no pressed feedback at all (MD3 state layer). */
+    private android.graphics.drawable.StateListDrawable pressedBg(int base, int radiusDp) {
+        int pressed = Color.rgb(
+                (int) (Color.red(base) * 0.92 + Color.red(INK) * 0.08),
+                (int) (Color.green(base) * 0.92 + Color.green(INK) * 0.08),
+                (int) (Color.blue(base) * 0.92 + Color.blue(INK) * 0.08));
+        android.graphics.drawable.StateListDrawable s =
+                new android.graphics.drawable.StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_pressed}, rounded(pressed, 0, radiusDp));
+        s.addState(new int[]{android.R.attr.state_focused}, rounded(base, ACCENT, radiusDp));
+        s.addState(new int[]{}, rounded(base, 0, radiusDp));
+        return s;
     }
 
     private Button chipButton(String text) {
@@ -322,7 +339,7 @@ public class MainActivity extends Activity {
         b.setTextColor(INK);
         b.setAllCaps(false);
         b.setMinHeight(dp(48));
-        b.setBackground(rounded(CHIP, 0, 8));
+        b.setBackground(pressedBg(CHIP, 8));
         b.setPadding(dp(14), dp(6), dp(14), dp(6));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
@@ -335,6 +352,7 @@ public class MainActivity extends Activity {
         TextView t = label(glyph, sizeSp, INK, false);
         t.setGravity(Gravity.CENTER);
         t.setContentDescription(desc);
+        t.setBackground(pressedBg(CANVAS, 12));
         t.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
         return t;
     }
@@ -369,7 +387,7 @@ public class MainActivity extends Activity {
         FrameLayout bar = new FrameLayout(this);
         bar.setBackgroundColor(CANVAS);
         bar.setMinimumHeight(dp(56));
-        TextView t = label(title, 17, INK, false);
+        TextView t = label(title, 17, INK, true);
         t.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -380,9 +398,10 @@ public class MainActivity extends Activity {
         right.setGravity(Gravity.CENTER_VERTICAL);
         right.setPadding(0, 0, dp(8), 0);
         if (withSearch) {
-            ImageView search = iconView(R.drawable.ic_search, 24, INK);
+            ImageView search = iconView(R.drawable.ic_search, 48, INK);
             search.setContentDescription("搜索朋友");
-            search.setPadding(dp(8), dp(8), dp(8), dp(8));
+            search.setPadding(dp(12), dp(12), dp(12), dp(12));
+            search.setBackground(pressedBg(CANVAS, 12));
             search.setOnClickListener(v -> {
                 showTab(0);
                 EditText input = findSearchInput();
@@ -391,9 +410,10 @@ public class MainActivity extends Activity {
             right.addView(search);
         }
         if (withPlus) {
-            ImageView plus = iconView(R.drawable.ic_plus_circle, 24, INK);
+            ImageView plus = iconView(R.drawable.ic_plus_circle, 48, INK);
             plus.setContentDescription("更多");
-            plus.setPadding(dp(8), dp(8), dp(8), dp(8));
+            plus.setPadding(dp(12), dp(12), dp(12), dp(12));
+            plus.setBackground(pressedBg(CANVAS, 12));
             plus.setOnClickListener(v -> showPlusMenu(plus));
             right.addView(plus);
         }
@@ -428,6 +448,7 @@ public class MainActivity extends Activity {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setMinimumHeight(dp(52));
             row.setPadding(dp(16), 0, dp(16), 0);
+            row.setBackground(pressedBg(Color.parseColor("#3A3A3A"), 0));
             row.addView(iconView(menuIcons[i], 22, Color.WHITE),
                     new LinearLayout.LayoutParams(dp(28), dp(28)));
             TextView text = label(labels[i], 15, Color.WHITE, false);
@@ -457,7 +478,7 @@ public class MainActivity extends Activity {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.HORIZONTAL);
         wrap.setGravity(Gravity.CENTER_VERTICAL);
-        wrap.setBackground(rounded(PAGE, 0, 6));
+        wrap.setBackground(rounded(PAGE, 0, 10));
         wrap.setPadding(dp(12), 0, dp(12), 0);
         wrap.addView(iconView(R.drawable.ic_search, 18, TERTIARY));
         searchInput = new EditText(this);
@@ -483,7 +504,7 @@ public class MainActivity extends Activity {
         clear.setContentDescription("清除搜索");
         clear.setVisibility(View.GONE);
         clear.setOnClickListener(v -> searchInput.setText(""));
-        wrap.addView(clear, new LinearLayout.LayoutParams(dp(36), dp(38)));
+        wrap.addView(clear, new LinearLayout.LayoutParams(dp(48), dp(48)));
         searchInput.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
             public void onTextChanged(CharSequence c, int a, int b, int d) {
@@ -492,9 +513,9 @@ public class MainActivity extends Activity {
             public void afterTextChanged(Editable e) { }
         });
         LinearLayout outer = new LinearLayout(this);
-        outer.setPadding(dp(12), dp(4), dp(12), dp(8));
+        outer.setPadding(dp(12), dp(4), dp(12), dp(10));
         outer.addView(wrap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
         return outer;
     }
 
@@ -563,7 +584,7 @@ public class MainActivity extends Activity {
             ImageView icon = new ImageView(this);
             icon.setImageResource(icons[i]);
             item.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
-            TextView text = label(names[i], 10, SECONDARY, false);
+            TextView text = label(names[i], 11, SECONDARY, false);
             text.setGravity(Gravity.CENTER);
             item.addView(text);
             tabIcons[i] = icon;
@@ -576,7 +597,8 @@ public class MainActivity extends Activity {
                 }
                 showTab(tab);
             });
-            bar.addView(item, new LinearLayout.LayoutParams(0, dp(52), 1f));
+            item.setBackground(pressedBg(PAGE, 0));
+            bar.addView(item, new LinearLayout.LayoutParams(0, dp(56), 1f));
         }
         wrap.addView(bar);
         return wrap;
@@ -601,7 +623,8 @@ public class MainActivity extends Activity {
             tabPages[i].setVisibility(i == tab ? View.VISIBLE : View.GONE);
             if (i == tab) {
                 tabPages[i].setAlpha(0f);
-                tabPages[i].animate().alpha(1f).setDuration(180).start();
+                tabPages[i].animate().alpha(1f).setDuration(160)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
             }
             int color = i == tab ? TAB_ACTIVE : SECONDARY;
             tabIcons[i].setColorFilter(color);
@@ -619,10 +642,12 @@ public class MainActivity extends Activity {
         page.addView(searchRow());
         if (!multiProfile) page.addView(isolationWarning());
         ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false); // WeChat: no persistent scrollbar
         messageScroll = scroll;
         scroll.setFillViewport(true);
         messageList = new LinearLayout(this);
         messageList.setOrientation(LinearLayout.VERTICAL);
+        messageList.setBackgroundColor(PAGE);
         scroll.addView(messageList);
         page.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -692,7 +717,7 @@ public class MainActivity extends Activity {
         t.setPadding(0, dp(16), 0, dp(16));
         col.addView(t);
         Button b = chipButton(buttonText);
-        b.setBackground(rounded(ACCENT, 0, 8));
+        b.setBackground(pressedBg(ACCENT, 10));
         b.setTextColor(Color.WHITE);
         b.setPadding(dp(24), 0, dp(24), 0);
         b.setOnClickListener(action);
@@ -707,8 +732,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2));
         lp.setMargins(dp(76), 0, 0, 0); // starts at text area (16+48+12)
         d.setLayoutParams(lp);
-        LinearLayout holder = new LinearLayout(this);
-        holder.setBackgroundColor(PAGE);
+        LinearLayout holder = new LinearLayout(this); // transparent: pinned rows stay continuous
         holder.addView(d);
         return holder;
     }
@@ -761,7 +785,7 @@ public class MainActivity extends Activity {
             ImageView img = new ImageView(this);
             img.setImageBitmap(bmp);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            img.setBackground(rounded(CHIP, 0, 5));
+            img.setBackground(rounded(CHIP, 0, 6));
             img.setClipToOutline(true);
             holder.addView(img, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -771,7 +795,7 @@ public class MainActivity extends Activity {
             String initial = name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(Locale.ROOT);
             TextView avatar = label(initial, sizeDp >= 48 ? 20 : 15, Color.WHITE, true);
             avatar.setGravity(Gravity.CENTER);
-            avatar.setBackground(rounded(platformColor(a), 0, 5));
+            avatar.setBackground(rounded(platformColor(a), 0, 6));
             holder.addView(avatar, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
@@ -784,7 +808,7 @@ public class MainActivity extends Activity {
         dotBg.setColor(dotColor);
         dotBg.setStroke(dp(2), PAGE);
         dot.setBackground(dotBg);
-        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(13), dp(13));
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(12), dp(12));
         dlp.gravity = Gravity.BOTTOM | Gravity.END;
         holder.addView(dot, dlp);
         holder.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
@@ -792,9 +816,9 @@ public class MainActivity extends Activity {
     }
 
     private TextView platformBadge(Account a) {
-        TextView badge = label(a.platformLabel(), 10, platformColor(a), true);
+        TextView badge = label(a.platformLabel(), 11, platformColor(a), true);
         badge.setBackground(rounded(platformSoft(a), 0, 999));
-        badge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        badge.setPadding(dp(8), dp(3), dp(8), dp(3));
         badge.setGravity(Gravity.CENTER);
         return badge;
     }
@@ -804,7 +828,7 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackgroundColor(a.pinned ? PINNED_BG : PAGE);
+        row.setBackground(pressedBg(a.pinned ? PINNED_BG : PAGE, 0));
         row.setPadding(dp(16), dp(12), dp(16), dp(12));
         row.setMinimumHeight(dp(72));
         FrameLayout avatarHolder = (FrameLayout) avatarView(a, 48);
@@ -816,6 +840,7 @@ public class MainActivity extends Activity {
             redDot.setBackground(rd);
             FrameLayout.LayoutParams rdlp = new FrameLayout.LayoutParams(dp(10), dp(10));
             rdlp.gravity = Gravity.TOP | Gravity.END;
+            rdlp.setMargins(0, -dp(3), -dp(3), 0); // straddle avatar corner (WeChat badge)
             avatarHolder.addView(redDot, rdlp);
         }
         row.addView(avatarHolder);
@@ -826,7 +851,7 @@ public class MainActivity extends Activity {
         LinearLayout nameRow = new LinearLayout(this);
         nameRow.setOrientation(LinearLayout.HORIZONTAL);
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView name = label(displayName(a), 16, INK, false);
+        TextView name = label(displayName(a), 16, INK, true);
         name.setSingleLine(true);
         name.setMaxWidth(dp(190));
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -885,10 +910,12 @@ public class MainActivity extends Activity {
         if (!multiProfile) page.addView(isolationWarning());
         FrameLayout body = new FrameLayout(this);
         ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false); // WeChat: no persistent scrollbar
         contactsScroll = scroll;
         scroll.setFillViewport(true);
         contactsList = new LinearLayout(this);
         contactsList.setOrientation(LinearLayout.VERTICAL);
+        contactsList.setBackgroundColor(PAGE);
         scroll.addView(contactsList);
         body.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -907,7 +934,8 @@ public class MainActivity extends Activity {
             final String key = item[1];
             TextView t = label(item[0], 11, TERTIARY, false);
             t.setGravity(Gravity.CENTER);
-            t.setPadding(dp(4), dp(3), dp(4), dp(3));
+            t.setPadding(dp(10), dp(5), dp(10), dp(5));
+            t.setBackground(pressedBg(PAGE, 8));
             t.setOnClickListener(v -> {
                 View header = contactGroupHeaders.get(key);
                 if (header != null && contactsScroll != null) {
@@ -930,7 +958,7 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackgroundColor(PAGE);
+        row.setBackground(pressedBg(PAGE, 0));
         row.setPadding(dp(16), dp(8), dp(16), dp(8));
         row.setMinimumHeight(dp(64));
         row.addView(iconTile(iconRes, color, 40));
@@ -970,7 +998,7 @@ public class MainActivity extends Activity {
             LinearLayout header = new LinearLayout(this);
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
-            header.setBackgroundColor(PAGE);
+            header.setBackground(pressedBg(PAGE, 0));
             header.setPadding(dp(16), 0, dp(16), 0);
             header.setMinimumHeight(dp(52));
             TextView chevron = label(collapsed ? "›" : "⌄", 18, SECONDARY, false);
@@ -1016,6 +1044,7 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.addView(topBar("发现", false, true));
         ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false); // WeChat: no persistent scrollbar
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(col);
@@ -1057,6 +1086,7 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.addView(topBar("我", false, false));
         ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false); // WeChat: no persistent scrollbar
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(col);
@@ -1311,7 +1341,7 @@ public class MainActivity extends Activity {
     private void showChangelog() {
         new AlertDialog.Builder(this)
                 .setTitle("更新日志 · " + APP_VERSION)
-                .setMessage("1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
+                .setMessage("1.7.2：UI 设计评审修复（对比度达标、按压态、48dp 触控、顶栏图标尺寸、字阶与动效收敛）。\n\n1.7.1：独立审计修复（版本号统一、平台命名、头像文档起始注入、下载与权限、渲染崩溃恢复）；补齐叠号功能（智能切号/总览/笔记本/群发提问/登录检查/Cookie多格式导入/发现页管理）；全面对标微信规格（中性灰阶+蓝色系）。\n\n1.7.0：聊天「＋」面板改为相册/拍摄/文件上传并打通 WebView 文件选择；"
                         + "头像多策略自动同步与诊断；「我」改为设置中心并全面去重；"
                         + "图标统一为线性图标。\n\n"
                         + "1.6.3：统一发布签名，修复在线升级签名冲突。\n"
@@ -1492,6 +1522,7 @@ public class MainActivity extends Activity {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.HORIZONTAL);
         cell.setGravity(Gravity.CENTER_VERTICAL);
+        cell.setBackground(pressedBg(PAGE, 0));
         cell.setPadding(dp(16), 0, dp(12), 0);
         cell.setMinimumHeight(dp(56));
         FrameLayout iconHolder = new FrameLayout(this);
@@ -1500,12 +1531,12 @@ public class MainActivity extends Activity {
         ilp.gravity = Gravity.CENTER;
         iconHolder.addView(icon, ilp);
         cell.addView(iconHolder, new LinearLayout.LayoutParams(dp(32), dp(32)));
-        TextView t = label(title, 17, INK, false);
+        TextView t = label(title, 17, INK, true);
         t.setPadding(dp(16), 0, 0, 0);
         cell.addView(t, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (valueView != null) cell.addView(valueView);
-        TextView chevron = label("›", 20, TERTIARY, false);
+        TextView chevron = label("›", 18, SECONDARY, false);
         chevron.setPadding(dp(8), 0, 0, 0);
         cell.addView(chevron);
         cell.setOnClickListener(action);
@@ -1573,7 +1604,7 @@ public class MainActivity extends Activity {
         webTitle.setSingleLine(true);
         webTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titles.addView(webTitle);
-        webBadge = label("", 10, CORAL, true);
+        webBadge = label("", 11, CORAL, true);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1609,11 +1640,12 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         hintLp.setMargins(dp(6), 0, dp(6), 0);
         bottom.addView(hint, hintLp);
-        ImageView gridBtn = iconView(R.drawable.ic_plus_circle, 28, SECONDARY);
+        ImageView gridBtn = iconView(R.drawable.ic_plus_circle, 48, SECONDARY);
         gridBtn.setContentDescription("更多功能：相册、拍摄、文件");
-        gridBtn.setPadding(dp(5), dp(5), dp(5), dp(5));
+        gridBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        gridBtn.setBackground(pressedBg(CANVAS, 12));
         gridBtn.setOnClickListener(v -> showChatGridMenu());
-        bottom.addView(gridBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        bottom.addView(gridBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         screen.addView(bottom);
         return screen;
     }
@@ -2244,6 +2276,7 @@ public class MainActivity extends Activity {
         search.setLayoutParams(slp);
         col.addView(search);
         ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false); // WeChat: no persistent scrollbar
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
@@ -2876,6 +2909,7 @@ public class MainActivity extends Activity {
 
     private View buildInventoryPanel() {
         ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false); // WeChat: no persistent scrollbar
         scroll.setBackgroundColor(CANVAS);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);

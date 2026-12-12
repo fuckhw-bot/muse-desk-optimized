@@ -57,7 +57,7 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
             }
           }}
           placeholder="在当前账号页面中查找内容…"
-          className="flex-1 min-w-0 bg-transparent text-[12.5px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
+          className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text"
         />
       </div>
 
@@ -73,7 +73,7 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
           type="button"
           onClick={() => triggerFind(false, true)}
           title="上一个 (Shift+Enter)"
-          className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]"
+          className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]"
         >
           <ChevronUp className="w-3.5 h-3.5" />
         </button>
@@ -81,7 +81,7 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
           type="button"
           onClick={() => triggerFind(true, true)}
           title="下一个 (Enter)"
-          className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]"
+          className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]"
         >
           <ChevronDown className="w-3.5 h-3.5" />
         </button>
@@ -89,7 +89,7 @@ export const FindBar: React.FC<FindBarProps> = ({ open, matchInfo, onClose }) =>
           type="button"
           onClick={onClose}
           title="关闭查找 (Esc)"
-          className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]"
+          className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]"
         >
           <X className="w-3.5 h-3.5" />
         </button>

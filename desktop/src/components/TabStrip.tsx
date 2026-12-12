@@ -32,7 +32,7 @@ export const TabStrip: React.FC<TabStripProps> = ({
             key={tab.id}
             onClick={() => onSwitchTab(accountId, tab.id)}
             title={tab.url}
-            className={`group h-6.5 max-w-[200px] min-w-[110px] pl-2.5 pr-1.5 rounded-full flex items-center gap-1.5 cursor-pointer transition-all text-[11.5px] shrink-0 ${
+            className={`group h-6.5 max-w-[200px] min-w-[110px] pl-2.5 pr-1.5 rounded-full flex items-center gap-1.5 cursor-pointer transition-colors duration-150 ease-out text-[12px] shrink-0 ${
               isActive
                 ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-semibold shadow-xs'
                 : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
@@ -69,7 +69,7 @@ export const TabStrip: React.FC<TabStripProps> = ({
         type="button"
         onClick={() => onCreateTab(accountId)}
         title="新建子标签页 (Ctrl+T)"
-        className="w-6.5 h-6.5 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] shrink-0 transition-colors"
+        className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-ink)] hover:bg-[var(--wf-page)] shrink-0 transition-colors"
       >
         <Plus className="w-3.5 h-3.5" />
       </button>

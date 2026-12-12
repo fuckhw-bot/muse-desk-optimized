@@ -1,15 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Design tokens. MainActivity constants mirror these values exactly. -->
+<!-- Design tokens (light). MainActivity.initColors() mirrors these exactly;
+     dark values live there + values-night/themes.xml. Secondary/tertiary
+     meet WCAG AA (>=4.5:1 on page) since 1.7.2. -->
 <resources>
     <color name="ic_launcher_background">#1677FF</color>
-    <color name="canvas">#EEF2F7</color>
+    <color name="canvas">#EDEDED</color>
     <color name="page">#FFFFFF</color>
-    <color name="ink">#191919</color>
-    <color name="secondary">#54657D</color>
-    <color name="tertiary">#8A9BB3</color>
-    <color name="hairline">#DDE6F0</color>
-    <color name="chip">#E8EEF6</color>
-    <color name="pinned_bg">#F2F6FC</color>
+    <color name="ink">#1A1A1A</color>
+    <color name="secondary">#595959</color>
+    <color name="tertiary">#767676</color>
+    <color name="hairline">#E6E6E6</color>
+    <color name="chip">#F7F7F7</color>
+    <color name="pinned_bg">#F7F7F7</color>
     <color name="accent">#1677FF</color>
     <color name="tab_active">#1677FF</color>
     <color name="muse_coral">#B85A42</color>

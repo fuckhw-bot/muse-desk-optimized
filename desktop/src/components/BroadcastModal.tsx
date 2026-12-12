@@ -133,7 +133,7 @@ done: '完成', timeout: '超时', failed: '失败',
 return (
 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
 onMouseDown={(e) => { if (e.target === e.currentTarget &&!running) onClose();}}>
-<div className="w-full max-w-[720px] max-h-[88vh] flex flex-col rounded-lg bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+<div className="w-full max-w-[720px] max-h-[88vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
 <div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
 <div>
 <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">群聊编排</h2>
@@ -157,7 +157,7 @@ className="wf-press w-9 h-9 shrink-0 rounded-full flex items-center justify-cent
 <button key={acct.id} type="button" disabled={running}
 onClick={() => setSelected((s) => ({...s, [acct.id]:!s[acct.id]}))}
 aria-pressed={Boolean(selected[acct.id])}
-className={`h-8 px-3 rounded-md text-[12.5px] border transition-colors disabled:opacity-50 ${
+className={`h-8 px-3 rounded-md text-[13px] border transition-colors disabled:opacity-50 ${
 selected[acct.id]
 ? 'border-[var(--wf-primary)] bg-[var(--wf-accent-soft)] text-[var(--wf-ink)] font-medium'
 : 'border-[var(--wf-hairline)] bg-[var(--wf-list)] text-[var(--wf-secondary)]'
@@ -166,7 +166,7 @@ selected[acct.id]
 </button>
 ))}
 {accounts.length === 0 && (
-<p className="text-[12.5px] text-[var(--wf-secondary)]">还没有账号</p>
+<p className="text-[13px] text-[var(--wf-secondary)]">还没有账号</p>
 )}
 </div>
 </div>
@@ -175,7 +175,7 @@ selected[acct.id]
 <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">问题 / 指令</label>
 <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3}
 disabled={running} placeholder="例如：用一句话总结你对这个方案的看法…"
-className="w-full px-3 py-2.5 rounded-md bg-[var(--wf-well)] text-[13.5px] text-[var(--wf-ink)] outline-none select-text resize-y disabled:opacity-60" />
+className="w-full px-3 py-2.5 rounded-md bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] outline-none select-text resize-y disabled:opacity-60" />
 </div>
 
 <div className="flex items-center gap-2">
@@ -213,8 +213,8 @@ className="wf-press h-9 px-4 rounded-md bg-[var(--wf-primary)] hover:bg-[var(--w
 {results.map((row) => (
 <div key={row.accountId} className="rounded-md border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-4 py-3">
 <div className="flex items-center justify-between">
-<span className="text-[13.5px] font-medium text-[var(--wf-ink)]">{row.name}</span>
-<span className={`text-[11.5px] ${row.status === 'done'? 'text-[var(--wf-accent)]': 'text-[var(--wf-tertiary)]'}`}>
+<span className="text-[14px] font-medium text-[var(--wf-ink)]">{row.name}</span>
+<span className={`text-[12px] ${row.status === 'done'? 'text-[var(--wf-accent)]': 'text-[var(--wf-tertiary)]'}`}>
 {statusLabel[row.status]}
 </span>
 </div>
@@ -226,7 +226,7 @@ className="wf-press h-9 px-4 rounded-md bg-[var(--wf-primary)] hover:bg-[var(--w
 </div>
 ))}
 <button type="button" onClick={() => void saveToNotes()} disabled={running}
-className="wf-press h-9 px-3.5 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[12.5px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5 disabled:opacity-50">
+className="wf-press h-9 px-3.5 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5 disabled:opacity-50">
 <NotebookPen className="w-3.5 h-3.5" /> 保存结论到笔记本
 </button>
 {feedback && <span className="ml-2 text-[12px] text-[var(--wf-secondary)]">{feedback}</span>}

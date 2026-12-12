@@ -62,7 +62,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({ open, onUnlock }) => {
           />
 
           {error && (
-            <p className="text-[11.5px] text-[var(--wf-flag)]">PIN 码不正确，请重试</p>
+            <p className="text-[12px] text-[var(--wf-flag)]">PIN 码不正确，请重试</p>
           )}
 
           <button

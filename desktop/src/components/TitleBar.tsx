@@ -153,7 +153,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 type="button"
                 onClick={() => onSelectAccount(acct.id)}
                 title={acct.note?.trim() || acct.name}
-                className={`wf-press h-8 pl-1.5 pr-3 rounded-full flex items-center gap-2 text-[12.5px] shrink-0 transition-colors ${
+                className={`wf-press h-8 pl-1.5 pr-3 rounded-full flex items-center gap-2 text-[13px] shrink-0 transition-colors ${
                   active
                     ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-medium shadow-2xs border border-[var(--wf-accent)]'
                     : 'bg-[var(--wf-well)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'

@@ -183,13 +183,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[820px] max-h-[86vh] flex flex-col rounded-lg bg-[var(--wf-canvas)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+      <div className="w-full max-w-[820px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-canvas)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
         <div className="px-7 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-[20px] text-[var(--wf-ink)]">
               AI Pro 设置中心
             </h2>
-            <p className="text-[12.5px] text-[var(--wf-secondary)] mt-1">
+            <p className="text-[13px] text-[var(--wf-secondary)] mt-1">
               在线更新、外观材质、后台预热、代理测速与隐私安全
             </p>
           </div>
@@ -207,7 +207,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {categories.map((c) => (
               <button key={c.id} type="button" onClick={() => setSection(c.id)}
                 aria-current={section === c.id ? 'page' : undefined}
-                className={`w-full h-10 px-3 rounded-[10px] text-left text-[13.5px] transition-colors ${
+                className={`w-full h-10 px-3 rounded-[10px] text-left text-[14px] transition-colors ${
                   section === c.id
                     ? 'bg-[var(--wf-well)] font-medium text-[var(--wf-ink)]'
                     : 'text-[var(--wf-secondary)] hover:bg-[var(--wf-well)]/60'
@@ -231,7 +231,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between gap-4 py-2.5">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-[15.5px] text-[var(--wf-ink)]">
+                  <span className="text-[16px] text-[var(--wf-ink)]">
                     {updateState.status === 'checking'
                       ? '正在检查新版本…'
                       : updateState.status === 'available'
@@ -251,7 +251,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                   {(updateState.status === 'available' ||
                     updateState.status === 'downloaded') && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]">
                       NEW
                     </span>
                   )}
@@ -268,7 +268,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void onDownloadUpdate()}
-                    className="wf-press h-9 px-4 rounded-full text-[13px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-accent-hover)] inline-flex items-center gap-1.5"
+                    className="wf-press h-9 px-4 rounded-full text-[13px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5"
                   >
                     {updateState.canAutoInstall ? (
                       <>
@@ -288,7 +288,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={onInstallUpdate}
-                    className="wf-press h-9 px-4 rounded-full text-[13px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-accent-hover)] inline-flex items-center gap-1.5"
+                    className="wf-press h-9 px-4 rounded-full text-[13px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5"
                   >
                     <ArrowUpCircle className="w-3.5 h-3.5" />
                     立即重启并安装
@@ -320,11 +320,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="space-y-1">
                 <div className="h-1.5 w-full rounded-full bg-[var(--wf-well)] overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-[var(--wf-accent)] transition-all duration-200"
+                    className="h-full rounded-full bg-[var(--wf-accent)] transition-[width] duration-200 ease-out"
                     style={{ width: `${updateState.downloadPercent ?? 0}%` }}
                   />
                 </div>
-                <div className="flex items-center justify-between text-[10.5px] text-[var(--wf-tertiary)] tabular-nums">
+                <div className="flex items-center justify-between text-[11px] text-[var(--wf-tertiary)] tabular-nums">
                   <span>{formatSpeed(updateState.bytesPerSecond)}</span>
                   <span>{updateState.downloadPercent ?? 0}%</span>
                 </div>
@@ -344,13 +344,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => window.museDesk.openReleasesPage(updateState.releaseUrl)}
-                      className="inline-flex items-center gap-1 text-[10.5px] text-[var(--wf-accent)] hover:underline"
+                      className="inline-flex items-center gap-1 text-[11px] text-[var(--wf-accent)] hover:underline"
                     >
                       <ExternalLink className="w-3 h-3" />
                       查看发布页
                     </button>
                   </div>
-                  <div className="text-[11.5px] text-[var(--wf-secondary)] whitespace-pre-wrap max-h-40 overflow-y-auto leading-relaxed select-text">
+                  <div className="text-[12px] text-[var(--wf-secondary)] whitespace-pre-wrap max-h-40 overflow-y-auto leading-relaxed select-text">
                     {updateState.releaseNotes}
                   </div>
                 </div>
@@ -401,7 +401,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => void onUpdateSettings({ theme: item.id })}
-                  className={`h-9 rounded-full text-[13px] transition-all ${
+                  className={`h-9 rounded-full text-[13px] transition-colors duration-150 ease-out ${
                     settings.theme === item.id
                       ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] font-semibold shadow-xs'
                       : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
@@ -516,7 +516,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={() => void onHibernateInactive()}
-                className="wf-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)]"
+                className="wf-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)]"
               >
                 <MoonStar className="w-3.5 h-3.5 text-[var(--wf-accent)]" />
                 立即休眠后台账号
@@ -703,7 +703,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
                 {proxyResult && (
                   <p
-                    className={`text-[10.5px] mt-1 ${
+                    className={`text-[11px] mt-1 ${
                       proxyResult.ok ? 'text-[var(--wf-accent)]' : 'text-[var(--wf-flag)]'
                     }`}
                   >
@@ -716,11 +716,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="flex items-center justify-between pt-1">
-              <span className="text-[11.5px] text-[var(--wf-accent)]">{feedback ?? ''}</span>
+              <span className="text-[12px] text-[var(--wf-accent)]">{feedback ?? ''}</span>
               <button
                 type="button"
                 onClick={() => void handleSaveNetworkAndShortcut()}
-                className="wf-press h-8 px-4 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-accent-hover)]"
+                className="wf-press h-8 px-4 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)]"
               >
                 应用网络与快捷键设置
               </button>
@@ -757,7 +757,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setPinDraft('');
                   setFeedback('隐私锁 PIN 已保存');
                 }}
-                className="wf-press h-10 px-5 rounded-full text-[13px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-accent-hover)] disabled:opacity-40"
+                className="wf-press h-10 px-5 rounded-full text-[13px] font-medium text-[var(--wf-page)] bg-[var(--wf-accent)] hover:bg-[var(--wf-primary-hover)] disabled:opacity-40"
               >
                 {settings.pinHash ? '更新 PIN' : '启用锁屏'}
               </button>
@@ -811,7 +811,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button
               type="button"
               onClick={() => void handleEncryptedExport()}
-              className="wf-press w-full h-10 rounded-full bg-[var(--wf-accent)] hover:bg-[var(--wf-accent-hover)] text-[12px] font-medium text-[var(--wf-page)] flex items-center justify-center gap-1.5"
+              className="wf-press w-full h-10 rounded-full bg-[var(--wf-accent)] hover:bg-[var(--wf-primary-hover)] text-[12px] font-medium text-[var(--wf-page)] flex items-center justify-center gap-1.5"
             >
               <Lock className="w-3.5 h-3.5" />
               加密导出配置（推荐，AES-256-GCM）
@@ -871,7 +871,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </p>
             <div className="pt-3 border-t border-[var(--wf-hairline)] space-y-2">
               <p className="text-[13px] font-medium text-[var(--wf-secondary)]">WebDAV 加密同步</p>
-              <p className="text-[11.5px] leading-relaxed text-[var(--wf-tertiary)]">
+              <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
                 配置先用同步密码加密（AES-256-GCM）再上传，云端只有密文。同步密码不保存；
                 WebDAV 账号密码保存在本机配置中（导出配置时自动剔除 WebDAV 密码）。
                 地址可填目录或完整文件路径（.json/.enc 结尾）。
@@ -1003,7 +1003,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               if (!poolText.trim()) return null;
               return (
                 <div className="space-y-2">
-                  <p className="text-[12.5px] text-[var(--wf-secondary)]">
+                  <p className="text-[13px] text-[var(--wf-secondary)]">
                     可用节点 {parsed.proxies.length} 个
                     {parsed.unsupported > 0 && ` · 不支持协议 ${parsed.unsupported} 个（已跳过）`}
                     {parsed.invalid > 0 && ` · 无效行 ${parsed.invalid}`}
@@ -1038,7 +1038,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="wf-press h-9 px-4 rounded-md bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
                       {poolBusy === 'test' ? '逐个测速中…' : '全部测速'}
                     </button>
-                    <label className="flex items-center gap-1.5 text-[12.5px] text-[var(--wf-secondary)] cursor-pointer">
+                    <label className="flex items-center gap-1.5 text-[13px] text-[var(--wf-secondary)] cursor-pointer">
                       <input type="checkbox" checked={onlyEmptyProxy}
                         onChange={(e) => setOnlyEmptyProxy(e.target.checked)}
                         className="w-4 h-4 accent-[var(--wf-accent)]" />
@@ -1086,7 +1086,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </p>
             <button type="button"
               onClick={() => window.open('https://github.com/fuckhw-bot/muse-desk-optimized/issues', '_blank')}
-              className="wf-press h-10 px-4 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[12.5px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5">
+              className="wf-press h-10 px-4 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5">
               <ExternalLink className="w-3.5 h-3.5" /> 意见反馈
             </button>
           </section>

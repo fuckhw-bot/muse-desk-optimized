@@ -153,7 +153,7 @@ export const StagePlaceholder: React.FC<StagePlaceholderProps> = ({
                 ? `正在唤醒「${activeAccount.name}」…`
                 : `正在打开「${activeAccount.name}」…`}
             </p>
-            <p className="text-[11.5px] text-[var(--wf-tertiary)] mt-0.5">
+            <p className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">
               独立沙盒会话 · {activeAccount.url}
             </p>
           </div>

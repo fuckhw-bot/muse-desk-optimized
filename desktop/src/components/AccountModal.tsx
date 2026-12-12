@@ -204,13 +204,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[520px] rounded-lg bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+      <div className="w-full max-w-[520px] rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
         <div className="px-7 py-5 border-b border-[var(--wf-hairline)] flex items-center justify-between">
           <div>
             <h2 className="text-[20px] text-[var(--wf-ink)]">
               {editingAccount ? `编辑朋友「${editingAccount.note?.trim() || editingAccount.name}」` : '添加朋友'}
             </h2>
-            <p className="text-[12.5px] text-[var(--wf-secondary)] mt-1">
+            <p className="text-[13px] text-[var(--wf-secondary)] mt-1">
               选择 AI 平台后登录（国际/国内 20+）；每位朋友独立分区，Cookie 完全隔离、不串号
             </p>
           </div>
@@ -304,7 +304,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleResetAutoSync()}
-                    className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--wf-accent)] hover:underline"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--wf-accent)] hover:underline"
                   >
                     <RotateCcw className="w-3 h-3" />
                     恢复自动同步
@@ -320,7 +320,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   setCustomName(true);
                 }}
                 placeholder={`${PLATFORM_LABEL[platform]} ${nextIndex}`}
-                className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[13.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
+                className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[14px] text-[var(--wf-ink)] outline-none select-text transition-colors duration-150 ease-out"
               />
             </div>
           </div>
@@ -337,7 +337,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     key={preset.url}
                     type="button"
                     onClick={() => { setPlatform(preset.platform); setUrl(preset.url); }}
-                    className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-medium transition-colors ${
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors ${
                       url === preset.url
                         ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]'
                         : 'bg-[var(--wf-chip)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
@@ -353,7 +353,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder={PLATFORM_HOME_URL[platform]}
-              className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[13.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
+              className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[14px] text-[var(--wf-ink)] outline-none select-text transition-colors duration-150 ease-out"
             />
           </div>
 
@@ -397,7 +397,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="例如：个人 / 工作"
-                className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[13.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
+                className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[14px] text-[var(--wf-ink)] outline-none select-text transition-colors duration-150 ease-out"
               />
             </div>
 
@@ -418,7 +418,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                       setTestingProxy(false);
                     }
                   }}
-                  className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--wf-accent)] hover:underline disabled:opacity-50"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--wf-accent)] hover:underline disabled:opacity-50"
                 >
                   <Activity className="w-3 h-3" />
                   {testingProxy ? '测速中…' : '测速'}
@@ -432,11 +432,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   setProxyResult(null);
                 }}
                 placeholder="http://127.0.0.1:7890"
-                className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[13.5px] text-[var(--wf-ink)] outline-none select-text transition-all"
+                className="w-full h-10 px-3.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] focus:bg-[var(--wf-page)] text-[14px] text-[var(--wf-ink)] outline-none select-text transition-colors duration-150 ease-out"
               />
               {proxyResult && (
                 <p
-                  className={`text-[10.5px] mt-1 ${
+                  className={`text-[11px] mt-1 ${
                     proxyResult.ok ? 'text-[var(--wf-accent)]' : 'text-[var(--wf-flag)]'
                   }`}
                 >
@@ -461,7 +461,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               placeholder="粘贴 Cookie 请求头 / Netscape cookies.txt / JSON 数组（自动按平台域名过滤；仅写入该账号隔离分区，不保存到配置、不导出）"
               className="w-full px-3.5 py-2.5 rounded-[12px] bg-[var(--wf-well)] border border-transparent focus:border-[var(--wf-accent)] text-[13px] text-[var(--wf-ink)] outline-none select-text resize-y"
             />
-            <p className="text-[10.5px] text-[var(--wf-flag)] mt-1">
+            <p className="text-[11px] text-[var(--wf-flag)] mt-1">
               Cookie 等同登录凭证：只从你自己的浏览器复制，不要分享给任何人。
             </p>
             {cookieFeedback && <p className="text-[11px] text-[var(--wf-flag)] mt-1">{cookieFeedback}</p>}

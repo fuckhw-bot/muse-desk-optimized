@@ -36,14 +36,14 @@ export const SplitBar: React.FC<SplitBarProps> = ({
       <button
         type="button"
         onClick={() => onFocusPane(pane)}
-        className={`flex-1 h-7 px-2.5 rounded-full flex items-center gap-2 transition-all min-w-0 ${
+        className={`flex-1 h-7 px-2.5 rounded-full flex items-center gap-2 transition-colors duration-150 ease-out min-w-0 ${
           focused
             ? 'bg-[var(--wf-page)] text-[var(--wf-ink)] shadow-2xs border border-[var(--wf-hairline)]'
             : 'text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
         }`}
       >
         <span
-          className={`text-[10px] font-semibold px-1.5 py-0.2 rounded-full shrink-0 ${
+          className={`text-[11px] font-semibold px-1.5 py-0.2 rounded-full shrink-0 ${
             pane === 'primary'
               ? 'bg-[var(--wf-accent-soft)] text-[var(--wf-accent)]'
               : 'bg-[#C8641E]/15 text-[#C8641E]'
@@ -61,7 +61,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
           <DefaultMuseAvatar color={acct.color} size={16} className="rounded-full" />
         )}
         <span className="text-[13px] truncate">{acct.name}</span>
-        <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">
+        <span className="text-[11px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--wf-chip)] text-[var(--wf-secondary)] shrink-0">
           {PLATFORM_LABEL[accountPlatform(acct)]}
         </span>
       </button>
@@ -79,7 +79,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
         title={accountPlatform(primary) === 'muse' && accountPlatform(secondary) === 'muse' ? '开启/关闭双 Muse 互动剧场' : '互动剧场仅支持双 Muse 账号，Hark/自定义账号已禁用'}
         className={`wf-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
           theaterOpen
-            ? 'bg-[var(--wf-accent)] text-[var(--wf-page)]'
+            ? 'bg-[var(--wf-primary)] text-white'
             : 'bg-[var(--wf-page)] text-[var(--wf-accent)] border border-[var(--wf-hairline)] hover:bg-[var(--wf-accent-soft)]'
         }`}
       >
@@ -90,7 +90,7 @@ export const SplitBar: React.FC<SplitBarProps> = ({
         type="button"
         onClick={onCloseSplit}
         title="退出分屏 (Ctrl+\)"
-        className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-flag)] hover:bg-[var(--wf-page)] shrink-0 transition-colors"
+        className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:text-[var(--wf-flag)] hover:bg-[var(--wf-page)] shrink-0 transition-colors"
       >
         <X className="w-3.5 h-3.5" />
       </button>

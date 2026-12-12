@@ -22,7 +22,7 @@ export const OverviewModal: React.FC<Props> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="w-full max-w-[760px] max-h-[86vh] flex flex-col rounded-lg bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden">
+      <div className="w-full max-w-[760px] max-h-[86vh] flex flex-col rounded-[16px] bg-[var(--wf-page)] border border-[var(--wf-hairline)] shadow-[var(--wf-shadow-page)] overflow-hidden wf-modal-pop">
         <div className="px-6 py-4 border-b border-[var(--wf-hairline)] flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-[17px] font-medium text-[var(--wf-ink)]">账号总览</h2>
@@ -66,13 +66,13 @@ export const OverviewModal: React.FC<Props> = ({
                     <p className="text-[14px] font-medium text-[var(--wf-ink)] truncate">
                       {acct.note?.trim() || acct.name}
                     </p>
-                    <p className="flex items-center gap-1 text-[11.5px] text-[var(--wf-secondary)]">
+                    <p className="flex items-center gap-1 text-[12px] text-[var(--wf-secondary)]">
                       <PlatformIcon platform={platform} className="w-3 h-3" />
                       {PLATFORM_LABEL[platform]}
                     </p>
                   </div>
                 </div>
-                <div className="mt-2.5 flex items-center justify-between text-[11.5px]">
+                <div className="mt-2.5 flex items-center justify-between text-[12px]">
                   <span className={status === '待登录' || status === '登录已过期' || status === '异常'
                     ? 'text-[#B96A1B] font-medium' : 'text-[var(--wf-secondary)]'}>
                     {status}
