@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.0.5";
+    private static final String APP_VERSION = "2.0.6";
 
     static final class Account {
         String id;
@@ -5331,6 +5331,17 @@ public class MainActivity extends Activity {
             quotaAttempts.put(a.id, 0);
         }
         quotaAttempts.put(a.id, attempt);
+        // Page-hook first: replay the page's own subscription /
+        // billing fetch; the wrapped fetch captures the response
+        // and bridges the label back. Native/probe still run as
+        // fallback (their failure verdicts must not overwrite a
+        // hook success — applyQuotaResult keeps real percents).
+        if (QuotaHook.supports(a.platform)) {
+            w.evaluateJavascript(
+                    "try{window.__aiproTriggerQuota&&"
+                    + "window.__aiproTriggerQuota(true);}catch(e){}",
+                    null);
+        }
         if (nativeFirst) {
             extractQuotaNative(a);
             return;
@@ -5489,6 +5500,16 @@ public class MainActivity extends Activity {
         boolean found = QuotaProbe.isQuotaLabel(label);
         long now = System.currentTimeMillis();
         a.quotaAttemptAt = now;
+        // A failure verdict (native HTTP / probe) must not
+        // downgrade a fresh hook/native success from minutes ago:
+        // the hook trigger and the native fallback race, and the
+        // loser used to flip reason to no_signal over a real label.
+        if (!found && QuotaProbe.OK.equals(a.quotaReason)
+                && QuotaProbe.isQuotaLabel(a.quotaText)
+                && a.quotaCheckedAt > 0
+                && now - a.quotaCheckedAt < 900_000) {
+            return;
+        }
         // 额度充足 placeholder must not overwrite a real percent:
         // keep the precise label + its original success time (so
         // it still expires and rechecks), record the attempt.
@@ -8339,6 +8360,12 @@ public class MainActivity extends Activity {
                 if (identitySyncSupported(account)) {
                     view.evaluateJavascript(IDENTITY_HOOK_SCRIPT, null);
                 }
+                // Quota network hook (muse/hark): document-start
+                // injection below is primary; this covers WebViews
+                // without DOCUMENT_START_SCRIPT and SPA reloads.
+                if (QuotaHook.supports(account.platform)) {
+                    view.evaluateJavascript(QuotaHook.SCRIPT, null);
+                }
             }
 
             @Override
@@ -8518,6 +8545,11 @@ public class MainActivity extends Activity {
                             IDENTITY_HOOK_SCRIPT,
                             Collections.singleton("*"));
                 }
+                if (QuotaHook.supports(account.platform)) {
+                    WebViewCompat.addDocumentStartJavaScript(w,
+                            QuotaHook.SCRIPT,
+                            Collections.singleton("*"));
+                }
                 if (isDark) {
                     // Pre-paint dark surface; onPageStarted/Finished
                     // re-inject for WebViews without document-start.
@@ -8682,6 +8714,18 @@ public class MainActivity extends Activity {
         popup.addJavascriptInterface(
                 new GoogleBlockBridge(account.id, popup, true),
                 "AiProBlockBridge");
+        // Same quota bridge/hook as the main view: a billing or
+        // subscription response inside a popup still counts.
+        popup.addJavascriptInterface(new ReplyBridge(account.id),
+                "AiProBridge");
+        try {
+            if (QuotaHook.supports(account.platform)
+                    && WebViewFeature.isFeatureSupported(
+                            WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(popup,
+                        QuotaHook.SCRIPT, Collections.singleton("*"));
+            }
+        } catch (Exception ignored) { }
         popup.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v,
@@ -8693,6 +8737,9 @@ public class MainActivity extends Activity {
             public void onPageStarted(WebView v, String url, Bitmap favicon) {
                 super.onPageStarted(v, url, favicon);
                 injectDarkCss(v); // Hark/OAuth popup follows app dark too
+                if (QuotaHook.supports(account.platform)) {
+                    v.evaluateJavascript(QuotaHook.SCRIPT, null);
+                }
             }
 
             @Override

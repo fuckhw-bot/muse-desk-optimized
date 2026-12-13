@@ -489,6 +489,26 @@ public class PureLogicTest {
                         .contains("/api/usage"), true);
         check("quota endpoints gemini none",
                 QuotaProbe.endpointsFor("gemini").length, 0);
+        check("quota label hark windows accepted",
+                QuotaProbe.isQuotaLabel(
+                        "额度池剩余 20%（已用 80/100） · 今日剩余 70%（已用 3/10）"),
+                true);
+        check("quota label hook muse accepted",
+                QuotaProbe.isQuotaLabel(
+                        "剩余 37%（已用 63%） · 12月20日 周日 00:00 重置 · 附加 剩余 5%"),
+                true);
+        check("quota label chat preview still rejected",
+                QuotaProbe.isQuotaLabel("11:23 用户消息：额度还是不行"),
+                false);
+        check("quota hook supports muse/hark only",
+                QuotaHook.supports("muse") && QuotaHook.supports("hark")
+                        && !QuotaHook.supports("gemini"), true);
+        check("quota hook script shape",
+                QuotaHook.SCRIPT.contains("__muse_cached_quota__")
+                        && QuotaHook.SCRIPT.contains("percentUsed")
+                        && QuotaHook.SCRIPT.contains("__aiproTriggerQuota")
+                        && QuotaHook.SCRIPT.contains("AiProBridge.quotaResult"),
+                true);
         check("quota script reports diag",
                 QuotaProbe.probeScript("muse").contains("AiProBridge.quotaResult")
                         && QuotaProbe.probeScript("muse")

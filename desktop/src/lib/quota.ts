@@ -302,7 +302,11 @@ export function isQuotaLabel(label: string | undefined | null): boolean {
     || /^(额度充足|额度不足|额度偏低|已用尽|无限额度|额度已用完)$/.test(seg)
     || /^(\d{1,2}月\d{1,2}日|\d{1,2}:\d{2}|\d+\s*(天|小时|分钟)后|明天|今日|下周|下月).*重置.*$/.test(seg)
     || /^重置(时间)?\s*[:：]?.*\d.*$/.test(seg)
-    || /^(基础|附加|加量包|Top-?up)\s*剩余.*\d.*$/i.test(seg));
+    || /^(基础|附加|加量包|Top-?up)\s*剩余.*\d.*$/i.test(seg)
+    // Hark billing windows: 今日剩余 70%（已用 3/10） — produced by
+    // the native/hook parsers but previously rejected here.
+    || /^(今日|额度池|每日|每周|每月)剩余\s*\d+(?:\.\d+)?\s*%(（已用\s*[\d.]+\/[\d.]+）)?$/.test(seg)
+    || /^剩余额度\s*[\d.]+$/.test(seg));
 }
 
 /** Subtitle text for an unknown quota, e.g. 额度未知·探针无信号. */

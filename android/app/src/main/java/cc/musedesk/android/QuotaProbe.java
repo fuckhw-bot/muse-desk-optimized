@@ -55,6 +55,7 @@ final class QuotaProbe {
         if (source == null) return "";
         switch (source.trim().toLowerCase(Locale.ROOT)) {
             case "native": return "原生接口（Cookie 直连）";
+            case "hook": return "页面网络钩子";
             case "subscription": return "订阅用量接口";
             case "endpoint": return "用量接口";
             case "storage": return "页面存储";
@@ -167,7 +168,13 @@ final class QuotaProbe {
                     || seg.matches("(额度充足|额度不足|额度偏低|已用尽|无限额度|额度已用完)")
                     || seg.matches("(\\d{1,2}月\\d{1,2}日|\\d{1,2}:\\d{2}|\\d+\\s*(天|小时|分钟)后|明天|今日|下周|下月).*重置.*")
                     || seg.matches("重置(时间)?\\s*[:：]?.*\\d.*")
-                    || seg.matches("(基础|附加|加量包|Top-?up)\\s*剩余.*\\d.*")) {
+                    || seg.matches("(基础|附加|加量包|Top-?up)\\s*剩余.*\\d.*")
+                    // Hark billing windows: 今日剩余 70%（已用 3/10）.
+                    // These labels were produced by the native/hook
+                    // parsers but rejected here, so Hark quota could
+                    // never reach the subtitle.
+                    || seg.matches("(今日|额度池|每日|每周|每月)剩余\\s*\\d+(?:\\.\\d+)?\\s*%(（已用\\s*[\\d.]+/[\\d.]+）)?")
+                    || seg.matches("剩余额度\\s*[\\d.]+")) {
                 continue;
             }
             return false;

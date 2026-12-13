@@ -1,6 +1,7 @@
 import { ipcRenderer, webFrame } from 'electron';
 import { PASSKEY_GUARD_SCRIPT } from '../src/lib/passkeyGuard';
 import { IDENTITY_HOOK_SCRIPT } from '../src/lib/identityHook';
+import { QUOTA_HOOK_SCRIPT } from '../src/lib/quotaHook';
 
 // Suppress passkey autofill (conditional mediation) before any page
 // script can start it: in Electron it degrades to the modal Windows
@@ -21,6 +22,15 @@ try {
   void webFrame.executeJavaScript(IDENTITY_HOOK_SCRIPT);
 } catch {
   // Non-fatal: DOM extraction strategies still apply after login.
+}
+
+try {
+  // Quota network hook (muse/hark only, self-gating by host):
+  // captures subscription/billing responses into
+  // localStorage __muse_cached_quota__ for the quota probe.
+  void webFrame.executeJavaScript(QUOTA_HOOK_SCRIPT);
+} catch {
+  // Non-fatal: native quota + probe endpoints still apply.
 }
 
 /**

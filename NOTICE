@@ -19,4 +19,8 @@ protocol HTTP clients use the Cookie header directly; Hark
 fetchSubscriptionAction server action). Clean-room reimplementation:
 no source code was copied; all implementations here are original.
 
-Warm-pool/background-quiet and quota-detail design lessons adapted from lucaisgrowing/muse-switcher (MIT License, Copyright (c) 2026 muse-switcher contributors); no code copied.
+Warm-pool/background-quiet, quota-detail and in-page quota network-hook
+(capture percentUsed/quotaStatus from the page's own responses, cache in
+localStorage __muse_cached_quota__) design lessons adapted from
+lucaisgrowing/muse-switcher (MIT License, Copyright (c) 2026 muse-switcher
+contributors); clean-room reimplementation, no code copied.
