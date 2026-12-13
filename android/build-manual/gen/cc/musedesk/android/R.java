@@ -100,30 +100,32 @@ public final class R {
     public static final int ic_image=0x7f04000d;
     public static final int ic_info=0x7f04000e;
     public static final int ic_launcher_foreground=0x7f04000f;
-    public static final int ic_list=0x7f040010;
-    public static final int ic_lock=0x7f040011;
-    public static final int ic_minus_circle=0x7f040012;
-    public static final int ic_moon=0x7f040013;
-    public static final int ic_more=0x7f040014;
-    public static final int ic_note=0x7f040015;
-    public static final int ic_person_add=0x7f040016;
-    public static final int ic_plus_circle=0x7f040017;
-    public static final int ic_refresh=0x7f040018;
-    public static final int ic_screenshot=0x7f040019;
-    public static final int ic_search=0x7f04001a;
-    public static final int ic_share=0x7f04001b;
-    public static final int ic_storage=0x7f04001c;
-    public static final int ic_tab_contacts_outline=0x7f04001d;
-    public static final int ic_tab_discover_outline=0x7f04001e;
-    public static final int ic_tab_me_outline=0x7f04001f;
-    public static final int ic_tab_message_outline=0x7f040020;
-    public static final int ic_tag=0x7f040021;
-    public static final int ic_template=0x7f040022;
-    public static final int ic_text_size=0x7f040023;
-    public static final int ic_update=0x7f040024;
+    public static final int ic_launcher_monochrome=0x7f040010;
+    public static final int ic_list=0x7f040011;
+    public static final int ic_lock=0x7f040012;
+    public static final int ic_minus_circle=0x7f040013;
+    public static final int ic_moon=0x7f040014;
+    public static final int ic_more=0x7f040015;
+    public static final int ic_note=0x7f040016;
+    public static final int ic_person_add=0x7f040017;
+    public static final int ic_plus_circle=0x7f040018;
+    public static final int ic_refresh=0x7f040019;
+    public static final int ic_screenshot=0x7f04001a;
+    public static final int ic_search=0x7f04001b;
+    public static final int ic_share=0x7f04001c;
+    public static final int ic_storage=0x7f04001d;
+    public static final int ic_tab_contacts_outline=0x7f04001e;
+    public static final int ic_tab_discover_outline=0x7f04001f;
+    public static final int ic_tab_me_outline=0x7f040020;
+    public static final int ic_tab_message_outline=0x7f040021;
+    public static final int ic_tag=0x7f040022;
+    public static final int ic_template=0x7f040023;
+    public static final int ic_text_size=0x7f040024;
+    public static final int ic_update=0x7f040025;
   }
   public static final class mipmap {
     public static final int ic_launcher=0x7f050000;
+    public static final int ic_launcher_round=0x7f050001;
   }
   public static final class style {
     public static final int BottomSheetAnim=0x7f060000;
