@@ -41,7 +41,8 @@ jobs:
           echo "tag=$TAG package.json=$VER"
           [ "$TAG" = "$VER" ] || { echo "::error::Tag $TAG != package.json version $VER (latest-mac.yml would advertise a version that does not match the tag)"; exit 1; }
       - name: Install dependencies
-        run: npm ci
+        shell: bash
+        run: npm ci || (sleep 20 && npm ci) || (sleep 40 && npm ci)
       - name: Typecheck and test
         run: |
           npm run typecheck

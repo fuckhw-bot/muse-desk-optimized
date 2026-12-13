@@ -1,6 +1,6 @@
 # AI Pro（桌面版 + 安卓版）
 
-20+ 主流 AI 多账号工作台（原 MH 多开）：国际 Muse、Hark、ChatGPT、Claude、Gemini、Grok、Perplexity、Copilot、Poe、Meta AI，国内 DeepSeek、豆包、Kimi、通义千问、文心一言、智谱清言、腾讯元宝、讯飞星火、海螺 MiniMax、跃问 StepFun，另可自定义站点。每位账号像好友一样独立隔离。安卓 + Windows + macOS + 飞牛 NAS 四端。当前版本 **2.0.7**，通过 GitHub Releases 更新。
+20+ 主流 AI 多账号工作台（原 MH 多开）：国际 Muse、Hark、ChatGPT、Claude、Gemini、Grok、Perplexity、Copilot、Poe、Meta AI，国内 DeepSeek、豆包、Kimi、通义千问、文心一言、智谱清言、腾讯元宝、讯飞星火、海螺 MiniMax、跃问 StepFun，另可自定义站点。每位账号像好友一样独立隔离。安卓 + Windows + macOS + 飞牛 NAS 四端。当前版本 **2.0.8**，通过 GitHub Releases 更新。
 
 > 原项目：[Uki1206/muse-desk](https://github.com/Uki1206/muse-desk)（MIT License）。本仓库全面对标微信的信息架构与交互（蓝色系身份），多账号隔离设计源自原项目。功能完整性对标 [叠号 multi-agent-account-manager](https://github.com/ldjx7/multi-agent-account-manager)（Apache-2.0，未复制代码，见 `NOTICE` 与 [`docs/DIEHAO-MATRIX.md`](docs/DIEHAO-MATRIX.md)）。非官方项目，与各 AI 平台厂商无关；平台名仅用于标识账号归属，不含其商标素材。
 
