@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.0.2";
+    private static final String APP_VERSION = "2.0.3";
 
     static final class Account {
         String id;
@@ -1137,9 +1137,6 @@ public class MainActivity extends Activity {
                 insets.getInsets(WindowInsets.Type.ime());
         navInsetBottom = navBottomInset(insets);
         imeInsetBottom = ime.bottom;
-        // Settled state: screens sit at their laid-out position
-        // (any IME-animation translation is done).
-        clearImeTranslation();
         setPaddingIfChanged(root, bars.left, bars.top, bars.right,
                 ime.bottom);
         applyBottomBarInsets();
@@ -1150,24 +1147,16 @@ public class MainActivity extends Activity {
         if (webRoot != null) webRoot.setTranslationY(0f);
     }
 
-    /** IME animation frame: translate, do NOT resize. Padding the
-     *  root per frame resized the WebView viewport every frame and
-     *  the page (fixed composer, virtualised chat list) reflowed
-     *  ~15-20x per keyboard open/close -- the laggy/jittery chat.
-     *  A translationY is a render-node transform: the composer
-     *  rides the keyboard exactly, nothing relayouts, and the one
-     *  real resize happens in onEnd when the final insets apply.
-     *  Nav clearance keeps its last true value throughout. */
+    /** IME animation frame (2.0.3): apply the animated IME inset as
+     *  root padding every frame, like Chrome/WeChat adjustResize.
+     *  The old translate-then-resize-at-onEnd scheme jumped twice:
+     *  the whole screen (header included) slid up during the
+     *  animation, then the WebView viewport shrank by the full
+     *  keyboard height in one frame at the end (plus a nav-height
+     *  drop from the bottom-bar padding split). Continuous padding
+     *  = one continuous reflow, composer glued to the keyboard. */
     private void applyImeFrame(View root, WindowInsets insets) {
-        lastImeProgressAt = System.currentTimeMillis();
-        imeInsetBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
-        float ty = InsetMath.imeTranslationY(imeStartBottom, imeInsetBottom);
-        if (mainRoot != null && mainRoot.getTranslationY() != ty) {
-            mainRoot.setTranslationY(ty);
-        }
-        if (webRoot != null && webRoot.getTranslationY() != ty) {
-            webRoot.setTranslationY(ty);
-        }
+        applyRootInsets(root, insets);
     }
 
     private static void setPaddingIfChanged(View v, int l, int t,
@@ -1282,14 +1271,11 @@ public class MainActivity extends Activity {
         rootView = root;
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                if (imeAnimating) {
-                    // Final-state insets arrive before the animation
-                    // frames replay from the start state; applying
-                    // them now is the tap-jitter jump. Defer to onEnd.
-                    deferredInsets = insets;
-                } else {
-                    applyRootInsets(v, insets);
-                }
+                // During an IME animation onProgress drives padding
+                // per frame; the listener's final-state insets would
+                // snap the viewport ahead of the keyboard, so skip
+                // while animating (onEnd re-requests the true final).
+                if (!imeAnimating) applyRootInsets(v, insets);
                 return WindowInsets.CONSUMED;
             });
             // Per-frame IME insets so the composer tracks the keyboard.
@@ -1304,41 +1290,6 @@ public class MainActivity extends Activity {
                             if ((animation.getTypeMask()
                                     & WindowInsets.Type.ime()) != 0) {
                                 imeAnimating = true;
-                                // Basis is the laid-out padding, not
-                                // the animated IME value: an
-                                // interrupted/reversed animation
-                                // starts mid-flight while the layout
-                                // still carries the original padding.
-                                imeStartBottom = root.getPaddingBottom();
-                                lastImeProgressAt =
-                                        System.currentTimeMillis();
-                                // Watchdog: if an OEM build fires
-                                // onPrepare but never onProgress/onEnd,
-                                // deferred insets would wedge forever
-                                // (composer stuck). Force-settle.
-                                final int gen = ++imeAnimGeneration;
-                                Runnable[] watchdog = new Runnable[1];
-                                watchdog[0] = () -> {
-                                    if (gen != imeAnimGeneration
-                                            || !imeAnimating) return;
-                                    if (System.currentTimeMillis()
-                                            - lastImeProgressAt < 600) {
-                                        // Still progressing: re-check.
-                                        uiHandler.postDelayed(
-                                                watchdog[0], 400);
-                                        return;
-                                    }
-                                    imeAnimating = false;
-                                    clearImeTranslation();
-                                    if (deferredInsets != null) {
-                                        applyRootInsets(root,
-                                                deferredInsets);
-                                        deferredInsets = null;
-                                    } else {
-                                        root.requestApplyInsets();
-                                    }
-                                };
-                                uiHandler.postDelayed(watchdog[0], 800);
                             }
                         }
 
@@ -1354,15 +1305,7 @@ public class MainActivity extends Activity {
                         public void onEnd(
                                 WindowInsetsAnimation animation) {
                             imeAnimating = false;
-                            imeAnimGeneration++; // disarm watchdog
-                            clearImeTranslation();
-                            if (deferredInsets != null) {
-                                applyRootInsets(root, deferredInsets);
-                                deferredInsets = null;
-                            }
-                            // Settle on the system's true final values
-                            // (nav clearance included), whatever the
-                            // animation frames reported.
+                            // Settle on the system's true final values.
                             root.requestApplyInsets();
                         }
                     });
@@ -1374,7 +1317,7 @@ public class MainActivity extends Activity {
         // (cookie-direct, no WebView needed), not only the opened
         // one — the list subtitle was 额度未知 until each account
         // was opened. Delayed so startup stays light.
-        uiHandler.postDelayed(this::refreshAllNativeQuota, 4000);
+        uiHandler.postDelayed(this::refreshAllNativeQuota, 15000);
         uiHandler.postDelayed(() -> {
             for (Account a : accounts) maybeQuotaAlert(a);
         }, 12_000);
@@ -5925,7 +5868,8 @@ public class MainActivity extends Activity {
     private void groupChatSend(List<Account> selected, String text,
                                boolean send) {
         // Keep every selected view live for replies (temporary cap lift).
-        liveCapOverride = Math.max(liveCapOverride, selected.size());
+        liveCapOverride = Math.max(liveCapOverride,
+                Math.min(selected.size(), 4));
         Map<String, String> status = new LinkedHashMap<>();
         for (Account a : selected) {
             boolean wasLive = liveViews.containsKey(a.id);
@@ -8485,6 +8429,21 @@ public class MainActivity extends Activity {
                         contentDisposition, mimeType));
         liveViews.put(account.id, w);
         evictOverflow(account.id);
+        // Attach BEFORE loadUrl at full size: loading detached gave
+        // a 0x0 viewport layout then a full-screen relayout+rescale
+        // on attach (the content-pop/scale jump in the video).
+        if (stage != null && w.getParent() == null) {
+            w.setVisibility(View.INVISIBLE);
+            stage.addView(w, 0, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        // Hidden renderers are waivable: system may reclaim them
+        // under memory pressure instead of killing the process.
+        try {
+            w.setRendererPriorityPolicy(
+                    WebView.RENDERER_PRIORITY_IMPORTANT, true);
+        } catch (Exception ignored) { }
         String target = restoreUrl != null
                 && (restoreUrl.startsWith("https://")
                     || restoreUrl.startsWith("http://"))
@@ -8817,7 +8776,9 @@ public class MainActivity extends Activity {
         while (liveViews.size() > cap) {
             String eldest = null;
             for (String id : liveViews.keySet()) {
-                if (!id.equals(keepId)) { eldest = id; break; }
+                if (!id.equals(keepId) && !id.equals(activeId)) {
+                    eldest = id; break;
+                }
             }
             if (eldest == null) break;
             WebView w = liveViews.remove(eldest);
@@ -8841,8 +8802,8 @@ public class MainActivity extends Activity {
         activeId = id;
         a.lastUsed = System.currentTimeMillis();
         a.openCount++; // 排序「打开次数」用
-        saveAccounts();
-        updateDynamicShortcuts();
+        // Defer JSON/IPC off the tap frame (first paint first).
+        uiHandler.post(() -> { saveAccounts(); updateDynamicShortcuts(); });
         boolean wasInWebView = inWebView;
         if (!id.equals(previousActiveId)) closeAllPopups();
         inWebView = true;
@@ -8867,7 +8828,7 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.MATCH_PARENT));
             }
             boolean show = e.getKey().equals(id);
-            w.setVisibility(show ? View.VISIBLE : View.GONE);
+            w.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
             // Hidden keepalive views are NOT paused: pausing froze the
             // renderer (blank page until tapping the composer) and would
             // stop new-reply detection. Only visibility toggles.
@@ -8881,7 +8842,7 @@ public class MainActivity extends Activity {
                 int prog = active.getProgress();
                 webProgress.setProgress(prog);
                 webProgress.setVisibility(
-                        prog > 0 && prog < 100 ? View.VISIBLE : View.GONE);
+                        prog < 100 ? View.VISIBLE : View.GONE);
             }
             stage.bringChildToFront(active);
             if (webProgress != null) stage.bringChildToFront(webProgress);
@@ -8899,9 +8860,8 @@ public class MainActivity extends Activity {
         }
         scheduleProfileSync(a);
         uiHandler.postDelayed(() -> extractQuota(a), 3000);
-        // 1.9.4: no requestApplyInsets() here; insets are already
-        // applied and re-requesting resized the WebView on open.
-        refreshAll();
+        // List rebuild behind the chat screen: after first frame.
+        uiHandler.post(this::refreshAll);
     }
 
     // ------------------------------------------------------ account admin
@@ -10824,7 +10784,37 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            avatarCache.clear();
+            platformIconCache.clear();
+        }
+        if (level >= TRIM_MEMORY_BACKGROUND) {
+            // Shed hidden keepalive renderers before LMK kills us.
+            for (Map.Entry<String, WebView> e
+                    : new ArrayList<>(liveViews.entrySet())) {
+                if (!e.getKey().equals(activeId)) {
+                    liveViews.remove(e.getKey());
+                    WebView w = e.getValue();
+                    if (w.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) w.getParent()).removeView(w);
+                    }
+                    w.stopLoading();
+                    w.destroy();
+                }
+            }
+            persistLiveSession();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
+        // Kill every pending delayed task first: quota retries,
+        // identity drain and restore lambdas capturing this Activity
+        // otherwise create WebViews on a destroyed instance after
+        // recreate (leak + growing jank the longer it runs).
+        uiHandler.removeCallbacksAndMessages(null);
         if (KeepAliveService.heartbeatCallback == heartbeatRunnable) {
             KeepAliveService.heartbeatCallback = null;
         }
@@ -10850,7 +10840,11 @@ public class MainActivity extends Activity {
             pendingWebPermission = null;
         }
         for (WebView w : liveViews.values()) {
+            if (w.getParent() instanceof ViewGroup) {
+                ((ViewGroup) w.getParent()).removeView(w);
+            }
             w.stopLoading();
+            try { w.loadUrl("about:blank"); } catch (Exception ignored) { }
             if (noWebCache()) {
                 try { w.clearCache(true); } catch (Exception ignored) { }
             }

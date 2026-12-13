@@ -158,6 +158,16 @@ final class QuotaProbe {
     static String subtitle(String quotaText, String quotaResetText,
                            String reason, long checkedAt, long now) {
         String q = quotaText == null ? "" : quotaText.trim();
+        // Whitelist (2.0.3): quotaText is free text from probes /
+        // import / sync; a mis-captured chat preview must never
+        // reach the subtitle. Real labels always carry a quota
+        // marker and are short.
+        if (!q.isEmpty() && (q.length() > 40
+                || !(q.contains("%") || q.contains("额度")
+                        || q.contains("剩余") || q.contains("重置")
+                        || q.contains("已使用") || q.contains("条")))) {
+            q = "";
+        }
         if (!q.isEmpty()) {
             // Quota ONLY, always: no chat preview, no identity-sync
             // or login-failure text in the subtitle. A label with
