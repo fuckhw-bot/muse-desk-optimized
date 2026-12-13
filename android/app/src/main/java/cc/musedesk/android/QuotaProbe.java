@@ -151,6 +151,30 @@ final class QuotaProbe {
         return true;
     }
 
+    /** Strict quota-label shape (2.0.5): anchored patterns only.
+     *  The old contains-marker whitelist let a chat preview through
+     *  because the message itself contained the word 额度
+     *  ("3:41 用户消息：…不显示额度"). Segments joined by · must
+     *  each be a quota or reset segment. */
+    static boolean isQuotaLabel(String label) {
+        if (label == null) return false;
+        String q = label.trim();
+        if (q.isEmpty() || q.length() > 64) return false;
+        for (String seg : q.split("\\s*·\\s*")) {
+            if (seg.matches("(已使用|已用|剩余|已用额度|剩余额度|额度已用|额度剩余)\\s*\\d+(?:\\.\\d+)?\\s*%(（已用\\s*\\d+(?:\\.\\d+)?\\s*%）)?")
+                    || seg.matches("剩余\\s*\\d+(?:\\.\\d+)?\\s*/\\s*\\d+(?:\\.\\d+)?(\\s*条)?")
+                    || seg.matches("剩余\\s*\\d+\\s*条(\\s*·.*)?")
+                    || seg.matches("(额度充足|额度不足|额度偏低|已用尽|无限额度|额度已用完)")
+                    || seg.matches("(\\d{1,2}月\\d{1,2}日|\\d{1,2}:\\d{2}|\\d+\\s*(天|小时|分钟)后|明天|今日|下周|下月).*重置.*")
+                    || seg.matches("重置(时间)?\\s*[:：]?.*\\d.*")
+                    || seg.matches("(基础|附加|加量包|Top-?up)\\s*剩余.*\\d.*")) {
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
     /**
      * Message-list subtitle. A real label wins; otherwise the unknown
      * states its precise reason instead of a generic 打开账号后检测.
@@ -162,19 +186,14 @@ final class QuotaProbe {
         // import / sync; a mis-captured chat preview must never
         // reach the subtitle. Real labels always carry a quota
         // marker and are short.
-        if (!q.isEmpty() && (q.length() > 40
-                || !(q.contains("%") || q.contains("额度")
-                        || q.contains("剩余") || q.contains("重置")
-                        || q.contains("已使用") || q.contains("条")))) {
-            q = "";
-        }
+        if (!isQuotaLabel(q)) q = "";
         if (!q.isEmpty()) {
             // Quota ONLY, always: no chat preview, no identity-sync
             // or login-failure text in the subtitle. A label with
             // no success timestamp (legacy/imported snapshot) is
             // expired, never shown forever.
             if (checkedAt <= 0 || now - checkedAt > STALE_MS) {
-                return "额度未知 · 上次检测已过期，打开账号后更新";
+                return "额度未知 · 上次检测已过期，后台更新中";
             }
             String reset = quotaResetText == null ? "" : quotaResetText.trim();
             if (!reset.isEmpty() && !q.contains(reset)) q += " · " + reset;
@@ -186,13 +205,13 @@ final class QuotaProbe {
             case OFF_HOST:
                 return "额度未知 · 当前不在平台页面";
             case PROBE_ERROR:
-                return "额度未知 · 检测失败，打开账号后重试";
+                return "额度未知 · 检测失败，后台重试中";
             case NO_SIGNAL:
                 return checkedAt > 0
                         ? "额度未知 · 页面未提供额度数据"
-                        : "额度未知 · 打开账号后检测";
+                        : "额度未知 · 正在后台检测";
             default:
-                return "额度未知 · 打开账号后检测";
+                return "额度未知 · 正在后台检测";
         }
     }
 

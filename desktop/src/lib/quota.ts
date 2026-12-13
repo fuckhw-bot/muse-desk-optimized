@@ -289,6 +289,22 @@ export function quotaReasonLabel(reason: QuotaReason | undefined): string {
   }
 }
 
+/** Strict quota-label shape: anchored patterns only, so a chat
+ *  preview containing the word 额度 can never pose as quota. */
+export function isQuotaLabel(label: string | undefined | null): boolean {
+  if (!label) return false;
+  const q = label.trim();
+  if (!q || q.length > 64) return false;
+  return q.split(/\s*·\s*/).every((seg) =>
+    /^(已使用|已用|剩余|已用额度|剩余额度|额度已用|额度剩余)\s*\d+(?:\.\d+)?\s*%(（已用\s*\d+(?:\.\d+)?\s*%）)?$/.test(seg)
+    || /^剩余\s*\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?(\s*条)?$/.test(seg)
+    || /^剩余\s*\d+\s*条(\s*·.*)?$/.test(seg)
+    || /^(额度充足|额度不足|额度偏低|已用尽|无限额度|额度已用完)$/.test(seg)
+    || /^(\d{1,2}月\d{1,2}日|\d{1,2}:\d{2}|\d+\s*(天|小时|分钟)后|明天|今日|下周|下月).*重置.*$/.test(seg)
+    || /^重置(时间)?\s*[:：]?.*\d.*$/.test(seg)
+    || /^(基础|附加|加量包|Top-?up)\s*剩余.*\d.*$/i.test(seg));
+}
+
 /** Subtitle text for an unknown quota, e.g. 额度未知·探针无信号. */
 export function quotaUnknownText(reason: QuotaReason | undefined): string {
   return `额度未知·${quotaReasonLabel(reason)}`;

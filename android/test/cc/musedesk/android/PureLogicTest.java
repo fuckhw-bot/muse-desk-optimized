@@ -448,7 +448,7 @@ public class PureLogicTest {
                 null);
         check("quota subtitle never",
                 QuotaProbe.subtitle("", "", "", 0, 1000),
-                "额度未知 · 打开账号后检测");
+                "额度未知 · 正在后台检测");
         check("quota subtitle not logged in",
                 QuotaProbe.subtitle("", "", QuotaProbe.NOT_LOGGED_IN, 5, 1000),
                 "额度未知 · 未登录，登录后检测");
@@ -457,7 +457,7 @@ public class PureLogicTest {
                 "额度未知 · 页面未提供额度数据");
         check("quota subtitle probe error",
                 QuotaProbe.subtitle("", "", QuotaProbe.PROBE_ERROR, 5, 1000),
-                "额度未知 · 检测失败，打开账号后重试");
+                "额度未知 · 检测失败，后台重试中");
         check("quota subtitle label+reset",
                 QuotaProbe.subtitle("剩余 40%", "1月1日 周四 09:00 重置",
                         QuotaProbe.OK, 1000, 2000),
@@ -990,6 +990,18 @@ public class PureLogicTest {
                         && crashText.contains("where=onCreate")
                         && crashText.contains("boom-test"), true);
 
+        check("quota label preview rejected", QuotaProbe.isQuotaLabel("3:41 用户消息： hark依旧不行 依旧不现实额度"), false);
+        check("quota label percent ok", QuotaProbe.isQuotaLabel("已使用 2%"), true);
+        check("quota label reset ok", QuotaProbe.isQuotaLabel("剩余 40% · 12月14日重置"), true);
+        check("quota label preview with reset rejected",
+                QuotaProbe.isQuotaLabel("用户消息：3天后重置一下密码"), false);
+        check("quota label preview remaining rejected",
+                QuotaProbe.isQuotaLabel("剩余 3 条消息没回"), false);
+        check("quota label remaining count ok",
+                QuotaProbe.isQuotaLabel("剩余 3 条"), true);
+        check("quota subtitle preview never shown",
+                QuotaProbe.subtitle("11:23 用户消息： 额度还是不行", "",
+                        QuotaProbe.OK, 1000, 2000).contains("用户消息"), false);
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }

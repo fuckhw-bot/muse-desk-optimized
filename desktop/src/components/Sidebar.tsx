@@ -15,7 +15,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Star,
   Sun,
   SunMoon,
   Tag,
@@ -38,7 +37,7 @@ import type {
   ThemeMode,
 } from '../types';
 import { AccountAvatar } from './AccountAvatar';
-import { quotaAlertLevel, quotaReasonLabel, quotaUnknownText } from '../lib/quota';
+import { isQuotaLabel, quotaAlertLevel, quotaReasonLabel, quotaUnknownText } from '../lib/quota';
 import type { ToolboxTab } from './ToolboxModal';
 
 interface SidebarProps {
@@ -124,7 +123,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const listScrollRef = useRef<HTMLDivElement | null>(null);
-  const groupRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const hasCooldown = accounts.some((a) => typeof a.cooldownUntil === 'number' && a.cooldownUntil > now);
   useEffect(() => {
@@ -190,14 +188,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onSetTheme(theme === 'light' ? 'dark' : theme === 'dark' ? 'system' : 'light');
   const ThemeIcon = theme === 'light' ? Sun : theme === 'dark' ? Moon : SunMoon;
 
-  const scrollToGroup = (key: string) => {
-    const el = groupRefs.current[key];
-    const scroller = listScrollRef.current;
-    if (el && scroller) {
-      scroller.scrollTo({ top: el.offsetTop - 8, behavior: 'smooth' });
-    }
-  };
-
   const renderRow = (acct: Account, contactsStyle = false) => {
     const index = accounts.indexOf(acct);
     const rt = runtime[acct.id];
@@ -222,7 +212,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ? `冷却中 ${formatRemaining(acct.cooldownUntil! - now)}`
           : null;
     const statusText = isOnline(acct) ? '在线' : '待机';
-    const quotaLabel = rt?.quotaLabel ?? acct.quotaLabel;
+    const rawQuotaLabel = rt?.quotaLabel ?? acct.quotaLabel;
+    const quotaLabel = isQuotaLabel(rawQuotaLabel) ? rawQuotaLabel : undefined;
     const quotaCheckedAt = rt?.quotaCheckedAt ?? acct.quotaCheckedAt;
     const quotaStale = Boolean(quotaLabel && quotaCheckedAt
       && now - quotaCheckedAt > 24 * 3600 * 1000);
@@ -235,7 +226,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // live on the status dot, tooltip and aria-label below.
     const quotaText = quotaLabel && !quotaStale
       ? quotaLabel
-      : quotaStale ? '额度未知·上次检测已过期，打开账号后更新'
+      : quotaStale ? '额度未知·上次检测已过期，后台更新中'
       : quotaReason && quotaReason !== 'ok' ? quotaUnknownText(quotaReason)
       : quotaUnknownText(undefined);
     const subtitle = quotaText;
@@ -357,7 +348,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isCollapsedGroup = collapsedGroups[key];
     const online = list.filter(isOnline).length;
     return (
-      <div key={key} ref={(el) => { groupRefs.current[key] = el; }}>
+      <div key={key}>
         <button type="button" aria-expanded={!isCollapsedGroup}
           onClick={() => setCollapsedGroups((s) => ({ ...s, [key]: !s[key] }))}
           className="sticky top-0 z-10 w-full flex items-center gap-1.5 h-9 px-4 bg-[var(--wf-canvas)] text-left text-[13px] font-medium text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]">
@@ -633,22 +624,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )
           )}
         </div>
-
-        {/* Contacts index rail (WeChat alphabet rail, platform edition) */}
-        {view === 'contacts' && visibleAccounts.length > 0 && (
-          <div className="absolute right-1 top-1/2 -translate-y-1/2 z-10 flex flex-col items-center gap-1 py-2 px-0.5 rounded-full bg-[var(--wf-list)]/80 backdrop-blur-sm">
-            {[...(pinned.length > 0 ? ['pinned'] : []), ...GROUP_ORDER.filter((p) => visibleAccounts.some((a) => accountPlatform(a) === p))].map((key) => (
-              <button key={key} type="button" onClick={() => scrollToGroup(key)}
-                title={key === 'pinned' ? '星标朋友' : GROUP_LABEL[key as AccountPlatform]}
-                aria-label={`跳到${key === 'pinned' ? '星标朋友' : GROUP_LABEL[key as AccountPlatform]}`}
-                className="w-7 h-7 text-[11px] text-[var(--wf-tertiary)] hover:text-[var(--wf-wechat)] hover:bg-[var(--wf-well)] transition-colors flex items-center justify-center rounded-full">
-                {key === 'pinned'
-                  ? <Star className="w-3 h-3" aria-hidden="true" />
-                  : <PlatformIcon platform={key as AccountPlatform} className="w-3 h-3" />}
-              </button>
-            ))}
-          </div>
-        )}
 
       </div>
     </aside>

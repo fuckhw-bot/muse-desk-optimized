@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.0.4";
+    private static final String APP_VERSION = "2.0.5";
 
     static final class Account {
         String id;
@@ -274,6 +274,7 @@ public class MainActivity extends Activity {
     private final ImageView[] tabIcons = new ImageView[3];
     private final TextView[] tabLabels = new TextView[3];
     private final FrameLayout[] tabIconWraps = new FrameLayout[3];
+    private final LinearLayout[] tabItems = new LinearLayout[3];
     private android.widget.ProgressBar webProgress;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Map<String, Bitmap> avatarCache = new HashMap<>();
@@ -297,7 +298,6 @@ public class MainActivity extends Activity {
     private ScrollView contactsScroll;
     private ScrollView discoverScroll;
     private ScrollView meScroll;
-    private LinearLayout contactsRail;
     private LinearLayout contactsList;
     private TextView webTitle;
     private UpdateManager updateManager;
@@ -1160,7 +1160,7 @@ public class MainActivity extends Activity {
      *  = one continuous reflow, composer glued to the keyboard. */
     private int lastImeAppliedBottom = -1;
     private void applyImeFrame(View root, WindowInsets insets) {
-        // 2.0.4 renderer-crash fix: per-frame padding resized the
+        // 2.0.5 renderer-crash fix: per-frame padding resized the
         // WebView viewport ~60x per keyboard animation; each resize
         // reallocates the GPU surface and forces the SPA to reflow.
         // On the user's device the renderer died mid-typing (black
@@ -1189,7 +1189,22 @@ public class MainActivity extends Activity {
     private void applyBottomBarInsets() {
         int extra = InsetMath.bottomBarExtra(navInsetBottom, imeInsetBottom);
         if (tabBarWrap != null) {
-            setPaddingIfChanged(tabBarWrap, 0, 0, 0, extra);
+            // 2.0.5: the inset belongs INSIDE each tab item, not as
+            // dead padding below it -- taps on the lower half of a
+            // label used to land in non-clickable padding / the
+            // gesture strip and do nothing.
+            setPaddingIfChanged(tabBarWrap, 0, 0, 0, 0);
+            for (LinearLayout item : tabItems) {
+                if (item == null) continue;
+                setPaddingIfChanged(item, 0, dp(6), 0, dp(4) + extra);
+                LinearLayout.LayoutParams lp =
+                        (LinearLayout.LayoutParams) item.getLayoutParams();
+                int h = dp(58) + extra;
+                if (lp != null && lp.height != h) {
+                    lp.height = h;
+                    item.setLayoutParams(lp);
+                }
+            }
         }
         if (webBottomBar != null) {
             // web screen (1.9.7, no bottom bar): only nav clearance.
@@ -1340,8 +1355,9 @@ public class MainActivity extends Activity {
         // 叠号 model: quota for every account in the background
         // (cookie-direct, no WebView needed), not only the opened
         // one — the list subtitle was 额度未知 until each account
-        // was opened. Delayed so startup stays light.
-        uiHandler.postDelayed(this::refreshAllNativeQuota, 15000);
+        // was opened. 2s kickoff: stored profile cookies are read
+        // on the UI thread, HTTP runs bounded-parallel in background.
+        uiHandler.postDelayed(this::refreshAllNativeQuota, 2000);
         uiHandler.postDelayed(() -> {
             for (Account a : accounts) maybeQuotaAlert(a);
         }, 12_000);
@@ -1423,7 +1439,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Background native quota for all muse/hark accounts, sequential.
+    /** Background native quota for ALL muse/hark accounts (opened or
+     *  not) from stored profile cookies, bounded-parallel (3 workers,
+     *  mirroring desktop): a sequential sweep over 27 accounts left
+     *  the tail rows at 额度未知 for minutes after startup.
      *  Shared-profile (no MULTI_PROFILE): every account reads the
      *  SAME cookie store, so only the active account is checked —
      *  applying that one header to all accounts would stamp one
@@ -1453,54 +1472,63 @@ public class MainActivity extends Activity {
         for (Account a : targets) {
             headers.put(a.id, nativeCookieHeader(a));
         }
-        new Thread(() -> {
-            boolean anyFailure = false;
-            for (int i = 0; i < targets.size(); i++) {
-                Account a = targets.get(i);
-                if (!activityAlive()) {
-                    for (int j = i; j < targets.size(); j++) {
-                        nativeQuotaInFlight.remove(targets.get(j).id);
-                    }
-                    return;
-                }
-                String header = headers.getOrDefault(a.id, "");
-                NativeQuota.Result res;
-                if (header.isEmpty()) {
-                    anyFailure = true;
-                    res = new NativeQuota.Result();
-                    res.unauthenticated = true;
-                    res.detail = "原生接口无 Cookie（未登录）";
-                } else {
-                    try {
-                        res = NativeQuota.fetch(a.platform, header, null);
-                    } catch (Throwable t) {
-                        CrashGuard.record(this, "native-quota", t);
+        // Bounded-parallel HTTP (headers already collected above).
+        java.util.concurrent.atomic.AtomicInteger next =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger remaining =
+                new java.util.concurrent.atomic.AtomicInteger(targets.size());
+        java.util.concurrent.atomic.AtomicBoolean anyFailure =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        int workers = Math.min(3, targets.size());
+        for (int w = 0; w < workers; w++) {
+            new Thread(() -> {
+                while (true) {
+                    int i = next.getAndIncrement();
+                    if (i >= targets.size()) return;
+                    Account a = targets.get(i);
+                    String header = headers.getOrDefault(a.id, "");
+                    NativeQuota.Result res;
+                    if (!activityAlive()) {
                         res = new NativeQuota.Result();
-                        res.detail = "原生接口异常：" + t.getClass().getSimpleName();
+                        res.detail = "页面已关闭";
+                    } else if (header.isEmpty()) {
+                        anyFailure.set(true);
+                        res = new NativeQuota.Result();
+                        res.unauthenticated = true;
+                        res.detail = "原生接口无 Cookie（未登录）";
+                    } else {
+                        try {
+                            res = NativeQuota.fetch(a.platform, header, null);
+                        } catch (Throwable t) {
+                            CrashGuard.record(this, "native-quota", t);
+                            res = new NativeQuota.Result();
+                            res.detail = "原生接口异常："
+                                    + t.getClass().getSimpleName();
+                        }
+                        if (res.label.isEmpty()) anyFailure.set(true);
                     }
-                    if (res.label.isEmpty()) anyFailure = true;
+                    final NativeQuota.Result result = res;
+                    uiHandler.post(() -> {
+                        nativeQuotaInFlight.remove(a.id);
+                        if (activityAlive() && findAccount(a.id) != null) {
+                            applyNativeQuotaResult(a, result);
+                        }
+                    });
+                    // Last finisher schedules the 125s retry (failure
+                    // never refreshed freshness, so it is not
+                    // throttled by a fake success timestamp).
+                    if (remaining.decrementAndGet() == 0
+                            && anyFailure.get()
+                            && !nativeQuotaRetryScheduled) {
+                        nativeQuotaRetryScheduled = true;
+                        uiHandler.postDelayed(() -> {
+                            nativeQuotaRetryScheduled = false;
+                            refreshAllNativeQuota();
+                        }, 125_000);
+                    }
                 }
-                final NativeQuota.Result result = res;
-                uiHandler.post(() -> {
-                    nativeQuotaInFlight.remove(a.id);
-                    if (!activityAlive() || findAccount(a.id) == null) {
-                        return;
-                    }
-                    applyNativeQuotaResult(a, result);
-                });
-            }
-            // Retry once when the 2-minute attempt cooldown expires
-            // (background accounts included: native fetch needs no
-            // WebView). Failure never refreshed freshness, so the
-            // retry is not throttled by a fake success timestamp.
-            if (anyFailure && !nativeQuotaRetryScheduled) {
-                nativeQuotaRetryScheduled = true;
-                uiHandler.postDelayed(() -> {
-                    nativeQuotaRetryScheduled = false;
-                    refreshAllNativeQuota();
-                }, 125_000);
-            }
-        }, "aipro-native-quota-all").start();
+            }, "aipro-native-quota-all").start();
+        }
     }
 
     private LinearLayout buildTabBar() {
@@ -1513,7 +1541,7 @@ public class MainActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setClipChildren(false); // tab badge straddles the icon corner
         bar.setClipToPadding(false);
-        bar.setPadding(0, dp(4), 0, dp(4));
+        bar.setPadding(0, 0, 0, 0);
         String[] names = {"通讯录", "发现", "我"};
         int[] icons = {R.drawable.ic_tab_contacts_outline,
                 R.drawable.ic_tab_discover_outline,
@@ -1522,8 +1550,19 @@ public class MainActivity extends Activity {
             final int tab = i;
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
-            item.setGravity(Gravity.CENTER);
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.setPadding(0, dp(6), 0, dp(4));
+            item.setClickable(true);
+            item.setFocusable(true);
+            // Instant pressed feedback (no icon animation, per user):
+            // borderless ripple clipped to the item bounds.
+            android.util.TypedValue ripple = new android.util.TypedValue();
+            if (getTheme().resolveAttribute(
+                    android.R.attr.selectableItemBackground, ripple, true)) {
+                item.setBackgroundResource(ripple.resourceId);
+            }
             item.setContentDescription(names[i]);
+            tabItems[i] = item;
             FrameLayout iconWrap = new FrameLayout(this);
             // Badge straddles the icon corner; default clipChildren would
             // slice off the part outside the 28dp wrap (flat-cut badge).
@@ -1533,8 +1572,10 @@ public class MainActivity extends Activity {
             item.setClipToPadding(false);
             ImageView icon = new ImageView(this);
             icon.setImageResource(icons[i]);
+            icon.setColorFilter(i == currentTab ? TAB_ACTIVE : SECONDARY);
+            icon.setScaleType(ImageView.ScaleType.CENTER);
             FrameLayout.LayoutParams iconLp =
-                    new FrameLayout.LayoutParams(dp(24), dp(24));
+                    new FrameLayout.LayoutParams(dp(26), dp(26));
             iconLp.gravity = Gravity.CENTER;
             iconWrap.addView(icon, iconLp);
             tabIconWraps[i] = iconWrap;
@@ -1547,17 +1588,19 @@ public class MainActivity extends Activity {
                 badgeLp.gravity = Gravity.TOP | Gravity.END;
                 // Centre of a 1-digit badge sits on the icon's top-right
                 // corner; wider pills grow leftwards, right edge fixed.
-                badgeLp.setMargins(0, -dp(2), dp(14), 0);
+                badgeLp.setMargins(0, -dp(2), dp(8), 0);
                 iconWrap.addView(tabBadge, badgeLp);
             }
             LinearLayout.LayoutParams iconWrapLp =
-                    new LinearLayout.LayoutParams(dp(56), dp(32));
+                    new LinearLayout.LayoutParams(dp(48), dp(30));
             iconWrapLp.gravity = Gravity.CENTER_HORIZONTAL;
             item.addView(iconWrap, iconWrapLp);
-            TextView text = label(names[i], 11, SECONDARY, false);
+            TextView text = label(names[i], 11,
+                    i == currentTab ? TAB_ACTIVE : SECONDARY, false);
             text.setGravity(Gravity.CENTER);
             text.setSingleLine(true);
-            text.setPadding(0, dp(2), 0, 0);
+            text.setIncludeFontPadding(false);
+            text.setPadding(0, dp(3), 0, 0);
             item.addView(text, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1573,11 +1616,18 @@ public class MainActivity extends Activity {
                     if (cur != null) cur.smoothScrollTo(0, 0);
                     return;
                 }
-                showTab(tab);
+                // Paint selection first, build/switch next frame:
+                // rebuilding 发现/我 synchronously made taps look dead.
+                for (int j = 0; j < 3; j++) {
+                    int c = j == tab ? TAB_ACTIVE : SECONDARY;
+                    if (tabIcons[j] != null) tabIcons[j].setColorFilter(c);
+                    if (tabLabels[j] != null) tabLabels[j].setTextColor(c);
+                }
+                v.post(() -> showTab(tab));
             });
             // No pressed-state background/animation on tab icons
             // (user request): selection shows by color only.
-            bar.addView(item, new LinearLayout.LayoutParams(0, dp(54), 1f));
+            bar.addView(item, new LinearLayout.LayoutParams(0, dp(58), 1f));
         }
         wrap.addView(bar);
         return wrap;
@@ -1613,20 +1663,25 @@ public class MainActivity extends Activity {
                 R.drawable.ic_tab_discover_outline,
                 R.drawable.ic_tab_me_outline};
         for (int i = 0; i < 3; i++) {
-            if (tabPages[i] == null) continue;
+            // 2.0.5: style every tab even when its page is not built
+            // yet -- the old continue left 发现/我 icons un-tinted
+            // (black vector) until first visit, invisible in dark mode.
+            if (tabPages[i] != null) {
             tabPages[i].setVisibility(i == tab ? View.VISIBLE : View.GONE);
             // No tab-switch animation: instant switch, selected by
             // colour only (same outline glyph).
             tabPages[i].animate().cancel();
             tabPages[i].setAlpha(1f);
             tabPages[i].setTranslationX(0f);
+            }
             int color = i == tab ? TAB_ACTIVE : SECONDARY;
             tabIcons[i].setImageResource(outline[i]);
             tabIcons[i].setColorFilter(color);
             if (tabIconWraps[i] != null) {
-                tabIconWraps[i].setBackground(i == tab
-                        ? rounded(CUSTOM_SOFT, 0, 999) : null);
+                // No floating pill (WeChat model): selection by colour.
+                tabIconWraps[i].setBackground(null);
             }
+            if (tabItems[i] != null) tabItems[i].setSelected(i == tab);
             tabLabels[i].setTextColor(color);
             tabLabels[i].setTypeface(Typeface.DEFAULT);
             if (tabLabels[i].getParent() instanceof View) {
@@ -2018,29 +2073,10 @@ public class MainActivity extends Activity {
         contactsList = new LinearLayout(this);
         contactsList.setOrientation(LinearLayout.VERTICAL);
         contactsList.setBackgroundColor(PAGE);
-        // Reserve a fixed gutter for the right index rail so its letters
-        // never overlay row values/chevrons (screenshot 1.9.7).
-        contactsList.setPadding(0, 0, dp(32), 0);
         scroll.addView(contactsList);
         body.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        // WeChat alphabet index rail (platform edition). Contents are
-        // rebuilt in refreshContacts(): building once here meant platforms
-        // added later never appeared in the rail.
-        LinearLayout rail = new LinearLayout(this);
-        rail.setOrientation(LinearLayout.VERTICAL);
-        rail.setGravity(Gravity.CENTER);
-        contactsRail = rail;
-        // Many platforms: the rail itself must scroll instead of
-        // overflowing past the tab bar on short/landscape screens.
-        ScrollView railScroll = new ScrollView(this);
-        railScroll.setVerticalScrollBarEnabled(false);
-        railScroll.addView(rail);
-        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
-                dp(32), ViewGroup.LayoutParams.MATCH_PARENT);
-        rlp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        body.addView(railScroll, rlp);
         page.addView(body, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         return page;
@@ -2230,36 +2266,6 @@ public class MainActivity extends Activity {
                         if (searchInput != null) searchInput.setText("");
                         refreshAll();
                     }));
-        }
-        rebuildContactsRail();
-    }
-
-    private void rebuildContactsRail() {
-        if (contactsRail == null) return;
-        contactsRail.removeAllViews();
-        for (int i = 0; i < PLATFORM_IDS.length; i++) {
-            boolean has = "muse".equals(PLATFORM_IDS[i])
-                    && searchQuery.isEmpty();
-            for (Account a : accounts) {
-                if (PLATFORM_IDS[i].equals(a.platform)
-                        && matchesFilter(a)) has = true;
-            }
-            if (!has) continue;
-            final String key = PLATFORM_IDS[i];
-            TextView t = label(PLATFORM_GLYPHS[i], 11, SECONDARY, true);
-            t.setGravity(Gravity.CENTER);
-            t.setMinWidth(dp(32));
-            t.setMinHeight(dp(40));
-            t.setPadding(dp(2), dp(4), dp(2), dp(4));
-            t.setBackground(pressedBg(PAGE, 8));
-            t.setContentDescription("跳转到" + PLATFORM_LABELS[i] + "分组");
-            t.setOnClickListener(v -> {
-                View header = contactGroupHeaders.get(key);
-                if (header != null && contactsScroll != null) {
-                    contactsScroll.smoothScrollTo(0, Math.max(0, header.getTop() - dp(8)));
-                }
-            });
-            contactsRail.addView(t);
         }
     }
 
@@ -5480,12 +5486,7 @@ public class MainActivity extends Activity {
         // Digit required, except explicit no-number verdicts from the
         // native parser （无限额度/已用尽/额度偏低 carry no digit and
         // were previously discarded as “unknown”).
-        boolean found = !label.isEmpty()
-                && (label.matches(".*\\d.*")
-                        || label.contains("无限额度")
-                        || label.contains("已用尽")
-                        || label.contains("额度偏低")
-                        || label.contains("额度充足"));
+        boolean found = QuotaProbe.isQuotaLabel(label);
         long now = System.currentTimeMillis();
         a.quotaAttemptAt = now;
         // 额度充足 placeholder must not overwrite a real percent:
@@ -5899,7 +5900,7 @@ public class MainActivity extends Activity {
 
     private void groupChatSend(List<Account> selected, String text,
                                boolean send) {
-        // 2.0.4 stability: never create/destroy every selected
+        // 2.0.5 stability: never create/destroy every selected
         // WebView at once (27 accounts = renderer OOM / 闪退).
         // Process sequentially, at most the live cap resident.
         liveCapOverride = Math.max(liveCapOverride,
