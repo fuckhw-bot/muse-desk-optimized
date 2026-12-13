@@ -622,6 +622,141 @@ public class PureLogicTest {
         check("native hark page fallback endpoint",
                 QuotaProbe.endpointsFor("hark")[0], "/api/billing/summary");
 
+        // ---- quota P1 fixes: freshness / placeholder / scope ----
+        check("placeholder detected",
+                QuotaProbe.isPlaceholder("额度充足")
+                        && !QuotaProbe.isPlaceholder("剩余 40%"), true);
+        check("real percent detected",
+                QuotaProbe.hasRealPercent("剩余 40%（已用 60%）")
+                        && !QuotaProbe.hasRealPercent("额度充足"), true);
+        check("placeholder never overwrites real percent",
+                QuotaProbe.placeholderWouldOverwrite(
+                        "剩余 40%", "额度充足"), true);
+        check("placeholder may replace placeholder",
+                QuotaProbe.placeholderWouldOverwrite(
+                        "额度充足", "额度充足"), false);
+        check("remote empty never wipes local",
+                QuotaProbe.remoteShouldApply("剩余 40%", 1000,
+                        "", 2000, 3000), false);
+        check("remote placeholder never overwrites real",
+                QuotaProbe.remoteShouldApply("剩余 40%", 1000,
+                        "额度充足", 2000, 3000), false);
+        check("remote newer real applies",
+                QuotaProbe.remoteShouldApply("剩余 40%", 1000,
+                        "剩余 30%", 2000, 3000), true);
+        check("remote older dropped",
+                QuotaProbe.remoteShouldApply("剩余 40%", 2000,
+                        "剩余 30%", 1000, 3000), false);
+        check("remote future dropped",
+                QuotaProbe.remoteShouldApply("", 0,
+                        "剩余 30%", 3000 + 11 * 60_000L, 3000), false);
+        check("subtitle unchecked label expired",
+                QuotaProbe.subtitle("剩余 40%", "", QuotaProbe.OK,
+                        0, 5000).contains("已过期"), true);
+        check("subtitle quota only despite login reason",
+                QuotaProbe.subtitle("剩余 40%", "",
+                        QuotaProbe.NOT_LOGGED_IN, 4000, 5000),
+                "剩余 40%");
+        check("cookie merge entry domain wins",
+                NativeQuota.mergeCookieHeaders(
+                        "session=entry; a=1", "session=meta; b=2"),
+                "session=entry; a=1; b=2");
+        check("cookie names no values",
+                NativeQuota.cookieNames("session=secret; a=1")
+                        .toString(), "[session, a]");
+        check("muse allowed auth domains",
+                SessionSync.extraDomains("muse").contains(".meta.ai")
+                        && SessionSync.extraDomains("muse")
+                                .contains(".facebook.com")
+                        && SessionSync.extraDomains("muse")
+                                .contains(".apple.com")
+                        && SessionSync.extraDomains("metaai")
+                                .contains(".meta.ai"), true);
+        check("muse parse usage scope only percent outside ignored",
+                NativeQuota.parseMuseSubscriptionRsc(
+                        "1:{\"subscription\":{\"percentUsed\":99,"
+                                + "\"usage\":{\"state\":\"ACTIVE\"}}}")
+                        , "额度充足");
+        check("muse parse no usage no label",
+                NativeQuota.parseMuseSubscriptionRsc(
+                        "1:{\"subscription\":{\"percentUsed\":10}}"),
+                "");
+        check("muse parse state outside usage ignored",
+                NativeQuota.parseMuseSubscriptionRsc(
+                        "1:{\"state\":\"UNLIMITED\",\"subscription\":"
+                                + "{\"usage\":{\"percentUsed\":25}}}"),
+                "剩余 75%（已用 25%）");
+        check("muse parse percent clamp over 100",
+                NativeQuota.parseMuseSubscriptionRsc(
+                        "1:{\"subscription\":{\"usage\":"
+                                + "{\"percentUsed\":137}}}"),
+                "剩余 0%（已用 100%）");
+        String topupRow = NativeQuota.parseMuseSubscriptionRsc(
+                "1:{\"subscription\":{\"usage\":{\"percentUsed\":50},"
+                        + "\"topupRowValueLabel\":\"$3.00 left\"}}");
+        check("muse topupRowValueLabel",
+                topupRow.startsWith("剩余 50%")
+                        && topupRow.contains("附加 $3.00 left"), true);
+        check("auth ok strict true",
+                NativeQuota.museAuthOk("{\"ok\":true}"), true);
+        check("auth ok strict nested false",
+                NativeQuota.museAuthOk(
+                        "{\"ok\":false,\"x\":{\"ok\":true}}"), false);
+        check("auth ok strict quoted text",
+                NativeQuota.museAuthOk(
+                        "{\"msg\":\"\\\"ok\\\":true\"}"), false);
+        check("hark session strict user",
+                NativeQuota.harkSessionLoggedIn(
+                        "{\"user\":{\"id\":\"1\"}}"), true);
+        check("hark session strict null user",
+                NativeQuota.harkSessionLoggedIn("{\"user\":null}"),
+                false);
+        check("hark session strict nested only",
+                NativeQuota.harkSessionLoggedIn(
+                        "{\"data\":{\"user\":{\"id\":\"1\"}}}"),
+                false);
+        check("redirect strip cookie cross host",
+                NativeQuota.stripCookieOnRedirect(
+                        "https://muse.ai/", "https://meta.com/"),
+                true);
+        check("redirect keep cookie same host",
+                NativeQuota.stripCookieOnRedirect(
+                        "https://muse.ai/a", "https://muse.ai/b"),
+                false);
+        check("redirect strip cookie downgrade",
+                NativeQuota.stripCookieOnRedirect(
+                        "https://muse.ai/", "http://muse.ai/"),
+                true);
+        check("redirect statuses",
+                NativeQuota.isRedirectStatus(302)
+                        && NativeQuota.isRedirectStatus(307)
+                        && !NativeQuota.isRedirectStatus(403), true);
+        NativeQuota.clearCachedActionId();
+        NativeQuota.noteActionResult("discovered-id", "");
+        check("action id not cached on failure",
+                NativeQuota.cachedActionId(), null);
+        NativeQuota.noteActionResult("discovered-id", "剩余 40%");
+        check("action id cached after verified success",
+                NativeQuota.cachedActionId(), "discovered-id");
+        NativeQuota.noteActionResult("other-id", "");
+        check("action id other failure keeps cache",
+                NativeQuota.cachedActionId(), "discovered-id");
+        NativeQuota.noteActionResult("discovered-id", "");
+        check("action id invalidated on failure",
+                NativeQuota.cachedActionId(), null);
+        NativeQuota.noteActionResult(
+                NativeQuota.DEFAULT_MUSE_SUB_ACTION_ID, "剩余 40%");
+        check("default action id never cached",
+                NativeQuota.cachedActionId(), null);
+        String probe = QuotaProbe.probeScript("muse");
+        check("probe always muse action post root",
+                probe.contains("fetch('/',{method:'POST'")
+                        && probe.contains("includeAgreement")
+                        && !probe.contains("payloads.length===0")
+                        && probe.contains(
+                                "delete window.__aiproQuotaActionId")
+                        && probe.contains("topupRowValueLabel"), true);
+
         // ---- 1.8.9 QA regressions ----
         check("zoom below range steps in", Features18.zoomStep(0, 1), 75);
         check("zoom below range down stays", Features18.zoomStep(60, -1), 75);

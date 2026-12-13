@@ -52,6 +52,8 @@ final class NativeQuota {
         boolean unauthenticated;
         String detail = "";
         int okCount;
+        int actionStatus;
+        String finalUrl = "";
     }
 
     /**
@@ -64,6 +66,27 @@ final class NativeQuota {
     static final String DEFAULT_MUSE_SUB_ACTION_ID =
             "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
     private static volatile String discoveredActionId;
+
+    static String cachedActionId() { return discoveredActionId; }
+
+    /**
+     * Cache a discovered action id ONLY after it produced a verified
+     * quota label; a failed id (403 / no signal) invalidates any
+     * cached copy so the next check rediscovers instead of replaying
+     * a dead id forever. The built-in default is never cached.
+     */
+    static void noteActionResult(String actionId, String label) {
+        if (actionId == null || actionId.isEmpty()) return;
+        if (label != null && !label.isEmpty()) {
+            if (!DEFAULT_MUSE_SUB_ACTION_ID.equals(actionId)) {
+                discoveredActionId = actionId;
+            }
+        } else if (actionId.equals(discoveredActionId)) {
+            discoveredActionId = null;
+        }
+    }
+
+    static void clearCachedActionId() { discoveredActionId = null; }
 
     /**
      * Protocol UA, identical to 叠号 CHROME_UA. The WebView's mobile
@@ -117,9 +140,12 @@ final class NativeQuota {
     // ------------------------------------------------------------ cookies
 
     /**
-     * Merge CookieManager headers (e.g. app.hark.com + hark.com) into
-     * one Cookie header; first value per name wins. Returns "" when
-     * nothing usable. Values are never logged.
+     * Merge CookieManager headers into one Cookie header; first
+     * value per name wins, so callers MUST pass the entry domain
+     * first (muse.ai before meta.com/meta.ai, app.hark.com
+     * before hark.com): the entry domain's cookie wins a same-name
+     * clash against an auth-domain cookie. Returns "" when nothing
+     * usable. Values are never logged.
      */
     static String mergeCookieHeaders(String... headers) {
         LinkedHashMap<String, String> byName = new LinkedHashMap<>();
@@ -145,6 +171,19 @@ final class NativeQuota {
             sb.append(e.getKey()).append('=').append(e.getValue());
         }
         return sb.toString();
+    }
+
+    /** Cookie NAMES only (diagnostics copy must never carry values). */
+    static List<String> cookieNames(String header) {
+        List<String> out = new ArrayList<>();
+        if (header == null) return out;
+        for (String pair : header.split(";")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String name = pair.substring(0, eq).trim();
+            if (!name.isEmpty() && !out.contains(name)) out.add(name);
+        }
+        return out;
     }
 
     static int cookieCount(String header) {
@@ -264,7 +303,8 @@ final class NativeQuota {
                     + "|poolResetsAt)\"\\s*[:=]\\s*\"?([^\"},\\]]+)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern TOPUP_LABEL_RE = Pattern.compile(
-            "\"topupLabel\"\\s*[:=]\\s*\"([^\"]{2,60})\"",
+            "\"(?:topupLabel|topupRowValueLabel|topup_row_value_label)\""
+                    + "\\s*[:=]\\s*\"([^\"]{1,60})\"",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern TOPUP_OBJ_RE = Pattern.compile(
             "\"topup\"\\s*:\\s*(?:\"([^\"]{2,60})\""
@@ -272,18 +312,66 @@ final class NativeQuota {
                     + "\\s*:\\s*\"?([^\"},]+))",
             Pattern.CASE_INSENSITIVE);
 
-    /** Parse Muse RSC / payload text into a quota label, or "". */
+    /**
+     * Balanced {...} body for "key":{...} (string/escape aware), or
+     * null. RSC flight text may escape quotes (\\"usage\\":{...});
+     * callers retry on an unescaped copy when the raw scan misses.
+     */
+    static String jsonObjectBody(String text, String key) {
+        if (text == null) return null;
+        Matcher m = Pattern.compile(
+                "\"" + Pattern.quote(key) + "\"\\s*:\\s*\\{",
+                Pattern.CASE_INSENSITIVE).matcher(text);
+        while (m.find()) {
+            int start = m.end();
+            int depth = 1;
+            boolean inStr = false;
+            boolean esc = false;
+            for (int i = start; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (esc) { esc = false; continue; }
+                if (c == '\\' && inStr) { esc = true; continue; }
+                if (c == '"') { inStr = !inStr; continue; }
+                if (inStr) continue;
+                if (c == '{') depth++;
+                else if (c == '}') {
+                    depth--;
+                    if (depth == 0) return text.substring(start, i);
+                }
+            }
+            return text.substring(start);
+        }
+        return null;
+    }
+
+    /**
+     * Parse Muse RSC / payload text into a quota label, or "".
+     * Scope is the subscription.usage object ONLY for percent /
+     * state / status / row label / reset: a percentUsed or state
+     * elsewhere in the flight payload (other rows, agreement,
+     * topup) must never be read as the usage quota. Topup fields
+     * live on the subscription object beside usage, so topup is
+     * scoped to subscription (never the whole payload either).
+     * No usage object = no label (no whole-text fallback).
+     */
     static String parseMuseSubscriptionRsc(String text) {
         if (text == null || text.isEmpty()) return "";
-        // Prefer the subscription usage object when present so an
-        // unrelated percentUsed elsewhere cannot win.
-        int sub = text.indexOf("\"subscription\"");
-        String scope = sub >= 0
-                ? text.substring(sub, Math.min(text.length(), sub + 4000))
-                : text;
-        String label = parsePercentScope(scope);
+        String label = parseMuseScoped(text);
         if (!label.isEmpty()) return label;
-        return scope == text ? "" : parsePercentScope(text);
+        if (text.contains("\\\"")) {
+            return parseMuseScoped(text.replace("\\\"", "\""));
+        }
+        return "";
+    }
+
+    private static String parseMuseScoped(String text) {
+        String subscription = jsonObjectBody(text, "subscription");
+        String usage = subscription != null
+                ? jsonObjectBody(subscription, "usage")
+                : jsonObjectBody(text, "usage");
+        if (usage == null) return "";
+        String topupScope = subscription != null ? subscription : usage;
+        return parsePercentScope(usage, topupScope);
     }
 
     private static final Pattern USAGE_VALUE_LABEL_RE = Pattern.compile(
@@ -302,7 +390,8 @@ final class NativeQuota {
             "\"(?:topupTotal|topup_total)\"\\s*:\\s*([\\d.]+)",
             Pattern.CASE_INSENSITIVE);
 
-    private static String parsePercentScope(String text) {
+    private static String parsePercentScope(String text,
+                                            String topupScope) {
         // 叠号 map_muse_subscription_value: a usage object can carry
         // no percentUsed at all (UNLIMITED / DEPLETED / label-only);
         // our parser returned "" for those, i.e. “额度未知” forever.
@@ -316,17 +405,17 @@ final class NativeQuota {
                 ? status.group(1).toUpperCase(Locale.ROOT) : "";
         Matcher m = PERCENT_USED_RE.matcher(text);
         String topup = "";
-        Matcher t = TOPUP_LABEL_RE.matcher(text);
+        Matcher t = TOPUP_LABEL_RE.matcher(topupScope);
         if (t.find()) {
             topup = t.group(1);
         } else {
-            Matcher o = TOPUP_OBJ_RE.matcher(text);
+            Matcher o = TOPUP_OBJ_RE.matcher(topupScope);
             if (o.find()) topup = o.group(1) != null ? o.group(1) : o.group(2);
         }
         if (topup == null || topup.trim().isEmpty()) {
             // Numeric topupBalance/topupTotal (叠号 shape): no label.
-            Matcher bal = TOPUP_BALANCE_RE.matcher(text);
-            Matcher tot = TOPUP_TOTAL_RE.matcher(text);
+            Matcher bal = TOPUP_BALANCE_RE.matcher(topupScope);
+            Matcher tot = TOPUP_TOTAL_RE.matcher(topupScope);
             if (bal.find() && tot.find()) {
                 try {
                     double b = Double.parseDouble(bal.group(1));
@@ -352,7 +441,9 @@ final class NativeQuota {
             } catch (Exception e) {
                 return "";
             }
-            if (used < 0 || used > 100) return "";
+            // percentUsed can exceed 100 (overage / topup burn):
+            // clamp to exhausted instead of discarding the signal.
+            used = Math.max(0, Math.min(100, used));
             long left = Math.max(0, Math.min(100, Math.round(100 - used)));
             StringBuilder sb = new StringBuilder("剩余 ").append(left)
                     .append("%（已用 ").append(Math.round(used)).append("%）");
@@ -554,13 +645,119 @@ final class NativeQuota {
                 c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE));
     }
 
+    // ------------------------------------------------- strict auth JSON
+
+    /**
+     * Raw value of a TOP-LEVEL key in a JSON object body, or null.
+     * Strict: the body must be one JSON object; nested keys and
+     * string contents never match (the old contains("\"ok\":true")
+     * accepted {"ok":false,"x":{"ok":true}} and quoted text).
+     */
+    static String topLevelJsonValue(String body, String key) {
+        if (body == null) return null;
+        String t = body.trim();
+        if (!t.startsWith("{") || !t.endsWith("}")) return null;
+        int i = 1;
+        int n = t.length();
+        while (i < n) {
+            while (i < n && (Character.isWhitespace(t.charAt(i))
+                    || t.charAt(i) == ',')) i++;
+            if (i >= n || t.charAt(i) == '}') break;
+            if (t.charAt(i) != '"') return null;
+            int keyStart = ++i;
+            StringBuilder k = new StringBuilder();
+            boolean closed = false;
+            while (i < n) {
+                char c = t.charAt(i);
+                if (c == '\\' && i + 1 < n) {
+                    k.append(t.charAt(i + 1));
+                    i += 2;
+                    continue;
+                }
+                if (c == '"') { closed = true; i++; break; }
+                k.append(c);
+                i++;
+            }
+            if (!closed) return null;
+            while (i < n && Character.isWhitespace(t.charAt(i))) i++;
+            if (i >= n || t.charAt(i) != ':') return null;
+            i++;
+            while (i < n && Character.isWhitespace(t.charAt(i))) i++;
+            int valueStart = i;
+            int depth = 0;
+            boolean inStr = false;
+            boolean esc = false;
+            while (i < n) {
+                char c = t.charAt(i);
+                if (esc) { esc = false; i++; continue; }
+                if (c == '\\' && inStr) { esc = true; i++; continue; }
+                if (c == '"') { inStr = !inStr; i++; continue; }
+                if (!inStr) {
+                    if (c == '{' || c == '[') depth++;
+                    else if (c == '}' || c == ']') {
+                        if (depth == 0) break;
+                        depth--;
+                    } else if (c == ',' && depth == 0) break;
+                }
+                i++;
+            }
+            if (k.toString().equals(key)) {
+                return t.substring(valueStart, i).trim();
+            }
+        }
+        return null;
+    }
+
+    /** Muse /api/auth/check: top-level {"ok":true} only. */
+    static boolean museAuthOk(String body) {
+        return "true".equals(topLevelJsonValue(body, "ok"));
+    }
+
+    /** Hark get-session: top-level user/session object, non-null. */
+    static boolean harkSessionLoggedIn(String body) {
+        String user = topLevelJsonValue(body, "user");
+        if (user != null && user.startsWith("{")
+                && user.length() > 2) return true;
+        String session = topLevelJsonValue(body, "session");
+        return session != null && session.startsWith("{")
+                && session.length() > 2;
+    }
+
     // ------------------------------------------------------------ HTTP
 
     private static final class Response {
         int status;
         String text = "";
+        String finalUrl = "";
     }
 
+    /** Cookie must not cross hosts (or https->http) on redirect. */
+    static boolean stripCookieOnRedirect(String fromUrl, String toUrl) {
+        try {
+            URL from = new URL(fromUrl);
+            URL to = new URL(toUrl);
+            if (!from.getHost().equalsIgnoreCase(to.getHost())) {
+                return true;
+            }
+            return "https".equalsIgnoreCase(from.getProtocol())
+                    && !"https".equalsIgnoreCase(to.getProtocol());
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    static boolean isRedirectStatus(int status) {
+        return status == 301 || status == 302 || status == 303
+                || status == 307 || status == 308;
+    }
+
+    /**
+     * Protocol request with MANUAL redirect handling (max 3):
+     * HttpURLConnection auto-follow would replay the Cookie header
+     * to whatever host the redirect names. Cross-host (or
+     * https->http) hops strip Cookie + next-action; the final
+     * host/path is recorded in endpoints diagnostics.
+     */
     private static Response request(Result out, String url, String method,
                                     String cookieHeader, String userAgent,
                                     Map<String, String> headers,
@@ -574,61 +771,114 @@ final class NativeQuota {
                 path = url.split("\\?")[0];
             }
         }
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod(method);
-            conn.setConnectTimeout(8_000);
-            conn.setReadTimeout(10_000);
-            conn.setInstanceFollowRedirects(true);
-            if (userAgent != null && !userAgent.isEmpty()) {
-                conn.setRequestProperty("User-Agent", userAgent);
-            }
-            if (cookieHeader != null && !cookieHeader.isEmpty()) {
-                conn.setRequestProperty("Cookie", cookieHeader);
-            }
-            if (headers != null) {
-                for (Map.Entry<String, String> e : headers.entrySet()) {
+        String currentUrl = url;
+        String currentMethod = method;
+        String currentBody = body;
+        String currentCookie = cookieHeader;
+        Map<String, String> currentHeaders = headers == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(headers);
+        StringBuilder chain = new StringBuilder(path);
+        for (int hop = 0; hop <= 3; hop++) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection)
+                        new URL(currentUrl).openConnection();
+                conn.setRequestMethod(currentMethod);
+                conn.setConnectTimeout(8_000);
+                conn.setReadTimeout(10_000);
+                conn.setInstanceFollowRedirects(false);
+                if (userAgent != null && !userAgent.isEmpty()) {
+                    conn.setRequestProperty("User-Agent", userAgent);
+                }
+                if (currentCookie != null && !currentCookie.isEmpty()) {
+                    conn.setRequestProperty("Cookie", currentCookie);
+                }
+                for (Map.Entry<String, String> e
+                        : currentHeaders.entrySet()) {
                     conn.setRequestProperty(e.getKey(), e.getValue());
                 }
-            }
-            if (body != null) {
-                conn.setDoOutput(true);
-                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-                conn.setRequestProperty("Content-Length",
-                        String.valueOf(bytes.length));
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(bytes);
-                }
-            }
-            r.status = conn.getResponseCode();
-            out.endpoints.add(path + ":" + r.status);
-            if (r.status >= 200 && r.status < 300) {
-                out.okCount++;
-                InputStream in = conn.getInputStream();
-                StringBuilder sb = new StringBuilder();
-                try (BufferedReader br = new BufferedReader(
-                        new InputStreamReader(in, StandardCharsets.UTF_8))) {
-                    char[] buf = new char[8192];
-                    int n;
-                    while ((n = br.read(buf)) > 0 && sb.length() < 2_000_000) {
-                        sb.append(buf, 0, Math.min(n,
-                                2_000_000 - sb.length()));
+                if (currentBody != null) {
+                    conn.setDoOutput(true);
+                    byte[] bytes =
+                            currentBody.getBytes(StandardCharsets.UTF_8);
+                    conn.setRequestProperty("Content-Length",
+                            String.valueOf(bytes.length));
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(bytes);
                     }
                 }
-                r.text = sb.toString();
+                r.status = conn.getResponseCode();
+                r.finalUrl = currentUrl;
+                String location = conn.getHeaderField("Location");
+                if (isRedirectStatus(r.status) && location != null
+                        && !location.isEmpty() && hop < 3) {
+                    String next = new URL(new URL(currentUrl), location)
+                            .toString();
+                    boolean strip = stripCookieOnRedirect(
+                            currentUrl, next);
+                    if (strip) {
+                        currentCookie = "";
+                        currentHeaders.remove("next-action");
+                        currentHeaders.remove("Next-Action");
+                    }
+                    if (r.status == 301 || r.status == 302
+                            || r.status == 303) {
+                        if (!"GET".equals(currentMethod)
+                                && !"HEAD".equals(currentMethod)) {
+                            currentMethod = "GET";
+                            currentBody = null;
+                            currentHeaders.remove("Content-Type");
+                        }
+                    }
+                    try {
+                        URL u = new URL(next);
+                        chain.append(":").append(r.status)
+                                .append("->").append(u.getHost())
+                                .append(u.getPath());
+                    } catch (Exception ignored) {
+                        chain.append(":").append(r.status).append("->?");
+                    }
+                    currentUrl = next;
+                    continue;
+                }
+                out.endpoints.add(chain + ":" + r.status);
+                out.finalUrl = r.finalUrl;
+                if (r.status >= 200 && r.status < 300) {
+                    out.okCount++;
+                    InputStream in = conn.getInputStream();
+                    StringBuilder sb = new StringBuilder();
+                    try (BufferedReader br = new BufferedReader(
+                            new InputStreamReader(in,
+                                    StandardCharsets.UTF_8))) {
+                        char[] buf = new char[8192];
+                        int n;
+                        while ((n = br.read(buf)) > 0
+                                && sb.length() < 2_000_000) {
+                            sb.append(buf, 0, Math.min(n,
+                                    2_000_000 - sb.length()));
+                        }
+                    }
+                    r.text = sb.toString();
+                }
+                return r;
+            } catch (Exception e) {
+                out.endpoints.add(chain + ":err");
+                r.status = 0;
+                r.finalUrl = currentUrl;
+                out.finalUrl = currentUrl;
+                return r;
+            } finally {
+                if (conn != null) conn.disconnect();
             }
-        } catch (Exception e) {
-            out.endpoints.add(path + ":err");
-            r.status = 0;
-        } finally {
-            if (conn != null) conn.disconnect();
         }
+        out.endpoints.add(chain + ":redirect-loop");
         return r;
     }
 
+    /** 401 = not logged in. 403 is WAF / stale action id: callers
+     *  fall through to discovery / page probe, never "未登录". */
     private static boolean isUnauth(int status) {
-        return status == 401 || status == 403;
+        return status == 401;
     }
 
     /**
@@ -667,13 +917,13 @@ final class NativeQuota {
         Map<String, String> json = harkHeaders();
         Response session = request(out, origin + "/api/auth/get-session",
                 "GET", cookie, ua, json, null, null);
-        String body = session.text.trim();
-        // 叠号 check_session: 200 is not enough — body must carry a
-        // user or session object; "null"/empty/other JSON = no login.
-        boolean loggedIn = body.contains("\"user\"")
-                || body.contains("\"session\"");
+        // Strict top-level user/session object (叠号 check_session):
+        // "null" / {"user":null} / quoted "user" text = no login.
+        // A 403 here is WAF, not proof of logout: fall through to
+        // billing, whose own 401/label decides.
         if (isUnauth(session.status)
-                || (session.status == 200 && !loggedIn)) {
+                || (session.status >= 200 && session.status < 300
+                        && !harkSessionLoggedIn(session.text))) {
             out.unauthenticated = true;
             out.detail = "原生接口未登录";
             return;
@@ -690,7 +940,9 @@ final class NativeQuota {
                 ? "原生接口无额度信号" : "原生接口（Cookie 直连）";
     }
 
-    /** POST the subscription server action (叠号 post_muse_sub_action). */
+    /** POST the subscription server action (叠号 post_muse_sub_action).
+     *  Records out.actionStatus; 403/404/405 mean stale action id or
+     *  WAF and fall through to chunk discovery in fetchMuse. */
     private static String postMuseSubAction(Result out, String cookie,
                                             String ua, String actionId) {
         Map<String, String> headers = museHeaders();
@@ -700,31 +952,40 @@ final class NativeQuota {
         Response res = request(out, originFor("muse") + "/", "POST",
                 cookie, ua, headers, "[{\"includeAgreement\":true}]",
                 "next-action");
+        out.actionStatus = res.status;
         if (isUnauth(res.status)) {
             out.unauthenticated = true;
+            noteActionResult(actionId, "");
             return "";
         }
-        if (res.status < 200 || res.status >= 300) return "";
-        return parseMuseSubscriptionRsc(res.text);
+        String label = res.status >= 200 && res.status < 300
+                ? parseMuseSubscriptionRsc(res.text) : "";
+        // Cache only on verified success; failure invalidates cache.
+        noteActionResult(actionId, label);
+        return label;
     }
 
     private static void fetchMuse(Result out, String cookie, String ua) {
         String origin = originFor("muse");
-        // 叠号 auth_check first: POST /api/auth/check {} -> {ok:true}.
+        // 叠号 auth_check first: POST /api/auth/check {} -> {ok:true}
+        // (strict top-level parse). 401 or a 2xx non-ok body = not
+        // logged in; 403/other = WAF/transient, keep going: the
+        // action POST + discovery below get their own verdict.
         Map<String, String> jsonHeaders = museHeaders();
         jsonHeaders.put("Content-Type", "application/json");
         Response auth = request(out, origin + "/api/auth/check", "POST",
                 cookie, ua, jsonHeaders, "{}", null);
         if (isUnauth(auth.status)
                 || (auth.status >= 200 && auth.status < 300
-                        && !auth.text.contains("\"ok\":true")
-                        && !auth.text.contains("\"ok\": true"))) {
+                        && !museAuthOk(auth.text))) {
             out.unauthenticated = true;
             out.detail = "原生接口未登录";
             return;
         }
-        // Known action id first (cached discovery wins over default);
-        // homepage chunk discovery only when that stops working.
+        // Known action id first (verified cached discovery wins over
+        // default); homepage chunk discovery when that stops working
+        // — including a 403 action response (stale id / WAF), which
+        // previously short-circuited as "未登录" with no discovery.
         String actionId = discoveredActionId != null
                 ? discoveredActionId : DEFAULT_MUSE_SUB_ACTION_ID;
         out.actionFound = true;
@@ -738,7 +999,8 @@ final class NativeQuota {
         Response home = request(out, origin + "/", "GET", cookie, ua,
                 html, null, null);
         if (home.text.isEmpty()) {
-            out.detail = "原生接口未取到首页";
+            out.detail = "原生接口未取到首页（action "
+                    + out.actionStatus + "）";
             return;
         }
         List<String> chunks =
@@ -754,14 +1016,19 @@ final class NativeQuota {
         }
         out.actionFound = freshId != null;
         if (freshId == null) {
-            out.detail = "原生接口未找到订阅 action";
+            out.detail = "原生接口未找到订阅 action（action "
+                    + out.actionStatus + "）";
             return;
         }
         if (!freshId.equals(actionId)) {
-            discoveredActionId = freshId;
+            // Not cached yet: postMuseSubAction caches it only if
+            // this POST returns a verified quota label.
             out.label = postMuseSubAction(out, cookie, ua, freshId);
         }
         out.detail = out.label.isEmpty()
-                ? "原生接口无额度信号" : "原生接口（Cookie 直连）";
+                ? (out.unauthenticated ? "原生接口未登录"
+                        : "原生接口无额度信号（action "
+                                + out.actionStatus + "）")
+                : "原生接口（Cookie 直连）";
     }
 }

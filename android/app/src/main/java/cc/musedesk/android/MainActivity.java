@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.0.1";
+    private static final String APP_VERSION = "2.0.2";
 
     static final class Account {
         String id;
@@ -189,7 +189,9 @@ public class MainActivity extends Activity {
         boolean identityFetched;       // auto name/avatar fetched once after 1st login
         String quotaText = "";         // in-page quota signal, "" = unknown (never fabricated)
         String quotaResetText = "";
-        long quotaCheckedAt;
+        long quotaCheckedAt;   // last SUCCESSFUL quota check only
+        long quotaAttemptAt;   // last attempt (success or failure);
+                               // failure must not refresh freshness
         // 1.9.0 quota diagnostics: why the last probe did/didn't find
         // a label (QuotaProbe reason/source codes) + probe counts.
         String quotaReason = "";
@@ -845,6 +847,7 @@ public class MainActivity extends Activity {
         b.setMinHeight(dp(48));
         b.setIncludeFontPadding(false);
         b.setLetterSpacing(0f);
+        b.setGravity(Gravity.CENTER);
         b.setElevation(0f);
         b.setStateListAnimator(null); // no Material lift over the flat chip
         b.setBackground(pressedBg(CHIP, 8));
@@ -898,11 +901,16 @@ public class MainActivity extends Activity {
         bar.setMinimumHeight(dp(56));
         TextView t = label(title, 17, INK, true);
         t.setContentDescription(title);
-        t.setPadding(dp(16), 0, dp(16), 0);
+        // Full-width with symmetric side padding: title stays at
+        // the true screen centre whether or not the + is present.
+        t.setPadding(dp(64), 0, dp(64), 0);
         t.setMinHeight(dp(48));
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         t.setGravity(Gravity.CENTER);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.gravity = Gravity.CENTER;
         bar.addView(t, tlp);
         if (withPlus) {
@@ -952,6 +960,7 @@ public class MainActivity extends Activity {
         });
         searchInput.setBackgroundColor(Color.TRANSPARENT);
         searchInput.setPadding(dp(8), 0, dp(4), 0);
+        searchInput.setGravity(Gravity.CENTER_VERTICAL);
         searchInput.setIncludeFontPadding(false);
         searchInput.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
@@ -1388,6 +1397,9 @@ public class MainActivity extends Activity {
         try {
             CookieManager cm = cookieManagerFor(a);
             cm.flush();
+            // Entry domain FIRST: merge is first-wins per name, so
+            // muse.ai cookies beat same-name meta.com/meta.ai auth
+            // cookies (and app.hark.com beats hark.com).
             return "hark".equals(a.platform)
                     ? NativeQuota.mergeCookieHeaders(
                             cm.getCookie("https://app.hark.com/"),
@@ -1397,25 +1409,74 @@ public class MainActivity extends Activity {
                             cm.getCookie("https://www.muse.ai/"),
                             cm.getCookie("https://meta.com/"),
                             cm.getCookie("https://www.meta.com/"),
-                            cm.getCookie("https://meta.ai/"));
+                            cm.getCookie("https://meta.ai/"),
+                            cm.getCookie("https://www.meta.ai/"));
         } catch (Exception e) {
             return "";
         }
     }
 
     private boolean nativeQuotaRetryScheduled;
+    private boolean cacheSizeRevealed;
+    private String cacheSizeText = "";
 
-    /** Background native quota for all muse/hark accounts, sequential. */
+    /**
+     * Shared native-result application: label wins; failure falls
+     * back to the in-page same-origin fetch probe when this
+     * account has a live view on its platform host (active or
+     * background keepalive view), else records the failure verdict
+     * (attempt only — freshness untouched). Shared-profile devices
+     * only ever probe the ACTIVE account's page/session.
+     */
+    private void applyNativeQuotaResult(Account a,
+                                        NativeQuota.Result res) {
+        String detail = res.detail
+                + (res.endpoints.isEmpty() ? ""
+                        : " · 已试 " + String.join(" ", res.endpoints));
+        if (!res.label.isEmpty()) {
+            quotaNativeDetail.remove(a.id);
+            applyQuotaResult(a, res.label, QuotaProbe.OK,
+                    "native", detail);
+            return;
+        }
+        WebView live = liveViews.get(a.id);
+        boolean canProbePage = live != null
+                && (multiProfile || a.id.equals(activeId))
+                && !isLoginUrl(a, live.getUrl())
+                && onAccountHost(a);
+        if (canProbePage) {
+            quotaNativeDetail.put(a.id, detail);
+            live.evaluateJavascript(
+                    QuotaProbe.probeScript(a.platform), null);
+        } else if (res.unauthenticated) {
+            applyQuotaResult(a, "", QuotaProbe.NOT_LOGGED_IN,
+                    "", detail);
+        } else {
+            applyQuotaResult(a, "", QuotaProbe.NO_SIGNAL, "", detail);
+        }
+    }
+
+    /** Background native quota for all muse/hark accounts, sequential.
+     *  Shared-profile (no MULTI_PROFILE): every account reads the
+     *  SAME cookie store, so only the active account is checked —
+     *  applying that one header to all accounts would stamp one
+     *  account's quota onto every row. */
     private void refreshAllNativeQuota() {
         if (!activityAlive()) return;
         long now = System.currentTimeMillis();
         java.util.List<Account> targets = new java.util.ArrayList<>();
         for (Account a : accounts) {
             if (!NativeQuota.supports(a.platform)) continue;
+            if (!multiProfile && !a.id.equals(activeId)) continue;
             Long last = lastQuotaCheckAt.get(a.id);
             if (last != null && now - last < 900_000) continue;
-            if (nativeQuotaInFlight.contains(a.id)) continue;
+            // Register in-flight NOW (UI thread): overlapping sweeps
+            // / manual refresh must not double-fetch the same account.
+            if (!nativeQuotaInFlight.add(a.id)) continue;
             lastQuotaCheckAt.put(a.id, now - 900_000 + 120_000);
+            // Sweep has its own 125s retry below; per-account retry
+            // would double-fetch every failing account.
+            quotaAttempts.put(a.id, QuotaProbe.MAX_ATTEMPTS - 1);
             targets.add(a);
         }
         if (targets.isEmpty()) return;
@@ -1427,38 +1488,38 @@ public class MainActivity extends Activity {
         }
         new Thread(() -> {
             boolean anyFailure = false;
-            for (Account a : targets) {
-                if (!activityAlive()) return;
+            for (int i = 0; i < targets.size(); i++) {
+                Account a = targets.get(i);
+                if (!activityAlive()) {
+                    for (int j = i; j < targets.size(); j++) {
+                        nativeQuotaInFlight.remove(targets.get(j).id);
+                    }
+                    return;
+                }
                 String header = headers.getOrDefault(a.id, "");
+                NativeQuota.Result res;
                 if (header.isEmpty()) {
                     anyFailure = true;
-                    continue; // no login cookie in this profile (yet)
+                    res = new NativeQuota.Result();
+                    res.unauthenticated = true;
+                    res.detail = "原生接口无 Cookie（未登录）";
+                } else {
+                    res = NativeQuota.fetch(a.platform, header, null);
+                    if (res.label.isEmpty()) anyFailure = true;
                 }
-                NativeQuota.Result res =
-                        NativeQuota.fetch(a.platform, header, null);
-                if (res.label.isEmpty()) anyFailure = true;
+                final NativeQuota.Result result = res;
                 uiHandler.post(() -> {
-                    if (!activityAlive() || findAccount(a.id) == null) return;
-                    String detail = res.detail
-                            + (res.endpoints.isEmpty() ? ""
-                                    : " · 已试 " + String.join(" ",
-                                            res.endpoints));
-                    if (!res.label.isEmpty()) {
-                        applyQuotaResult(a, res.label, QuotaProbe.OK,
-                                "native", detail);
-                    } else if (res.unauthenticated) {
-                        applyQuotaResult(a, "", QuotaProbe.NOT_LOGGED_IN,
-                                "", detail);
-                    } else {
-                        applyQuotaResult(a, "", QuotaProbe.NO_SIGNAL,
-                                "", detail);
+                    nativeQuotaInFlight.remove(a.id);
+                    if (!activityAlive() || findAccount(a.id) == null) {
+                        return;
                     }
+                    applyNativeQuotaResult(a, result);
                 });
             }
-            // List-triggered checks previously had no retry: one
-            // transient failure stayed "页面未提供" until the user
-            // switched tabs after the cooldown. Retry once when the
-            // 2-minute attempt cooldown expires.
+            // Retry once when the 2-minute attempt cooldown expires
+            // (background accounts included: native fetch needs no
+            // WebView). Failure never refreshed freshness, so the
+            // retry is not throttled by a fake success timestamp.
             if (anyFailure && !nativeQuotaRetryScheduled) {
                 nativeQuotaRetryScheduled = true;
                 uiHandler.postDelayed(() -> {
@@ -1516,11 +1577,17 @@ public class MainActivity extends Activity {
                 badgeLp.setMargins(0, -dp(2), dp(14), 0);
                 iconWrap.addView(tabBadge, badgeLp);
             }
-            item.addView(iconWrap, new LinearLayout.LayoutParams(dp(56), dp(32)));
+            LinearLayout.LayoutParams iconWrapLp =
+                    new LinearLayout.LayoutParams(dp(56), dp(32));
+            iconWrapLp.gravity = Gravity.CENTER_HORIZONTAL;
+            item.addView(iconWrap, iconWrapLp);
             TextView text = label(names[i], 11, SECONDARY, false);
             text.setGravity(Gravity.CENTER);
+            text.setSingleLine(true);
             text.setPadding(0, dp(2), 0, 0);
-            item.addView(text);
+            item.addView(text, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
             tabIcons[i] = icon;
             tabLabels[i] = text;
             item.setOnClickListener(v -> {
@@ -1926,6 +1993,7 @@ public class MainActivity extends Activity {
         nameRow.setOrientation(LinearLayout.HORIZONTAL);
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView name = label(displayName(a), 17, INK, a.unread > 0);
+        name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         nameRow.addView(name, new LinearLayout.LayoutParams(
@@ -1941,6 +2009,7 @@ public class MainActivity extends Activity {
         TextView sub = label(subtitle, 13,
                 QuotaProbe.isWarning(a.quotaText) ? WARN_INK : SECONDARY,
                 false);
+        sub.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         sub.setSingleLine(true);
         sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         sub.setPadding(0, dp(3), 0, 0);
@@ -2019,6 +2088,7 @@ public class MainActivity extends Activity {
         row.setMinimumHeight(dp(64));
         row.addView(iconTile(iconRes, color, 40));
         TextView text = label(title, 17, INK, false);
+        text.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         text.setSingleLine(true);
         text.setEllipsize(android.text.TextUtils.TruncateAt.END);
         text.setPadding(dp(12), 0, dp(8), 0); // text edge 68 = divider inset
@@ -2027,6 +2097,7 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (value != null) {
             TextView v = label(value, 14, SECONDARY, false);
+            v.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             v.setSingleLine(true);
             v.setEllipsize(android.text.TextUtils.TruncateAt.END);
             v.setMaxWidth(dp(132)); // long tag names ellipsize, title keeps room
@@ -2132,11 +2203,14 @@ public class MainActivity extends Activity {
             header.setMinimumHeight(dp(40));
             // Group header: platform name only, no 好友 wording.
             TextView title = label(PLATFORM_LABELS[g], 13, SECONDARY, true);
+            title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             header.addView(title, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            header.addView(label(members.size()
+            TextView count = label(members.size()
                             + (online > 0 ? " · " + online + " 已打开" : ""),
-                    12, SECONDARY, false));
+                    12, SECONDARY, false);
+            count.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            header.addView(count);
             ImageView fold = iconView(R.drawable.ic_chevron_right, 18, SECONDARY);
             fold.setRotation(collapsed ? 0 : 90);
             LinearLayout.LayoutParams foldLp =
@@ -2364,11 +2438,17 @@ public class MainActivity extends Activity {
         card.setOnClickListener(v -> healthCheck());
         col.addView(card);
 
-        TextView storageVal = label("计算中…", 14, SECONDARY, false);
-        new Thread(() -> {
-            String v = storageSummary();
-            uiHandler.post(() -> storageVal.setText(v));
-        }).start();
+        // Cache size stays hidden until the row is tapped (no
+        // size clutter / no disk walk on every 我 page build).
+        TextView storageVal = label(cacheSizeRevealed ? cacheSizeText : "",
+                14, SECONDARY, false);
+        if (cacheSizeRevealed) {
+            new Thread(() -> {
+                String v = storageSummary();
+                cacheSizeText = v;
+                uiHandler.post(() -> storageVal.setText(v));
+            }).start();
+        }
 
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_moon, ACCENT, "深色模式",
@@ -2407,11 +2487,18 @@ public class MainActivity extends Activity {
     private View overviewStat(int value, String caption, int color) {
         LinearLayout stat = new LinearLayout(this);
         stat.setOrientation(LinearLayout.VERTICAL);
+        stat.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView num = label(String.valueOf(value), 24, color, true);
-        stat.addView(num);
+        num.setGravity(Gravity.CENTER);
+        stat.addView(num, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView cap = label(caption, 12, SECONDARY, false);
+        cap.setGravity(Gravity.CENTER);
         cap.setPadding(0, dp(2), 0, 0);
-        stat.addView(cap);
+        stat.addView(cap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         stat.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         return stat;
@@ -2462,8 +2549,22 @@ public class MainActivity extends Activity {
                 });
     }
 
-    /** Cache essentials: clear now / analysis / no-cache toggle. */
+    /** Cache essentials: clear now / analysis / no-cache toggle.
+     *  First tap reveals the size (computed then, not on page
+     *  build), then opens the sheet with it. */
     private void cacheMenu(TextView storageVal) {
+        if (!cacheSizeRevealed) {
+            new Thread(() -> {
+                String v = storageSummary();
+                cacheSizeText = v;
+                cacheSizeRevealed = true;
+                uiHandler.post(() -> {
+                    storageVal.setText(v);
+                    if (activityAlive()) cacheMenu(storageVal);
+                });
+            }).start();
+            return;
+        }
         showBottomSheet("缓存与数据 · " + storageVal.getText(),
                 new String[]{"清除缓存（不退出登录）", "存储分析",
                         "不保留网页缓存：" + (noWebCache() ? "开" : "关")},
@@ -2474,6 +2575,7 @@ public class MainActivity extends Activity {
                             toast("缓存已清除");
                             new Thread(() -> {
                                 String v = storageSummary();
+                                cacheSizeText = v;
                                 uiHandler.post(() -> storageVal.setText(v));
                             }).start();
                         },
@@ -3055,10 +3157,38 @@ public class MainActivity extends Activity {
                             new ProfileIdentity.Verdict(80, ""),
                             false);
                 }
-                String quota = o.optString("quotaText", "").trim();
+                String quota = o.optString("quotaText",
+                        o.optString("quotaLabel", "")).trim();
                 if (!quota.isEmpty()) {
-                    a.quotaText = quota.length() > 120
-                            ? quota.substring(0, 120) : quota;
+                    if (quota.length() > 120) {
+                        quota = quota.substring(0, 120);
+                    }
+                    long importNow = System.currentTimeMillis();
+                    boolean existingFreshReal =
+                            QuotaProbe.hasRealPercent(a.quotaText)
+                            && a.quotaCheckedAt > importNow
+                                    - QuotaProbe.STALE_MS;
+                    // Imported snapshot is not a live check: it
+                    // expires (checkedAt = import time, or the
+                    // payload's own older checkedAt) and a live
+                    // fresh percent / placeholder rule wins.
+                    if (!existingFreshReal
+                            && !QuotaProbe.placeholderWouldOverwrite(
+                                    a.quotaText, quota)) {
+                        a.quotaText = quota;
+                        a.quotaResetText = "";
+                        long payloadChecked = o.optLong(
+                                "quotaCheckedAt", 0);
+                        a.quotaCheckedAt = payloadChecked > 0
+                                && payloadChecked < importNow
+                                ? payloadChecked : importNow;
+                        a.quotaAttemptAt = importNow;
+                        a.quotaReason = QuotaProbe.NO_SIGNAL;
+                        a.quotaSource = "import";
+                        a.quotaDetail = "导入快照，等待实时检测";
+                    }
+                    // Force a live check for imported accounts.
+                    lastQuotaCheckAt.remove(a.id);
                 }
                 String timezone = o.optString("timezone", "").trim();
                 if (!timezone.isEmpty()
@@ -3101,6 +3231,9 @@ public class MainActivity extends Activity {
         // that still have none (background, one at a time,
         // login-gated; queueImportedIdentity filters platforms).
         queueImportedIdentity(imported);
+        // Imported cookies/snapshots: live quota check now (the
+        // snapshot expires; it is not a substitute for checking).
+        uiHandler.postDelayed(this::refreshAllNativeQuota, 800);
     }
 
     private final java.util.ArrayDeque<Account> identityQueue =
@@ -3184,6 +3317,7 @@ public class MainActivity extends Activity {
         if (count > 0) {
             cm.flush();
             profileSyncStates.put(a.id, LoginState.State.UNKNOWN);
+            lastQuotaCheckAt.remove(a.id);
             WebView view = liveViews.get(a.id);
             if (view != null) view.loadUrl(a.homeUrl());
         }
@@ -3379,12 +3513,14 @@ public class MainActivity extends Activity {
         iconHolder.addView(icon, ilp);
         cell.addView(iconHolder, new LinearLayout.LayoutParams(dp(32), dp(32)));
         TextView t = label(title, 17, INK, false); // WeChat cell: 17 regular
+        t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         t.setPadding(dp(16), 0, dp(8), 0);
         cell.addView(t, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (valueView != null) {
+            valueView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             valueView.setSingleLine(true);
             valueView.setEllipsize(android.text.TextUtils.TruncateAt.END);
             valueView.setMaxWidth(dp(160)); // storage summary etc. can't squeeze title
@@ -3393,7 +3529,8 @@ public class MainActivity extends Activity {
             valueView.addTextChangedListener(new TextWatcher() {
                 public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
                 public void onTextChanged(CharSequence c, int a, int b, int d) {
-                    cell.setContentDescription(title + "，" + c);
+                    cell.setContentDescription(c.length() == 0
+                            ? title : title + "，" + c);
                 }
                 public void afterTextChanged(Editable e) { }
             });
@@ -3403,6 +3540,7 @@ public class MainActivity extends Activity {
         chLp.setMargins(dp(8), 0, 0, 0);
         cell.addView(chevron, chLp);
         cell.setContentDescription(valueView != null
+                && valueView.getText().length() > 0
                 ? title + "，" + valueView.getText() : title);
         cell.setOnClickListener(action);
         return cell;
@@ -5083,7 +5221,9 @@ public class MainActivity extends Activity {
             refreshAllNativeQuota();
             toast("正在重新检测全部账号额度…");
         });
-        showBottomSheet("健康检查 · " + (items.size() - 1) + " 项待处理",
+        items.add("额度诊断（点按复制）");
+        actions.add(() -> copyQuotaDiagnostics(null));
+        showBottomSheet("健康检查 · " + (items.size() - 2) + " 项待处理",
                 items.toArray(new String[0]), -1,
                 actions.toArray(new Runnable[0]));
     }
@@ -5152,9 +5292,12 @@ public class MainActivity extends Activity {
                 actions.toArray(new Runnable[0]));
     }
 
-    /** Record a probe verdict; persists + refreshes only on change. */
+    /** Record a probe verdict; persists + refreshes only on change.
+     *  Attempt time moves, success freshness (quotaCheckedAt) does
+     *  not: a login/off-host verdict is not a quota check. */
     private void recordQuotaReason(Account a, String reason) {
         String r = QuotaProbe.sanitizeReason(reason);
+        a.quotaAttemptAt = System.currentTimeMillis();
         if (r.equals(a.quotaReason)) return;
         a.quotaReason = r;
         saveAccounts();
@@ -5208,7 +5351,7 @@ public class MainActivity extends Activity {
         }
         quotaAttempts.put(a.id, attempt);
         if (nativeFirst) {
-            extractQuotaNative(a, w);
+            extractQuotaNative(a);
             return;
         }
         w.evaluateJavascript(QuotaProbe.probeScript(a.platform), null);
@@ -5221,51 +5364,68 @@ public class MainActivity extends Activity {
      * only the fallback when native returns no explicit signal.
      * Cookie values stay in the request header — never stored/logged.
      */
-    private void extractQuotaNative(Account a, WebView w) {
+    private void extractQuotaNative(Account a) {
+        // Shared profile: the cookie header belongs to whichever
+        // account logged in last; only the active account may be
+        // checked/applied with it.
+        if (!multiProfile && !a.id.equals(activeId)) return;
         if (!nativeQuotaInFlight.add(a.id)) return;
-        String cookieHeader = nativeCookieHeader(a);
-        String userAgent = "";
-        try {
-            userAgent = w.getSettings().getUserAgentString();
-        } catch (Exception ignored) { }
-        final String header = cookieHeader;
-        final String ua = userAgent;
+        final String header = nativeCookieHeader(a);
         new Thread(() -> {
             NativeQuota.Result res =
-                    NativeQuota.fetch(a.platform, header, ua);
+                    NativeQuota.fetch(a.platform, header, null);
             uiHandler.post(() -> {
                 nativeQuotaInFlight.remove(a.id);
                 if (!activityAlive() || findAccount(a.id) == null) return;
-                String detail = res.detail
-                        + (res.endpoints.isEmpty() ? ""
-                                : " · 已试 " + String.join(" ",
-                                        res.endpoints));
-                if (!res.label.isEmpty()) {
-                    quotaNativeDetail.remove(a.id);
-                    applyQuotaResult(a, res.label, QuotaProbe.OK,
-                            "native", detail);
-                    return;
-                }
-                WebView live = liveViews.get(a.id);
-                boolean canProbePage = live != null && inWebView
-                        && a.id.equals(activeId)
-                        && !isLoginUrl(a, live.getUrl())
-                        && onAccountHost(a);
-                if (canProbePage) {
-                    // Fall back to the in-page probe; keep the native
-                    // diagnostics to merge into its result.
-                    quotaNativeDetail.put(a.id, detail);
-                    live.evaluateJavascript(
-                            QuotaProbe.probeScript(a.platform), null);
-                } else if (res.unauthenticated) {
-                    applyQuotaResult(a, "", QuotaProbe.NOT_LOGGED_IN,
-                            "", detail);
-                } else {
-                    applyQuotaResult(a, "", QuotaProbe.NO_SIGNAL,
-                            "", detail);
-                }
+                // Native failure -> in-page same-origin fetch
+                // fallback when a live view exists (see
+                // applyNativeQuotaResult).
+                applyNativeQuotaResult(a, res);
             });
         }, "aipro-native-quota").start();
+    }
+
+    /**
+     * Manual refresh (long-press menu): force, bypassing the
+     * 15-minute / attempt throttles. Native platforms work for
+     * background accounts too; page-only platforms need a live
+     * view on the platform host.
+     */
+    private void manualRefreshQuota(Account a) {
+        if (a == null) return;
+        if (nativeQuotaInFlight.contains(a.id)) {
+            toast("「" + displayName(a) + "」额度检测中…");
+            return;
+        }
+        lastQuotaCheckAt.remove(a.id);
+        quotaAttempts.put(a.id, 0);
+        Runnable pending = quotaRetryTasks.remove(a.id);
+        if (pending != null) uiHandler.removeCallbacks(pending);
+        if (NativeQuota.supports(a.platform)) {
+            if (!multiProfile && !a.id.equals(activeId)) {
+                toast("本机共享登录状态：打开「" + displayName(a)
+                        + "」后才能检测它的额度");
+                return;
+            }
+            toast("正在刷新「" + displayName(a) + "」额度…");
+            extractQuotaNative(a);
+            return;
+        }
+        if (!multiProfile && !a.id.equals(activeId)) {
+            toast("本机共享登录状态：打开「" + displayName(a)
+                    + "」后才能检测它的额度");
+            return;
+        }
+        WebView live = liveViews.get(a.id);
+        if (live != null && onAccountHost(a)
+                && !isLoginUrl(a, live.getUrl())) {
+            toast("正在刷新「" + displayName(a) + "」额度…");
+            live.evaluateJavascript(
+                    QuotaProbe.probeScript(a.platform), null);
+        } else {
+            toast("打开「" + displayName(a) + "」对话后检测额度");
+            showAccount(a.id);
+        }
     }
 
     private void scheduleQuotaRetry(Account a, String reason) {
@@ -5275,9 +5435,19 @@ public class MainActivity extends Activity {
         if (old != null) uiHandler.removeCallbacks(old);
         Runnable task = () -> {
             quotaRetryTasks.remove(a.id);
-            // Still viewing this account? extractQuotaAttempt re-checks
-            // login/host; a background account never probes.
-            extractQuotaAttempt(a, attempt + 1, true);
+            quotaAttempts.put(a.id, attempt + 1);
+            if (inWebView && a.id.equals(activeId)
+                    && liveViews.containsKey(a.id)) {
+                extractQuotaAttempt(a, attempt + 1, true);
+            } else if (NativeQuota.supports(a.platform)
+                    && (multiProfile || a.id.equals(activeId))) {
+                // Background retry for non-active accounts: native
+                // cookie-direct fetch needs no WebView, with the
+                // in-page same-origin fallback if a keepalive view
+                // exists. (Previously retries silently died when
+                // the user left the account.)
+                extractQuotaNative(a);
+            }
         };
         quotaRetryTasks.put(a.id, task);
         uiHandler.postDelayed(task, QuotaProbe.retryDelayMs(attempt));
@@ -5286,6 +5456,9 @@ public class MainActivity extends Activity {
     private void onQuotaResult(String accountId, String payload) {
         Account a = findAccount(accountId);
         if (a == null || !onAccountHost(a)) return;
+        // Shared profile: a background view's probe reads the
+        // shared session, which may belong to the active account.
+        if (!multiProfile && !accountId.equals(activeId)) return;
         String label = "";
         String reason = QuotaProbe.NO_SIGNAL;
         String source = "";
@@ -5338,18 +5511,48 @@ public class MainActivity extends Activity {
                         || label.contains("已用尽")
                         || label.contains("额度偏低")
                         || label.contains("额度充足"));
-        a.quotaCheckedAt = System.currentTimeMillis();
-        if (found) {
-            // Success earns the full 15-minute throttle; failures
-            // keep the short cooldown set at attempt start.
-            lastQuotaCheckAt.put(a.id, a.quotaCheckedAt);
+        long now = System.currentTimeMillis();
+        a.quotaAttemptAt = now;
+        // 额度充足 placeholder must not overwrite a real percent:
+        // keep the precise label + its original success time (so
+        // it still expires and rechecks), record the attempt.
+        boolean keepReal = found && QuotaProbe
+                .placeholderWouldOverwrite(a.quotaText, label);
+        if (keepReal) {
+            a.quotaReason = QuotaProbe.OK;
+            a.quotaDetail = (detail == null ? "" : detail)
+                    + " · 额度充足（保留已检出百分比）";
+            Runnable pending = quotaRetryTasks.remove(a.id);
+            if (pending != null) uiHandler.removeCallbacks(pending);
+            saveAccounts();
+            refreshAll();
+            return;
         }
+        if (found) {
+            // ONLY success refreshes freshness + the 15-minute
+            // throttle. Failure moves quotaAttemptAt alone, so a
+            // stale label still expires on schedule and remote
+            // sync cannot propagate a fresh-but-empty snapshot.
+            a.quotaCheckedAt = now;
+            lastQuotaCheckAt.put(a.id, now);
+        }
+        String prevReason = a.quotaReason;
+        String prevDetail = a.quotaDetail;
         a.quotaReason = found ? QuotaProbe.OK
                 : (QuotaProbe.OK.equals(reason)
                                 || QuotaProbe.NEVER.equals(reason)
                         ? QuotaProbe.NO_SIGNAL : reason);
-        a.quotaSource = found ? source : "";
+        boolean unchangedFailure = !found
+                && a.quotaReason.equals(prevReason)
+                && java.util.Objects.equals(prevDetail, detail);
+        if (found) a.quotaSource = source;
         a.quotaDetail = detail;
+        if (unchangedFailure) {
+            // Same verdict as last attempt (sweep retries): attempt
+            // time moved in memory; no save/list rebuild churn.
+            scheduleQuotaRetry(a, a.quotaReason);
+            return;
+        }
         if (found) {
             // Split reset tail for the detail view; subtitle rejoins.
             int cut = label.indexOf(" · ");
@@ -5389,42 +5592,80 @@ public class MainActivity extends Activity {
         return found + "/" + accounts.size() + " 已检出" + when;
     }
 
-    /** Per-account last probe result/reason; re-probe the open one. */
+    /**
+     * One-tap-copy diagnostics: cookie count + NAMES only (never
+     * values), endpoint statuses + parse verdict from the last
+     * attempt, success vs attempt times. Safe to paste anywhere.
+     */
+    private String quotaDiagnosticsText(Account only) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("AI Pro 额度诊断 ").append(APP_VERSION)
+          .append(" · 隔离=").append(multiProfile ? "独立配置" : "共享配置（仅检测当前账号）")
+          .append("\n");
+        java.util.List<Account> list = only != null
+                ? java.util.Collections.singletonList(only) : accounts;
+        SimpleDateFormat fmt =
+                new SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT);
+        for (Account a : list) {
+            String header;
+            try {
+                header = NativeQuota.supports(a.platform)
+                        ? nativeCookieHeader(a)
+                        : cookieManagerFor(a).getCookie(a.homeUrl());
+            } catch (Exception e) {
+                header = "";
+            }
+            java.util.List<String> names =
+                    NativeQuota.cookieNames(header);
+            sb.append("\n· ").append(displayName(a))
+              .append("（").append(a.platformLabel()).append("）\n")
+              .append("  解析：")
+              .append(QuotaProbe.diagnosticsLine(a.quotaText,
+                      a.quotaResetText, a.quotaReason, a.quotaSource,
+                      "", ""))
+              .append("\n  接口/详情：")
+              .append(a.quotaDetail == null || a.quotaDetail.isEmpty()
+                      ? "（无）" : a.quotaDetail)
+              .append("\n  Cookie：").append(names.size()).append(" 个")
+              .append(!multiProfile && !a.id.equals(activeId)
+                      ? "（共享配置，非当前账号未检测）" : "")
+              .append(names.isEmpty() ? ""
+                      : " [" + String.join(", ", names) + "]")
+              .append("\n  成功检测：")
+              .append(a.quotaCheckedAt > 0
+                      ? fmt.format(new Date(a.quotaCheckedAt)) : "从未")
+              .append(" · 最近尝试：")
+              .append(a.quotaAttemptAt > 0
+                      ? fmt.format(new Date(a.quotaAttemptAt)) : "从未")
+              .append("\n");
+        }
+        return sb.toString();
+    }
+
+    private void copyQuotaDiagnostics(Account only) {
+        copyText("aipro-quota-diagnostics", quotaDiagnosticsText(only));
+    }
+
+    /** Per-account last probe result/reason; copy + re-probe. */
     private void showQuotaDiagnostics() {
         if (accounts.isEmpty()) {
             emptyDialog("额度检测诊断", "还没有账号。添加账号并登录后，"
                     + "打开对话会自动检测额度。", null, null);
             return;
         }
-        StringBuilder sb = new StringBuilder(
-                "额度优先用账号自己的 Cookie 直连平台用量接口"
+        String text = "额度优先用账号自己的 Cookie 直连平台用量接口"
                 + "（Muse 订阅接口/Hark 账单汇总），检不到再探页面信号，"
-                + "绝不编造。\n");
-        for (Account a : accounts) {
-            String when = a.quotaCheckedAt > 0
-                    ? new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
-                            .format(new Date(a.quotaCheckedAt)) : "";
-            sb.append("\n· ").append(displayName(a))
-              .append("（").append(a.platformLabel()).append("）：")
-              .append(QuotaProbe.diagnosticsLine(a.quotaText,
-                      a.quotaResetText, a.quotaReason, a.quotaSource,
-                      a.quotaDetail, when))
-              .append("\n");
-        }
+                + "绝不编造。诊断只含 Cookie 名称，不含值。\n"
+                + quotaDiagnosticsText(null);
         Account active = findAccount(activeId);
         AlertDialog.Builder b = dialog().setTitle("额度检测诊断")
-                .setMessage(sb.toString())
+                .setMessage(text)
+                .setNeutralButton("复制诊断",
+                        (d, w) -> copyQuotaDiagnostics(null))
                 .setNegativeButton("关闭", null);
-        if (active != null && inWebView && liveViews.containsKey(active.id)) {
-            b.setPositiveButton("重新检测当前账号", (d, w) -> {
-                lastQuotaCheckAt.remove(active.id);
-                extractQuotaAttempt(active, 0, true);
-                toast("正在重新检测「" + displayName(active) + "」额度…");
-            });
-        } else {
-            sb.append("\n打开某个账号的对话后会自动检测（每 15 分钟至多一次，"
-                    + "检不出会自动重试两次）。");
-            b.setMessage(sb.toString());
+        if (active != null) {
+            b.setPositiveButton("重新检测当前账号",
+                    (d, w) -> manualRefreshQuota(active));
         }
         b.show();
     }
@@ -6634,13 +6875,16 @@ public class MainActivity extends Activity {
         long checkedAt = q.optLong("checkedAt",
                 q.optLong("quotaCheckedAt", 0));
         long now = System.currentTimeMillis();
-        if (checkedAt <= 0 || checkedAt <= a.quotaCheckedAt
-                || checkedAt > now + 10 * 60_000L) return false;
         String text = q.optString("text",
                 q.optString("quotaText", "")).trim();
         String reset = q.optString("resetText",
                 q.optString("quotaResetText", "")).trim();
         if (text.length() > 160 || reset.length() > 80) return false;
+        // Empty remote snapshot never wipes a local label; a
+        // 额度充足 placeholder never overwrites a real percent;
+        // strictly newer success timestamp wins.
+        if (!QuotaProbe.remoteShouldApply(a.quotaText, a.quotaCheckedAt,
+                text, checkedAt, now)) return false;
         a.quotaText = text;
         a.quotaResetText = reset;
         a.quotaReason = QuotaProbe.sanitizeReason(q.optString("reason",
@@ -6930,6 +7174,7 @@ public class MainActivity extends Activity {
      */
     private List<String> applySessions(JSONObject root, int[] outSkipped) {
         List<String> applied = new ArrayList<>();
+        List<Account> appliedAccounts = new ArrayList<>();
         JSONArray sessions = root.optJSONArray("sessions");
         if (sessions == null) return applied;
         if (!sessionSyncGlobal()) {
@@ -7012,8 +7257,20 @@ public class MainActivity extends Activity {
             WebView view = liveViews.get(a.id);
             if (view != null) view.loadUrl(a.homeUrl());
             applied.add(displayName(a));
+            appliedAccounts.add(a);
         }
         if (metaChanged) saveSessionMeta(meta);
+        if (!appliedAccounts.isEmpty()) {
+            // Synced-in sessions must trigger quota: clear the
+            // throttle for those accounts and sweep (native fetch
+            // reads the just-applied cookies; shared-profile sweep
+            // still only checks the active account).
+            for (Account a : appliedAccounts) {
+                lastQuotaCheckAt.remove(a.id);
+                quotaAttempts.put(a.id, 0);
+            }
+            uiHandler.postDelayed(this::refreshAllNativeQuota, 800);
+        }
         return applied;
     }
 
@@ -8102,8 +8359,25 @@ public class MainActivity extends Activity {
                 maybeGoogleBlockProbe(view, url, account, false);
                 persistLiveSession();
                 // SPA login transition (login page -> app page, no reload).
-                if (isLoginUrl(account, url)) applyNotLoggedIn(account);
-                else scheduleProfileSync(account);
+                if (isLoginUrl(account, url)) {
+                    applyNotLoggedIn(account);
+                    recordQuotaReason(account, QuotaProbe.NOT_LOGGED_IN);
+                } else {
+                    scheduleProfileSync(account);
+                    // SPA login must trigger quota too (previously
+                    // only onPageFinished did, so an in-page login
+                    // left 额度未知 until reopen). A prior
+                    // not-logged-in verdict clears the attempt
+                    // cooldown so the fresh session checks now;
+                    // ordinary SPA routes stay throttled inside.
+                    if (QuotaProbe.NOT_LOGGED_IN.equals(
+                            account.quotaReason)) {
+                        lastQuotaCheckAt.remove(account.id);
+                        quotaAttempts.put(account.id, 0);
+                    }
+                    uiHandler.postDelayed(
+                            () -> extractQuota(account), 1500);
+                }
             }
 
             @Override
@@ -8749,9 +9023,17 @@ public class MainActivity extends Activity {
                         toast("未解析到 Cookie，请粘贴完整的 Cookie 请求头");
                     } else {
                         toast("已导入 " + count + " 个 Cookie 到「" + a.name + "」");
+                        // Fresh cookies = fresh session: bypass the
+                        // quota throttle and check right away.
+                        lastQuotaCheckAt.remove(a.id);
+                        quotaAttempts.put(a.id, 0);
                         WebView view = liveViews.get(a.id);
                         if (a.id.equals(activeId) && view != null) view.loadUrl(a.homeUrl());
                         else showAccount(a.id);
+                        if (NativeQuota.supports(a.platform)) {
+                            uiHandler.postDelayed(
+                                    () -> extractQuotaNative(a), 1200);
+                        }
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -8976,9 +9258,10 @@ public class MainActivity extends Activity {
                         "编辑标签", "账号备注", "定时提醒",
                         a.desktopUa ? "关闭桌面模式 UA" : "桌面模式 UA",
                         "自定义形象", "账号详情",
+                        "立即刷新额度", "复制额度诊断",
                         "同步登录状态：" + (a.syncLoginState ? "开" : "关"),
                         "登录修复", "清除登录状态", "删除账号"},
-                new int[]{11, 12},
+                new int[]{13, 14},
                 isCurrent ? new int[]{0} : new int[0],
                 new Runnable[]{
                         () -> showAccount(a.id),
@@ -9000,6 +9283,8 @@ public class MainActivity extends Activity {
                         () -> toggleDesktopUa(a),
                         () -> customIdentityMenu(a),
                         () -> showAccountDetail(a),
+                        () -> manualRefreshQuota(a),
+                        () -> copyQuotaDiagnostics(a),
                         () -> toggleSyncLoginState(a),
                         () -> loginRepair(a),
                         () -> dialog()
@@ -9182,6 +9467,7 @@ public class MainActivity extends Activity {
         a.quotaText = o.optString("quotaText", "");
         a.quotaResetText = o.optString("quotaResetText", "");
         a.quotaCheckedAt = o.optLong("quotaCheckedAt", 0);
+        a.quotaAttemptAt = o.optLong("quotaAttemptAt", 0);
         a.quotaReason = QuotaProbe.sanitizeReason(
                 o.optString("quotaReason", QuotaProbe.NEVER));
         a.quotaSource = o.optString("quotaSource", "");
@@ -9965,6 +10251,7 @@ public class MainActivity extends Activity {
                         .put("quotaResetText",
                                 a.quotaResetText == null ? "" : a.quotaResetText)
                         .put("quotaCheckedAt", a.quotaCheckedAt)
+                        .put("quotaAttemptAt", a.quotaAttemptAt)
                         .put("quotaReason",
                                 a.quotaReason == null ? "" : a.quotaReason)
                         .put("quotaSource",
@@ -10518,6 +10805,13 @@ public class MainActivity extends Activity {
         // resized the WebView and flashed on every foreground.
         WebView w = liveViews.get(activeId);
         if (w != null && inWebView) wakeWebView(w);
+        // Foreground again: quota sweep (throttled inside; failure
+        // attempts don't fake freshness) + active page probe.
+        uiHandler.postDelayed(this::refreshAllNativeQuota, 600);
+        Account active = findAccount(activeId);
+        if (active != null && inWebView) {
+            uiHandler.postDelayed(() -> extractQuota(active), 1800);
+        }
         // Battery/notification status may have changed in system settings.
         if (currentTab == 2 && !inWebView) showTab(2);
     }

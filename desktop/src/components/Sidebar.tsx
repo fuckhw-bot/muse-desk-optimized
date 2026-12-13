@@ -1,11 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   BellOff,
   Blocks,
   CalendarClock,
   ChevronRight,
-  Clock,
   Columns2,
   Compass,
   Gauge,
@@ -107,12 +105,12 @@ export function wechatTimeLabel(ts: number, now = Date.now()): string {
 
 type ListView = 'messages' | 'contacts' | 'discover' | 'me';
 const GROUP_ORDER: AccountPlatform[] = PLATFORM_REGISTRY.map((d) => d.id);
-const GROUP_LABEL = Object.fromEntries(PLATFORM_REGISTRY.map((d) => [d.id, `${d.label} 好友`])) as Record<AccountPlatform, string>;
+const GROUP_LABEL = Object.fromEntries(PLATFORM_REGISTRY.map((d) => [d.id, d.label])) as Record<AccountPlatform, string>;
 
 
 export const Sidebar: React.FC<SidebarProps> = ({
   accounts, runtime, activeAccountId, split, collapsed, theme,
-  totalMemoryMB, hasUpdateAvailable,
+  hasUpdateAvailable,
   onSelectAccount, onOpenInSplit, onReorderAccounts, onAddAccount,
   onSetTheme, onOpenSettings, onOpenTasks, onOpenExtensions,
   onOpenNotes,
@@ -232,15 +230,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const quotaReason = quotaDiag?.reason ?? acct.quotaUnknownReason;
     // Precise unknown reason (额度未知·未登录 / ·探针无信号 / …) from
     // the last probe diagnostics instead of a bare 额度未知.
-    // List subtitle is quota only — no chat preview, host, or 在线/待机.
-    // Actionable anomalies (Google block / cooldown / expired) replace
-    // the quota line rather than stacking a second preview line.
+    // List subtitle is quota ONLY — no chat preview, host, 在线/待机，
+    // and no anomaly text either: Google block / cooldown / expired
+    // live on the status dot, tooltip and aria-label below.
     const quotaText = quotaLabel && !quotaStale
       ? quotaLabel
       : quotaStale ? '额度未知·上次检测已过期，打开账号后更新'
       : quotaReason && quotaReason !== 'ok' ? quotaUnknownText(quotaReason)
       : quotaUnknownText(undefined);
-    const subtitle = anomaly ?? quotaText;
+    const subtitle = quotaText;
     const quotaTooltip = quotaDiag
       ? `额度探针：${quotaLabel && !quotaStale ? quotaLabel : quotaReasonLabel(quotaDiag.reason)}` +
         (quotaDiag.at ? ` · ${new Date(quotaDiag.at).toLocaleString('zh-CN')}` : '') +
@@ -268,7 +266,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onDragEnd={() => { setDragId(null); setDragOverId(null); }}
           onClick={() => onSelectAccount(acct.id)}
           onContextMenu={(e) => { e.preventDefault(); window.museDesk.showAccountContextMenu(acct.id); }}
-          title={`${displayName}${index < 9 ? ` (Ctrl+${index + 1})` : ''}${quotaTooltip ? `\n${quotaTooltip}` : ''} · 右键：备注 / 置顶 / 更多`}
+          title={`${displayName}${index < 9 ? ` (Ctrl+${index + 1})` : ''}${anomaly ? `\n${anomaly}` : ''}${quotaTooltip ? `\n${quotaTooltip}` : ''} · 右键：备注 / 置顶 / 更多`}
           className={`group relative flex items-center gap-3 ${contactsStyle ? 'min-h-[60px] py-2' : 'min-h-[64px] py-2'} px-4 cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--wf-accent)] ${
             isSelected
               ? 'bg-[var(--wf-list-selected)] shadow-[inset_3px_0_0_var(--wf-primary)]'
@@ -279,7 +277,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <button type="button"
             aria-current={isSelected || undefined}
-            aria-label={`${displayName} · ${PLATFORM_LABEL[platform]} · ${subtitle}${rt?.hasUnread ? ` · ${rt.unreadCount ?? 1} 条未读${acct.muted ? '（免打扰）' : ''}` : ''}`}
+            aria-label={`${displayName} · ${PLATFORM_LABEL[platform]} · ${subtitle}${anomaly ? ` · ${anomaly}` : ''}${rt?.hasUnread ? ` · ${rt.unreadCount ?? 1} 条未读${acct.muted ? '（免打扰）' : ''}` : ''}`}
             className="flex flex-1 min-w-0 items-center gap-3 text-left rounded-[8px]">
           <span className="relative shrink-0 block">
             <AccountAvatar platform={acct.platform} avatarUrl={acct.avatarUrl} color={acct.color}
@@ -309,7 +307,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <span className="flex-1 min-w-0 block">
             <span className="flex items-center gap-1.5">
-              <span className={`text-[15px] leading-snug text-[var(--wf-ink)] truncate ${isSelected ? 'font-medium' : ''}`}>
+              <span className={`min-w-0 text-[15px] leading-snug text-[var(--wf-ink)] truncate ${isSelected ? 'font-medium' : ''}`}>
                 {displayName}
               </span>
               {(acct.tags ?? []).slice(0, 2).map((tag) => (
@@ -318,11 +316,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               ))}
             </span>
-            <span className={`mt-0.5 flex items-center gap-1 text-[13px] leading-snug truncate ${anomaly || quotaAlertLevel(quotaLabel) ? 'text-[var(--wf-warning)]' : 'text-[var(--wf-secondary)]'}`}>
-              {anomaly && (cooling
-                ? <Clock className="w-3 h-3 shrink-0" />
-                : <AlertTriangle className="w-3 h-3 shrink-0" />)}
-              <span className="truncate tabular-nums">{subtitle}</span>
+            <span className={`mt-0.5 flex items-center gap-1 text-[13px] leading-snug ${quotaAlertLevel(quotaLabel) && !quotaStale ? 'text-[var(--wf-warning)]' : 'text-[var(--wf-secondary)]'}`}>
+              <span className="min-w-0 truncate tabular-nums">{subtitle}</span>
             </span>
           </span>
           </button>
@@ -510,7 +505,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="relative px-4 pt-5 pb-3">
           <div className="flex items-center justify-between min-h-[36px]">
             <span className="w-[72px]" aria-hidden="true" />
-            <h1 className="absolute left-1/2 -translate-x-1/2 text-[17px] font-semibold leading-tight text-[var(--wf-ink)]">
+            <h1 className="absolute left-1/2 -translate-x-1/2 text-center whitespace-nowrap text-[17px] font-semibold leading-tight text-[var(--wf-ink)]">
               {viewTitle}
             </h1>
             <span className="w-[72px] flex items-center justify-end gap-1">
@@ -576,7 +571,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     { label: '已登录', value: loggedInCount },
                     { label: '在线', value: activeCount },
                   ].map((stat) => (
-                    <div key={stat.label} className="rounded-[10px] bg-[var(--wf-well)]/70 px-1 py-3">
+                    <div key={stat.label} className="rounded-[10px] bg-[var(--wf-well)]/70 px-1 py-3 flex flex-col items-center justify-center text-center">
                       <p className="text-[17px] font-medium tabular-nums text-[var(--wf-ink)]">{stat.value}</p>
                       <p className="mt-1 text-[12px] text-[var(--wf-tertiary)] truncate">{stat.label}</p>
                     </div>
@@ -589,8 +584,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {cellRow('通用', Settings, '#4C8DFF', () => onOpenSettings('general'))}
               {cellRow('外观', ThemeIcon, '#2AB7A9', () => onOpenSettings('appearance'))}
               <div className="h-2 bg-[var(--wf-canvas)]" aria-hidden="true" />
-              {cellRow('性能与存储', Gauge, '#1677FF', () => onOpenSettings('performance'),
-                totalMemoryMB > 0 ? `${totalMemoryMB} MB` : undefined)}
+              {cellRow('性能与存储', Gauge, '#1677FF', () => onOpenSettings('performance'))}
               {cellRow('代理池', Network, '#2AB7A9', () => onOpenSettings('proxy'))}
               {cellRow('备份与同步', Archive, '#4C8DFF', () => onOpenSettings('backup'))}
               {cellRow('软件更新', RefreshCw, '#1677FF', () => onOpenSettings('update'),

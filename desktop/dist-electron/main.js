@@ -4053,6 +4053,7 @@ function decideProfileUpdate(existing, candidate, opts = {}) {
 }
 
 // src/lib/quota.ts
+var DEFAULT_MUSE_SUB_ACTION_ID = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
 var KEYWORD = /(剩余|额度|用量|配额|限额|可用次数|已用|quota|usage|remaining|limit|resets?|重置|恢复|刷新|weekly|additional tokens)/i;
 var HAS_NUMBER = /\d/;
 var NOISE = /(升级|开通|购买|会员价格|套餐价格|pricing|upgrade to|subscribe now)/i;
@@ -4115,37 +4116,50 @@ function parseQuotaPayload(text) {
     const d = after != null ? fmtResetAfter(after) : null;
     return d ? ` \xB7 ${d}` : "";
   };
-  let used = num2(/"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)"\s*[:=]\s*"?([\d.]+)/i);
-  const remainingPct = num2(/"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)"\s*[:=]\s*"?([\d.]+)/i);
-  if (used == null && remainingPct != null) used = 100 - remainingPct;
-  if (used == null) {
-    const frac = num2(/"(?:usedRatio|usageRatio|usedFraction)"\s*[:=]\s*"?([\d.]+)/i);
-    if (frac != null && frac >= 0 && frac <= 1) used = frac * 100;
-  }
-  let topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{2,60})"/i)?.[1] ?? null;
+  const clampPct = (v) => Math.max(0, Math.min(100, v));
+  let topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim() || null;
   if (!topup) {
-    const bal = num2(/"(?:topupBalance|topup_balance)"\s*[:=]\s*"?([\d.]+)/i);
-    const tot = num2(/"(?:topupTotal|topup_total)"\s*[:=]\s*"?([\d.]+)/i);
-    if (bal != null && tot != null && tot > 0) topup = `\u5269\u4F59 ${bal}/${tot}`;
+    const n = num2(/"topupLabel"\s*[:=]\s*"?([\d.]+)/i);
+    if (n != null) topup = `\u5269\u4F59 ${Math.max(0, n)}`;
   }
-  if (used != null && used >= 0 && used <= 100) {
-    const left = Math.max(0, Math.min(100, Math.round(100 - used)));
+  if (!topup) {
+    const bal = num2(/"(?:topupBalance|topup_balance)"\s*[:=]\s*"?(-?[\d.]+)/i);
+    const tot = num2(/"(?:topupTotal|topup_total)"\s*[:=]\s*"?([\d.]+)/i);
+    if (bal != null && tot != null && tot > 0) {
+      topup = `\u5269\u4F59 ${Math.max(0, bal)}/${tot}`;
+    } else if (bal != null) {
+      topup = `\u5269\u4F59 ${Math.max(0, bal)}`;
+    }
+  }
+  if (/"(?:quotaStatus|quota_status|state|status)"\s*[:=]\s*"DEPLETED"/i.test(text)) {
+    return `\u5DF2\u7528\u5C3D${resetSuffix()}${topup ? ` \xB7 \u9644\u52A0 ${topup}` : ""}`.slice(0, 72);
+  }
+  let used = num2(/"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)"\s*[:=]\s*"?(-?[\d.]+)/i);
+  const remainingPct = num2(/"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)"\s*[:=]\s*"?(-?[\d.]+)/i);
+  if (used == null && remainingPct != null) used = 100 - clampPct(remainingPct);
+  if (used == null) {
+    const frac = num2(/"(?:usedRatio|usageRatio|usedFraction)"\s*[:=]\s*"?(-?[\d.]+)/i);
+    if (frac != null && frac >= -1 && frac <= 2) used = clampPct(frac * 100);
+  }
+  if (used != null) {
+    used = clampPct(used);
+    const left = Math.round(100 - used);
     let label = `\u5269\u4F59 ${left}%\uFF08\u5DF2\u7528 ${Math.round(used)}%\uFF09${resetSuffix()}`;
     if (topup) label += ` \xB7 \u9644\u52A0 ${topup}`;
     return label.slice(0, 72);
   }
   const utilPairs = [
     ...text.matchAll(
-      /"utilization"\s*[:=]\s*"?([\d.]+)"?(?:[^}]{0,160}?"resets_at"\s*[:=]\s*"?([^",}]+))?/gi
+      /"utilization"\s*[:=]\s*"?(-?[\d.]+)"?(?:[^}]{0,160}?"resets_at"\s*[:=]\s*"?([^",}]+))?/gi
     )
   ];
   if (utilPairs.length > 0) {
     let best = null;
     for (const m of utilPairs) {
       let v = Number(m[1]);
-      if (!Number.isFinite(v) || v < 0) continue;
-      if (v <= 1) v *= 100;
-      if (v > 100) continue;
+      if (!Number.isFinite(v)) continue;
+      if (v > 0 && v <= 1) v *= 100;
+      v = Math.max(0, Math.min(100, v));
       if (!best || v > best.usedPct) best = { usedPct: v, reset: m[2] ?? null };
     }
     if (best) {
@@ -4158,13 +4172,13 @@ function parseQuotaPayload(text) {
   if (limitsBlock) {
     const entries = [
       ...limitsBlock.matchAll(
-        /"remaining"\s*[:=]\s*"?(\d+)"?(?:[^}]{0,160}?"reset_after"\s*[:=]\s*"?([\d.]+))?/gi
+        /"remaining"\s*[:=]\s*"?(-?\d+)"?(?:[^}]{0,160}?"reset_after"\s*[:=]\s*"?([\d.]+))?/gi
       )
     ];
     if (entries.length > 0) {
       let tightest = null;
       for (const m of entries) {
-        const remaining = Number(m[1]);
+        const remaining = Math.max(0, Number(m[1]));
         if (!Number.isFinite(remaining)) continue;
         if (!tightest || remaining < tightest.remaining) {
           tightest = { remaining, resetAfter: m[2] ? Number(m[2]) : null };
@@ -4195,9 +4209,10 @@ function parseQuotaPayload(text) {
   if (pair) {
     const usedN = Number(pair[1]);
     const limitN = Number(pair[2]);
-    if (Number.isFinite(usedN) && Number.isFinite(limitN) && limitN > 0 && usedN >= 0 && usedN <= limitN * 1.5) {
-      const leftPct = Math.max(0, Math.min(100, Math.round((1 - usedN / limitN) * 100)));
-      return `\u5269\u4F59 ${leftPct}%\uFF08\u5DF2\u7528 ${usedN}/${limitN}\uFF09${resetSuffix()}`.slice(0, 72);
+    if (Number.isFinite(usedN) && Number.isFinite(limitN) && limitN > 0) {
+      const usedClamped = Math.max(0, usedN);
+      const leftPct = Math.max(0, Math.min(100, Math.round((1 - usedClamped / limitN) * 100)));
+      return `\u5269\u4F59 ${leftPct}%\uFF08\u5DF2\u7528 ${usedClamped}/${limitN}\uFF09${resetSuffix()}`.slice(0, 72);
     }
   }
   const rowValue = text.match(/"usageRowValueLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim();
@@ -4205,7 +4220,6 @@ function parseQuotaPayload(text) {
     return `${rowValue || "\u65E0\u9650\u989D\u5EA6"}${topup ? ` \xB7 \u9644\u52A0 ${topup}` : ""}`.slice(0, 72);
   }
   if (rowValue) return `${rowValue}${resetSuffix()}${topup ? ` \xB7 \u9644\u52A0 ${topup}` : ""}`.slice(0, 72);
-  if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"DEPLETED"/i.test(text)) return "\u5DF2\u7528\u5C3D";
   if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"LOW"/i.test(text)) return "\u989D\u5EA6\u504F\u4F4E";
   return topup ? `\u9644\u52A0\u989D\u5EA6 ${topup}`.slice(0, 64) : null;
 }
@@ -4246,6 +4260,9 @@ function diagnoseQuotaProbe(probe, label, ctx) {
     actionFound: probe?.diag?.actionFound
   };
   if (label) return { ...base, reason: "ok" };
+  if (probe?.diag?.loginRedirect) {
+    return { ...base, reason: "not_logged_in", detail: "\u63A5\u53E3\u8DF3\u8F6C\u5230\u767B\u5F55\u9875" };
+  }
   if (ctx.error) {
     return { ...base, reason: "probe_error", detail: ctx.error.slice(0, 120) };
   }
@@ -4290,9 +4307,10 @@ var QUOTA_GENERIC_ENDPOINTS = [
 var QUOTA_PROBE_SCRIPT = `(async () => {
   const PLATFORM_ENDPOINTS = ${JSON.stringify(QUOTA_PLATFORM_ENDPOINTS)};
   const GENERIC_ENDPOINTS = ${JSON.stringify(QUOTA_GENERIC_ENDPOINTS)};
+  const KNOWN_ACTION_ID = '${DEFAULT_MUSE_SUB_ACTION_ID}';
   const out = { lines: [], payloads: [], diag: {
     host: location.hostname, endpoints: [], actionFound: false,
-    actionCandidates: 0, retried: false } };
+    actionCandidates: 0, retried: false, loginRedirect: false } };
   const seen = new Set();
   const payloadSeen = new Set();
   const pushLine = (t) => {
@@ -4316,14 +4334,23 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
     } catch (e) {}
   };
   collectLines();
-  const PAYLOAD_KEY = /(percentUsed|usedPercent|remainingPercent|resetsAt|topupLabel|quota|usage|utilization|limits_progress|message_cap|remainingQueries|remainingCredits|remaining_credits|rate_?limit|plan_type|entitlement)/i;
-  const scanJson = (s) => {
-    if (!s || s.length > 400000 || out.payloads.length >= 6) return false;
-    if (!PAYLOAD_KEY.test(s)) return false;
-    const key = s.slice(0, 200);
+  // No payload keyword/content-type gate: DEPLETED / row-label /
+  // topup-only / state-only payloads carry none of the old keywords
+  // and were silently dropped. Any non-HTML body is kept (capped,
+  // deduped); the parser alone decides whether it is a reading.
+  // Priority payloads (muse action, claude usage, chatgpt init) go
+  // first so a generic endpoint can never shadow the real signal.
+  const scanJson = (s, priority) => {
+    if (!s || typeof s !== 'string') return false;
+    const trimmed = s.trim();
+    if (!trimmed || /^<!doctype|^<html[\\s>]/i.test(trimmed)) return false;
+    if (out.payloads.length >= 12 && !priority) return false;
+    const body = s.slice(0, 80000);
+    const key = body.slice(0, 200);
     if (payloadSeen.has(key)) return false;
     payloadSeen.add(key);
-    out.payloads.push(s.slice(0, 40000));
+    if (priority) out.payloads.unshift(body); else out.payloads.push(body);
+    if (out.payloads.length > 12) out.payloads.length = 12;
     return true;
   };
   try {
@@ -4338,27 +4365,49 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
     try { return new URL(url, location.origin).pathname; }
     catch (e) { return String(url).split('?')[0].slice(0, 80); }
   };
-  const fetchText = async (url, init, diagLabel) => {
+  const isLoginFinalUrl = (url) => {
     try {
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 5000);
-      const r = await fetch(url, Object.assign({ credentials: 'include', signal: ctl.signal }, init || {}));
-      clearTimeout(t);
-      out.diag.endpoints.push((diagLabel || pathOnly(url)) + ':' + r.status);
+      const u = new URL(url, location.origin);
+      if (/(^|\\.)accounts\\.google\\.com$/i.test(u.hostname)) return true;
+      return /\\/(login|signin|sign-in)(\\/|$)/i.test(u.pathname)
+        || /\\/auth\\/(login|signin|sign-in)(\\/|$)/i.test(u.pathname);
+    } catch (e) { return false; }
+  };
+  const fetchText = async (url, init, diagLabel) => {
+    const ctl = new AbortController();
+    // Timeout covers headers AND body: clearing it after fetch()
+    // resolves left a hanging r.text() hanging the whole probe.
+    const t = setTimeout(() => ctl.abort(), 5000);
+    try {
+      const opts = Object.assign({}, init || {});
+      // Marker: the session UA hook strips it and must not rewrite
+      // quota requests (UA/client-hints stay as sent here).
+      opts.headers = Object.assign({}, opts.headers || {}, { 'x-aipro-quota': '1' });
+      const r = await fetch(url, Object.assign(
+        { credentials: 'include', signal: ctl.signal }, opts));
+      const label = diagLabel || pathOnly(url);
+      // Redirect final URL: a login page answering 200 is \u672A\u767B\u5F55\uFF0C
+      // not an empty quota signal.
+      if (r.url && isLoginFinalUrl(r.url) && !isLoginFinalUrl(url)) {
+        out.diag.loginRedirect = true;
+        out.diag.endpoints.push(label + ':login');
+        return '';
+      }
+      out.diag.endpoints.push(label + ':' + r.status);
       if (!r.ok) return '';
-      const ct = r.headers.get('content-type') || '';
-      if (!/(json|text|flight|x-component)/i.test(ct)) return '';
       return (await r.text()).slice(0, 80000);
     } catch (e) {
       out.diag.endpoints.push((diagLabel || pathOnly(url)) + ':err');
       return '';
+    } finally {
+      clearTimeout(t);
     }
   };
   const fetchBatch = async (urls) => {
     for (let i = 0; i < urls.length; i += 6) {
       const texts = await Promise.all(urls.slice(i, i + 6).map((u) => fetchText(u)));
       texts.forEach((t) => scanJson(t));
-      if (out.payloads.length >= 6) break;
+      if (out.payloads.length >= 12) break;
     }
   };
   try {
@@ -4375,13 +4424,15 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
     const hostKey = Object.keys(PLATFORM_ENDPOINTS).find(
       (h) => location.hostname === h || location.hostname.endsWith('.' + h));
     const platformPaths = hostKey ? PLATFORM_ENDPOINTS[hostKey] : [];
-    // Platform candidates first (most likely to carry the signal),
-    // then observed resource URLs, then generic REST guesses.
+    // Platform candidates first, then observed resource URLs.
+    // Generic REST guesses only on unknown hosts: on a known host
+    // (muse.ai above all) they only fill the payload list with
+    // noise and used to suppress the real subscription action.
     const ordered = [];
     const add = (u) => { if (!ordered.includes(u)) ordered.push(u); };
     platformPaths.forEach(add);
     Array.from(urls).forEach(add);
-    GENERIC_ENDPOINTS.forEach(add);
+    if (!hostKey) GENERIC_ENDPOINTS.forEach(add);
     await fetchBatch(ordered.slice(0, 14));
     // Claude: derive /api/organizations/{id}/usage from the org list.
     if (/(^|\\.)claude\\.ai$/i.test(location.hostname)) {
@@ -4389,93 +4440,142 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
       const uuid = orgText && orgText.match(
         /"uuid"\\s*:\\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i);
       if (uuid) {
-        scanJson(await fetchText('/api/organizations/' + uuid[1] + '/usage'));
-        if (out.payloads.length === 0) {
-          scanJson(await fetchText('/api/organizations/' + uuid[1] + '/subscription_details'));
+        const usage = await fetchText('/api/organizations/' + uuid[1] + '/usage');
+        if (!scanJson(usage, true)) {
+          scanJson(await fetchText(
+            '/api/organizations/' + uuid[1] + '/subscription_details'), true);
         }
       }
     }
     // ChatGPT: conversation init carries limits_progress/message_cap;
-    // it is the same call the page itself makes on load.
-    if (/(^|\\.)chatgpt\\.com$/i.test(location.hostname) && out.payloads.length === 0) {
+    // it is the same call the page itself makes on load. Not gated on
+    // an empty payload list any more.
+    if (/(^|\\.)chatgpt\\.com$/i.test(location.hostname)) {
       scanJson(await fetchText('/backend-api/conversation/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
-      }));
+      }), true);
     }
   } catch (e) {}
   // muse.ai: quota lives behind fetchSubscriptionAction (Settings>Usage).
+  const MUSE_SIGNAL = /(percentUsed|quotaStatus|usageRowValueLabel|topup|resetsAt|"state"\\s*:\\s*"(UNLIMITED|ACTIVE|DEPLETED)")/;
   const tryMuseActions = async (ids) => {
     for (const id of ids.slice(0, 3)) {
-      const body = await fetchText(location.pathname, {
+      // Same shape as the native protocol call: POST / (not the
+      // current chat path), includeAgreement body, RSC Accept.
+      const body = await fetchText('/', {
         method: 'POST',
-        headers: { 'Next-Action': id, 'Content-Type': 'text/plain;charset=UTF-8' },
-        body: '[]',
+        headers: {
+          'Next-Action': id,
+          'Content-Type': 'text/plain;charset=UTF-8',
+          Accept: 'text/x-component',
+        },
+        body: '[{"includeAgreement":true}]',
       }, 'next-action');
-      if (scanJson(body)) return true;
+      if (body) scanJson(body, true);
+      if (body && MUSE_SIGNAL.test(body)) return id;
     }
-    return false;
+    return null;
   };
-  try {
-    if (/(^|\\.)muse\\.ai$/i.test(location.hostname) && out.payloads.length === 0) {
-      let ids = Array.isArray(window.__aiproQuotaActionIds)
-        ? window.__aiproQuotaActionIds : [];
-      if (ids.length === 0 && window.__aiproQuotaActionId) {
-        ids = [window.__aiproQuotaActionId];
-      }
-      if (ids.length === 0) {
-        const chunkUrls = new Set();
-        performance.getEntriesByType('resource').forEach((e) => {
-          if (/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name);
-        });
-        document.querySelectorAll('script[src]').forEach((s) => {
-          if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
-        });
-        // More chunks than before (48) and more action-name patterns:
-        // the subscription action may live in a lazily-named chunk or
-        // be referenced as getSubscription/usageAction. Candidates are
-        // hex ids in a window around a keyword, best keyword first.
-        const KEYWORDS = ['fetchSubscriptionAction', 'getSubscription',
-          'subscriptionAction', 'fetchUsageAction', 'getUsage', 'usageAction',
-          'fetchSubscription', 'subscription'];
-        const ranked = new Map();
-        const chunks = Array.from(chunkUrls).slice(0, 48);
-        for (let i = 0; i < chunks.length && ranked.size < 6; i += 8) {
-          const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
-            try { const r = await fetch(u); return r.ok ? (await r.text()).slice(0, 400000) : ''; }
-            catch (e) { return ''; }
-          }));
-          for (const txt of texts) {
-            for (let k = 0; k < KEYWORDS.length; k++) {
-              let idx = txt.indexOf(KEYWORDS[k]);
-              let guard = 0;
-              while (idx !== -1 && guard < 8) {
-                guard++;
-                const win = txt.slice(Math.max(0, idx - 200), idx + 240);
-                const hexes = win.match(/[a-f0-9]{40,64}/g) || [];
-                for (const hex of hexes) {
-                  if (!ranked.has(hex) || ranked.get(hex) > k) ranked.set(hex, k);
-                }
-                idx = txt.indexOf(KEYWORDS[k], idx + KEYWORDS[k].length);
+  const discoverMuseActionIds = async () => {
+    const chunkUrls = new Set();
+    performance.getEntriesByType('resource').forEach((e) => {
+      if (/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name);
+    });
+    document.querySelectorAll('script[src]').forEach((s) => {
+      if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
+    });
+    // Validated extraction only: a createServerReference("<hex>")
+    // call bound near a subscription keyword (exact name argument
+    // best). Bare hex hashes near a keyword are never guessed.
+    const KEYWORDS = ['fetchSubscriptionAction', 'getSubscription',
+      'subscriptionAction', 'fetchUsageAction', 'getUsage', 'usageAction',
+      'fetchSubscription', 'subscription'];
+    const ranked = new Map();
+    const chunks = Array.from(chunkUrls).slice(0, 48);
+    for (let i = 0; i < chunks.length && ranked.size < 6; i += 8) {
+      const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 5000);
+        try {
+          const r = await fetch(u, {
+            credentials: 'include', signal: ctl.signal,
+            headers: { 'x-aipro-quota': '1' },
+          });
+          return r.ok ? (await r.text()).slice(0, 400000) : '';
+        } catch (e) { return ''; } finally { clearTimeout(t); }
+      }));
+      for (const txt of texts) {
+        if (!txt) continue;
+        const refs = [];
+        const re = /createServerReference\\(\\s*["']([a-f0-9]{40,64})["']([^)]{0,200})\\)/gi;
+        let m;
+        while ((m = re.exec(txt)) !== null) {
+          refs.push({ id: m[1], at: m.index, tail: m[2] || '' });
+        }
+        if (refs.length === 0) continue;
+        for (let k = 0; k < KEYWORDS.length; k++) {
+          let idx = txt.indexOf(KEYWORDS[k]);
+          let guard = 0;
+          while (idx !== -1 && guard < 8) {
+            guard++;
+            for (const ref of refs) {
+              const exactName = ref.tail.includes(KEYWORDS[k]);
+              const dist = Math.abs(ref.at - idx);
+              if (!exactName && dist > 600) continue;
+              const score = (exactName ? 0 : 100000) + k * 10000 + dist;
+              if (!ranked.has(ref.id) || ranked.get(ref.id) > score) {
+                ranked.set(ref.id, score);
               }
             }
+            idx = txt.indexOf(KEYWORDS[k], idx + KEYWORDS[k].length);
           }
         }
-        ids = Array.from(ranked.entries())
-          .sort((a, b) => a[1] - b[1]).map((e) => e[0]).slice(0, 3);
-        if (ids.length > 0) {
-          window.__aiproQuotaActionIds = ids;
-          window.__aiproQuotaActionId = ids[0];
+      }
+    }
+    return Array.from(ranked.entries())
+      .sort((a, b) => a[1] - b[1]).map((e) => e[0]).slice(0, 3);
+  };
+  try {
+    if (/(^|\\.)muse\\.ai$/i.test(location.hostname)) {
+      const validId = (id) => typeof id === 'string'
+        && /^[a-f0-9]{40,64}$/i.test(id);
+      let cached = (Array.isArray(window.__aiproQuotaActionIds)
+        ? window.__aiproQuotaActionIds : []).filter(validId);
+      if (cached.length === 0 && validId(window.__aiproQuotaActionId)) {
+        cached = [window.__aiproQuotaActionId];
+      }
+      const tried = new Set();
+      let verified = null;
+      // Cached/known id first; a failure invalidates the cache and
+      // falls through to chunk discovery instead of trusting it
+      // forever. Only a signal-bearing response re-caches an id.
+      const firstIds = cached.length > 0 ? cached : [KNOWN_ACTION_ID];
+      firstIds.forEach((id) => tried.add(id));
+      verified = await tryMuseActions(firstIds);
+      if (!verified) {
+        window.__aiproQuotaActionIds = [];
+        window.__aiproQuotaActionId = undefined;
+        const fresh = (await discoverMuseActionIds())
+          .filter((id) => !tried.has(id));
+        out.diag.actionCandidates = fresh.length;
+        if (fresh.length > 0) verified = await tryMuseActions(fresh);
+        if (!verified && !tried.has(KNOWN_ACTION_ID)) {
+          verified = await tryMuseActions([KNOWN_ACTION_ID]);
         }
       }
-      out.diag.actionCandidates = ids.length;
-      out.diag.actionFound = ids.length > 0;
-      if (ids.length > 0) await tryMuseActions(ids);
+      out.diag.actionFound = Boolean(verified)
+        || out.diag.actionCandidates > 0 || cached.length > 0;
+      if (verified) {
+        window.__aiproQuotaActionIds = [verified];
+        window.__aiproQuotaActionId = verified;
+        out.diag.actionCandidates = Math.max(out.diag.actionCandidates, 1);
+      }
     }
   } catch (e) {}
   // Wait/retry once: SPA usage data often lands after first paint.
-  if (out.payloads.length === 0) {
+  if (out.payloads.length === 0 && !out.diag.loginRedirect) {
     try {
       out.diag.retried = true;
       await new Promise((r) => setTimeout(r, 1500));
@@ -4490,6 +4590,95 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
   return out;
 })()`;
 
+// src/lib/userAgent.ts
+var CHROME_TOKEN = /Chrome\/(\d+(?:\.\d+){0,3})/;
+var PLATFORM_SEGMENT = /^Mozilla\/5\.0 \(([^)]*)\)/;
+function chromeVersionFromUa(rawUa) {
+  const m = CHROME_TOKEN.exec(rawUa || "");
+  return m ? m[1] : null;
+}
+function cleanUserAgent(rawUa) {
+  const raw = (rawUa || "").trim();
+  const version = chromeVersionFromUa(raw);
+  const platform = PLATFORM_SEGMENT.exec(raw)?.[1]?.trim();
+  if (version && platform) {
+    return `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version} Safari/537.36`;
+  }
+  return raw.replace(/\sElectron\/[^\s]+/g, "").replace(/\s(?:AIPro|AI\s?Pro|MuseDesk|muse-desk)\/[^\s]+/gi, "").replace(/\s{2,}/g, " ").trim();
+}
+function clientHintPlatform(cleanUa) {
+  const platform = PLATFORM_SEGMENT.exec(cleanUa || "")?.[1] || "";
+  if (/Windows/i.test(platform)) return "Windows";
+  if (/Macintosh|Mac OS X/i.test(platform)) return "macOS";
+  if (/CrOS/i.test(platform)) return "Chrome OS";
+  if (/Android/i.test(platform)) return "Android";
+  if (/Linux|X11/i.test(platform)) return "Linux";
+  return null;
+}
+var EMBEDDED_BRAND = /electron|aipro|ai\s?pro|musedesk|muse-desk|webview/i;
+function alignBrandList(value, major, fullVersion, full) {
+  const brands = [];
+  const re = /"([^"]+)"\s*;\s*v="([^"]*)"/g;
+  let m;
+  while ((m = re.exec(value)) !== null) {
+    const brand = m[1];
+    if (EMBEDDED_BRAND.test(brand)) continue;
+    const isEngine = /^(Chromium|Google Chrome)$/i.test(brand);
+    brands.push({
+      brand,
+      version: isEngine ? full ? fullVersion : major : m[2]
+    });
+  }
+  if (!brands.some((b) => /^Chromium$/i.test(b.brand))) {
+    brands.push({ brand: "Chromium", version: full ? fullVersion : major });
+  }
+  return brands.map((b) => `"${b.brand}";v="${b.version}"`).join(", ");
+}
+var QUOTA_REQUEST_HEADER = "x-aipro-quota";
+function alignClientHintHeaders(headers, cleanUa) {
+  const out = { ...headers };
+  const markerKey = Object.keys(out).find(
+    (k) => k.toLowerCase() === QUOTA_REQUEST_HEADER
+  );
+  if (markerKey) {
+    delete out[markerKey];
+    return out;
+  }
+  const version = chromeVersionFromUa(cleanUa);
+  const platform = clientHintPlatform(cleanUa);
+  for (const key of Object.keys(out)) {
+    const lower = key.toLowerCase();
+    if (lower === "user-agent") {
+      out[key] = cleanUa;
+    } else if (version && lower === "sec-ch-ua") {
+      out[key] = alignBrandList(out[key], version.split(".")[0], version, false);
+    } else if (version && lower === "sec-ch-ua-full-version-list") {
+      out[key] = alignBrandList(out[key], version.split(".")[0], version, true);
+    } else if (version && lower === "sec-ch-ua-full-version") {
+      out[key] = `"${version}"`;
+    } else if (platform && lower === "sec-ch-ua-platform") {
+      out[key] = `"${platform}"`;
+    } else if (lower === "sec-ch-ua-mobile") {
+      out[key] = "?0";
+    }
+  }
+  if (!Object.keys(out).some((k) => k.toLowerCase() === "user-agent")) {
+    out["User-Agent"] = cleanUa;
+  }
+  return out;
+}
+var VERIFICATION_HOST = /(^|\.)(challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\.net|turnstile\.cloudflare\.com)$/i;
+function isVerificationHost(hostname) {
+  return VERIFICATION_HOST.test((hostname || "").trim());
+}
+function isVerificationUrl(url) {
+  try {
+    return isVerificationHost(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
 // src/lib/nativeQuota.ts
 function isNativeQuotaPlatform(platform) {
   return platform === "muse" || platform === "hark" || platform === "chatgpt";
@@ -4500,7 +4689,6 @@ var NATIVE_QUOTA_ORIGIN = {
   chatgpt: "https://chatgpt.com"
 };
 var NATIVE_QUOTA_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
-var DEFAULT_MUSE_SUB_ACTION_ID = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
 var discoveredActionId = null;
 function museHeaders() {
   return {
@@ -4522,18 +4710,57 @@ function harkHeaders() {
     Accept: "application/json"
   };
 }
-function buildCookieHeader(cookies, nowSec = Math.floor(Date.now() / 1e3)) {
+function isLoginRedirectUrl(finalUrl, requestUrl) {
+  if (!finalUrl || finalUrl === requestUrl) return false;
+  let u;
+  try {
+    u = new URL(finalUrl);
+  } catch {
+    return false;
+  }
+  if (/(^|\.)accounts\.google\.com$/i.test(u.hostname)) return true;
+  return /\/(login|signin|sign-in)(\/|$)/i.test(u.pathname) || /\/auth\/(login|signin|sign-in)(\/|$)/i.test(u.pathname);
+}
+function buildCookieHeader(cookies, nowSec = Math.floor(Date.now() / 1e3), targetHost) {
+  const host = (targetHost ?? "").trim().toLowerCase().replace(/^\./, "");
   const byName = /* @__PURE__ */ new Map();
+  const better = (a, b) => {
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return a[i] > b[i];
+    }
+    return false;
+  };
   for (const c of cookies ?? []) {
     const name = (c?.name ?? "").trim();
     const value = c?.value ?? "";
     if (!name || !value || /[\s;=]/.test(name)) continue;
     if (/[\r\n]/.test(value)) continue;
     if (c.expirationDate && c.expirationDate <= nowSec) continue;
-    const pathLen = (c.path || "/").length;
+    const domainRaw = (c.domain ?? "").trim().toLowerCase();
+    const domain = domainRaw.replace(/^\./, "");
+    const isDomainCookie = domainRaw.startsWith(".") || c.hostOnly === false;
+    let domainTier = 1;
+    if (domain && host) {
+      if (!isDomainCookie && domain === host) {
+        domainTier = 3;
+      } else if (isDomainCookie && (domain === host || host.endsWith(`.${domain}`))) {
+        domainTier = 2;
+      } else {
+        continue;
+      }
+    } else if (domain) {
+      domainTier = 2;
+    }
+    const path5 = c.path || "/";
+    const rank = [
+      domainTier,
+      path5 === "/" ? 1 : 0,
+      domain.length,
+      path5.length
+    ];
     const prev = byName.get(name);
-    if (!prev || pathLen >= prev.pathLen) {
-      byName.set(name, { value, pathLen });
+    if (!prev || better(rank, prev.rank)) {
+      byName.set(name, { value, rank });
     }
   }
   const parts = [...byName.entries()].map(([n, v]) => `${n}=${v.value}`);
@@ -4542,11 +4769,15 @@ function buildCookieHeader(cookies, nowSec = Math.floor(Date.now() / 1e3)) {
 function extractNextStaticChunks(html, baseUrl, limit = 12) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
-  const re = /\/_next\/static\/[^\s"'<>\\]+\.js(?:\?[^\s"'<>\\]*)?/g;
+  const re = /["'(=\s](\/_next\/static\/[^\s"'<>\\]+\.js(?:\?[^\s"'<>\\]*)?)/g;
   for (const m of (html ?? "").matchAll(re)) {
     let abs;
     try {
-      abs = new URL(m[0], baseUrl).toString();
+      const u = new URL(m[1], baseUrl);
+      if (u.origin !== new URL(baseUrl).origin) continue;
+      if (!u.pathname.startsWith("/_next/static/")) continue;
+      if (!u.pathname.endsWith(".js")) continue;
+      abs = u.toString();
     } catch {
       continue;
     }
@@ -4559,48 +4790,42 @@ function extractNextStaticChunks(html, baseUrl, limit = 12) {
 }
 var ACTION_ID_RE = /^[a-f0-9]{40,64}$/i;
 function extractFetchSubscriptionActionId(chunkTexts) {
-  for (const text of chunkTexts ?? []) {
-    if (!text) continue;
-    const pos = text.indexOf("fetchSubscriptionAction");
-    if (pos < 0) continue;
-    const slice = text.slice(Math.max(0, pos - 220), pos);
-    const ref = slice.lastIndexOf("createServerReference");
-    if (ref < 0) continue;
-    const parts = slice.slice(ref).split('"');
-    for (let i = parts.length - 1; i >= 0; i--) {
-      const part = parts[i];
-      if (part.length >= 32 && part.length <= 64 && /^[a-f0-9]+$/i.test(part)) {
-        return part;
-      }
-    }
-  }
+  const NAME = "fetchSubscriptionAction";
   let best = null;
   const consider = (id, score) => {
     if (!ACTION_ID_RE.test(id)) return;
+    if (/^(.)\1+$/.test(id)) return;
     if (!best || score < best.score) best = { id, score };
   };
   for (const text of chunkTexts ?? []) {
-    if (!text || !text.includes("fetchSubscriptionAction")) continue;
-    let idx = text.indexOf("fetchSubscriptionAction");
+    if (!text || !text.includes(NAME)) continue;
+    const refs = [];
+    const re = /createServerReference\(\s*["']([a-f0-9]{40,64})["']([^)]{0,240})\)/gi;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      refs.push({ id: m[1], at: m.index, tail: m[2] ?? "" });
+    }
+    if (refs.length === 0) continue;
+    let idx = text.indexOf(NAME);
     let guard = 0;
     while (idx !== -1 && guard < 16) {
       guard += 1;
-      const start = Math.max(0, idx - 1200);
-      const win = text.slice(start, idx + 1200);
-      const nameAt = idx - start;
-      for (const m of win.matchAll(
-        /createServerReference\(\s*["']([a-f0-9]{40,64})["']/gi
-      )) {
-        consider(m[1], Math.abs((m.index ?? 0) - nameAt));
-      }
-      if (!best) {
-        for (const m of win.matchAll(/\b([a-f0-9]{40,64})\b/gi)) {
-          consider(m[1], 1e5 + Math.abs((m.index ?? 0) - nameAt));
+      for (const ref of refs) {
+        if (ref.tail.includes(NAME)) {
+          consider(ref.id, Math.abs(ref.at - idx));
+          continue;
         }
+        const between = text.slice(idx + NAME.length, ref.at);
+        if (ref.at > idx && between.length <= 8 && /^[\s=:,]*$/.test(between)) {
+          consider(ref.id, 1e4 + between.length);
+          continue;
+        }
+        const dist = Math.abs(ref.at - idx);
+        if (dist <= 600) consider(ref.id, 1e5 + dist);
       }
-      idx = text.indexOf("fetchSubscriptionAction", idx + 1);
+      idx = text.indexOf(NAME, idx + NAME.length);
     }
-    if (best && best.score < 1e5) break;
+    if (best && best.score < 1e4) break;
   }
   return best ? best.id : null;
 }
@@ -4656,20 +4881,25 @@ function parseMuseSubscriptionRsc(text) {
       if (lab != null) norm.topupLabel = String(lab);
     }
     if (!norm.topupLabel) {
-      const bal = Number(usage.topupBalance ?? parsed?.topupBalance);
-      const tot = Number(usage.topupTotal ?? parsed?.topupTotal);
+      const balRaw = usage.topupBalance ?? parsed?.topupBalance;
+      const totRaw = usage.topupTotal ?? parsed?.topupTotal;
+      const bal = balRaw == null || balRaw === "" ? NaN : Number(balRaw);
+      const tot = totRaw == null || totRaw === "" ? NaN : Number(totRaw);
       if (Number.isFinite(bal) && Number.isFinite(tot) && tot > 0) {
-        norm.topupLabel = `\u5269\u4F59 ${bal}/${tot}`;
+        norm.topupLabel = `\u5269\u4F59 ${Math.max(0, bal)}/${tot}`;
+      } else if (Number.isFinite(bal)) {
+        norm.topupLabel = `\u5269\u4F59 ${Math.max(0, bal)}`;
       }
     }
+    const depleted = usage.quotaStatus === "DEPLETED" || usage.state === "DEPLETED";
     const label = parseQuotaPayload(JSON.stringify(norm));
     if (label) return label;
+    if (depleted) return "\u5DF2\u7528\u5C3D";
     const rowValue = typeof usage.usageRowValueLabel === "string" ? usage.usageRowValueLabel.trim() : "";
     if (usage.state === "UNLIMITED") {
       return (rowValue || "\u65E0\u9650\u989D\u5EA6").slice(0, 72);
     }
     if (rowValue) return rowValue.slice(0, 72);
-    if (usage.quotaStatus === "DEPLETED") return "\u5DF2\u7528\u5C3D";
     if (usage.quotaStatus === "LOW") return "\u989D\u5EA6\u504F\u4F4E";
     if (usage.state) return "\u989D\u5EA6\u5145\u8DB3";
   }
@@ -4693,8 +4923,12 @@ function fmtReset2(raw) {
 }
 function harkWindow(root, key) {
   const num2 = (v) => {
-    const n = typeof v === "number" ? v : Number(v);
-    return Number.isFinite(n) ? n : null;
+    if (typeof v === "number") return Number.isFinite(v) ? v : null;
+    if (typeof v === "string" && v.trim() !== "") {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
   };
   const nested = root[key];
   if (nested && typeof nested === "object") {
@@ -4725,8 +4959,9 @@ function parseHarkBillingSummary(text) {
       root = parsed;
       for (const k of ["data", "summary", "billing"]) {
         const inner = root[k];
-        if (inner && typeof inner === "object" && !harkWindow(root, "daily") && !harkWindow(root, "pool")) {
+        if (inner && typeof inner === "object" && !harkWindow(root, "daily") && !harkWindow(root, "pool") && (harkWindow(inner, "daily") || harkWindow(inner, "pool"))) {
           root = inner;
+          break;
         }
       }
     }
@@ -4738,11 +4973,12 @@ function parseHarkBillingSummary(text) {
   const pool = harkWindow(root, "pool");
   if (!daily && !pool) return parseQuotaPayload(text);
   const part = (label2, w) => {
+    const used = Math.max(0, w.used);
     const leftPct = Math.max(
       0,
-      Math.min(100, Math.round((1 - w.used / w.limit) * 100))
+      Math.min(100, Math.round((1 - used / w.limit) * 100))
     );
-    return `${label2}\u5269\u4F59 ${leftPct}%\uFF08\u5DF2\u7528 ${w.used}/${w.limit}\uFF09`;
+    return `${label2}\u5269\u4F59 ${leftPct}%\uFF08\u5DF2\u7528 ${used}/${w.limit}\uFF09`;
   };
   const windows = [
     ...daily ? [{ label: "\u4ECA\u65E5", w: daily }] : [],
@@ -4755,21 +4991,44 @@ function parseHarkBillingSummary(text) {
 }
 async function request(ctx, url, init = {}, diagLabel) {
   const path5 = diagLabel ?? safePath(url);
-  try {
+  let timer;
+  const work = (async () => {
     const res = await ctx.fetchFn(url, {
       ...init,
       headers: {
         "User-Agent": NATIVE_QUOTA_UA,
         ...ctx.cookieHeader ? { Cookie: ctx.cookieHeader } : {},
-        ...init.headers ?? {}
+        ...init.headers ?? {},
+        // Marker last so it cannot be overridden: the session UA
+        // hook strips it and must not rewrite quota requests to
+        // the embedded UA (UA/sec-ch-ua mismatch -> WAF reject).
+        [QUOTA_REQUEST_HEADER]: "1"
       }
     });
-    ctx.endpointsTried.push(`${path5}:${res.status}`);
+    const loginRedirect = isLoginRedirectUrl(res.url, url);
+    ctx.endpointsTried.push(
+      loginRedirect ? `${path5}:login` : `${path5}:${res.status}`
+    );
+    if (loginRedirect) return { status: res.status, text: "", loginRedirect };
     const text = res.status >= 200 && res.status < 300 ? (await res.text()).slice(0, 2e6) : "";
-    return { status: res.status, text };
+    return { status: res.status, text, loginRedirect: false };
+  })();
+  work.catch(() => void 0);
+  try {
+    return await Promise.race([
+      work,
+      new Promise((_resolve, reject2) => {
+        timer = setTimeout(
+          () => reject2(new Error("quota request timeout")),
+          ctx.timeoutMs
+        );
+      })
+    ]);
   } catch {
     ctx.endpointsTried.push(`${path5}:err`);
-    return { status: 0, text: "" };
+    return { status: 0, text: "", loginRedirect: false };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 function safePath(url) {
@@ -4780,6 +5039,37 @@ function safePath(url) {
   }
 }
 var isUnauth = (status) => status === 401 || status === 403;
+function parseJsonObject(text) {
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+var isNonEmptyObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length > 0;
+function sessionVerdict(platform, text) {
+  const obj = parseJsonObject(text);
+  if (!obj) {
+    return !text || text.trim() === "null" ? "out" : "unknown";
+  }
+  if (platform === "muse") {
+    if (obj.ok === true) return "in";
+    if (obj.ok === false) return "out";
+    return "unknown";
+  }
+  if (platform === "chatgpt" && typeof obj.accessToken === "string" && obj.accessToken.trim()) {
+    return "in";
+  }
+  if (isNonEmptyObject(obj.user) || isNonEmptyObject(obj.session)) {
+    return "in";
+  }
+  if ("user" in obj || "session" in obj || "accessToken" in obj) {
+    return "out";
+  }
+  return Object.keys(obj).length === 0 ? "out" : "unknown";
+}
 async function postMuseSubAction(ctx, actionId) {
   const res = await request(
     ctx,
@@ -4796,7 +5086,9 @@ async function postMuseSubAction(ctx, actionId) {
     },
     "next-action"
   );
-  if (isUnauth(res.status)) return { label: null, unauthenticated: true };
+  if (res.loginRedirect || isUnauth(res.status)) {
+    return { label: null, unauthenticated: true };
+  }
   if (res.status < 200 || res.status >= 300) {
     return { label: null, unauthenticated: false };
   }
@@ -4812,13 +5104,13 @@ async function fetchMuseQuota(ctx) {
     headers: { ...museHeaders(), "Content-Type": "application/json" },
     body: "{}"
   });
-  const authOk = auth.status >= 200 && auth.status < 300 && /"ok"\s*:\s*true/.test(auth.text);
-  if (isUnauth(auth.status) || auth.status >= 200 && auth.status < 300 && !authOk) {
+  if (auth.loginRedirect || isUnauth(auth.status) || auth.status >= 200 && auth.status < 300 && sessionVerdict("muse", auth.text) === "out") {
     return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
   }
   const firstId = discoveredActionId ?? DEFAULT_MUSE_SUB_ACTION_ID;
   const first = await postMuseSubAction(ctx, firstId);
   if (first.label) {
+    discoveredActionId = firstId;
     return done(ctx, first.label, {
       actionFound: true,
       detail: "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09"
@@ -4831,44 +5123,53 @@ async function fetchMuseQuota(ctx) {
       detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55"
     });
   }
+  if (discoveredActionId === firstId) discoveredActionId = null;
   const home = await request(ctx, `${origin}/`, { headers: museHeaders() });
-  if (!home.text) {
-    return done(ctx, null, { actionFound: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u53D6\u5230\u9996\u9875" });
-  }
-  const chunks = extractNextStaticChunks(home.text, origin, 12);
-  const texts = [];
-  for (let i = 0; i < chunks.length; i += 6) {
-    const batch = await Promise.all(
-      chunks.slice(i, i + 6).map((u) => request(ctx, u, { headers: museHeaders() }, "/_next/static/*.js"))
-    );
-    for (const r of batch) if (r.text) texts.push(r.text);
-    if (extractFetchSubscriptionActionId(texts)) break;
-  }
-  const freshId = extractFetchSubscriptionActionId(texts);
-  if (!freshId) {
-    return done(ctx, null, {
-      actionFound: false,
-      detail: "\u539F\u751F\u63A5\u53E3\u672A\u627E\u5230\u8BA2\u9605 action"
-    });
-  }
-  if (freshId === firstId) {
-    return done(ctx, null, {
-      actionFound: true,
-      detail: "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7"
-    });
-  }
-  discoveredActionId = freshId;
-  const second = await postMuseSubAction(ctx, freshId);
-  if (second.unauthenticated) {
+  if (home.loginRedirect) {
     return done(ctx, null, {
       actionFound: true,
       unauthenticated: true,
       detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55"
     });
   }
-  return done(ctx, second.label, {
-    actionFound: true,
-    detail: second.label ? "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09" : "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7"
+  let freshId = null;
+  if (home.text) {
+    const chunks = extractNextStaticChunks(home.text, origin, 12);
+    const texts = [];
+    for (let i = 0; i < chunks.length; i += 6) {
+      const batch = await Promise.all(
+        chunks.slice(i, i + 6).map((u) => request(ctx, u, { headers: museHeaders() }, "/_next/static/*.js"))
+      );
+      for (const r of batch) if (r.text) texts.push(r.text);
+      if (extractFetchSubscriptionActionId(texts)) break;
+    }
+    freshId = extractFetchSubscriptionActionId(texts);
+  }
+  const candidates = [];
+  if (freshId && freshId !== firstId) candidates.push(freshId);
+  if (firstId !== DEFAULT_MUSE_SUB_ACTION_ID && !candidates.includes(DEFAULT_MUSE_SUB_ACTION_ID)) {
+    candidates.push(DEFAULT_MUSE_SUB_ACTION_ID);
+  }
+  for (const candidate of candidates) {
+    const res = await postMuseSubAction(ctx, candidate);
+    if (res.label) {
+      discoveredActionId = candidate;
+      return done(ctx, res.label, {
+        actionFound: true,
+        detail: "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09"
+      });
+    }
+    if (res.unauthenticated) {
+      return done(ctx, null, {
+        actionFound: true,
+        unauthenticated: true,
+        detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55"
+      });
+    }
+  }
+  return done(ctx, null, {
+    actionFound: Boolean(freshId) || firstId === DEFAULT_MUSE_SUB_ACTION_ID,
+    detail: !home.text ? "\u539F\u751F\u63A5\u53E3\u672A\u53D6\u5230\u9996\u9875" : freshId ? "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7" : "\u539F\u751F\u63A5\u53E3\u672A\u627E\u5230\u8BA2\u9605 action"
   });
 }
 async function fetchHarkQuota(ctx) {
@@ -4876,19 +5177,19 @@ async function fetchHarkQuota(ctx) {
   const session3 = await request(ctx, `${origin}/api/auth/get-session`, {
     headers: harkHeaders()
   });
-  const signedOut = isUnauth(session3.status) || session3.status === 200 && !session3.text.includes('"user"') && !session3.text.includes('"session"');
-  if (signedOut) {
+  if (session3.loginRedirect || isUnauth(session3.status) || session3.status === 200 && sessionVerdict("hark", session3.text) === "out") {
     return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
   }
   const billing = await request(ctx, `${origin}/api/billing/summary`, {
     headers: harkHeaders()
   });
-  if (isUnauth(billing.status)) {
+  if (billing.loginRedirect || isUnauth(billing.status)) {
     return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
   }
   const label = billing.text ? parseHarkBillingSummary(billing.text) : null;
+  const empty = billing.status >= 200 && billing.status < 300 && (!billing.text.trim() || billing.text.trim() === "{}" || billing.text.trim() === "null");
   return done(ctx, label, {
-    detail: label ? "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09" : "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7"
+    detail: label ? "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09" : empty ? "\u539F\u751F\u63A5\u53E3\u989D\u5EA6\u4E3A\u7A7A\uFF08\u65E0\u7528\u91CF\u6570\u636E\uFF09" : "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7"
   });
 }
 var CHATGPT_CANDIDATES = [
@@ -4902,20 +5203,12 @@ async function fetchChatGptQuota(ctx) {
   const session3 = await request(ctx, `${origin}/api/auth/session`, {
     headers: { Accept: "application/json" }
   });
-  if (isUnauth(session3.status)) {
+  if (session3.loginRedirect || isUnauth(session3.status) || session3.status === 200 && sessionVerdict("chatgpt", session3.text) === "out") {
     return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
   }
-  let accessToken = "";
-  try {
-    const parsed = JSON.parse(session3.text);
-    if (typeof parsed.accessToken === "string") {
-      accessToken = parsed.accessToken;
-    }
-  } catch {
-  }
-  if (session3.status === 200 && !accessToken && !session3.text.includes("user")) {
-    return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
-  }
+  const sessionObj = parseJsonObject(session3.text);
+  const accessToken = typeof sessionObj?.accessToken === "string" ? sessionObj.accessToken.trim() : "";
+  let sawUnauth = false;
   for (const cand of CHATGPT_CANDIDATES) {
     const res = await request(ctx, `${origin}${cand.path}`, {
       method: cand.method,
@@ -4926,11 +5219,17 @@ async function fetchChatGptQuota(ctx) {
       },
       ...cand.body ? { body: cand.body } : {}
     });
-    if (isUnauth(res.status)) continue;
+    if (res.loginRedirect || isUnauth(res.status)) {
+      sawUnauth = true;
+      continue;
+    }
     const label = res.text ? parseQuotaPayload(res.text) : null;
     if (label) return done(ctx, label, { detail: "\u539F\u751F\u63A5\u53E3\uFF08Cookie \u76F4\u8FDE\uFF09" });
   }
-  return done(ctx, null, { detail: "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7" });
+  return done(ctx, null, {
+    ...sawUnauth ? { unauthenticated: true } : {},
+    detail: sawUnauth ? "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" : "\u539F\u751F\u63A5\u53E3\u65E0\u989D\u5EA6\u4FE1\u53F7"
+  });
 }
 function done(ctx, label, extra = {}) {
   return {
@@ -4946,7 +5245,8 @@ async function fetchNativeQuota(opts) {
     cookieHeader: opts.cookieHeader,
     cookieCount: opts.cookieCount,
     userAgent: opts.userAgent,
-    endpointsTried: []
+    endpointsTried: [],
+    timeoutMs: opts.timeoutMs ?? 12e3
   };
   if (!opts.cookieHeader || opts.cookieCount === 0) {
     return done(ctx, null, {
@@ -4965,87 +5265,6 @@ async function fetchNativeQuota(opts) {
     }
   } catch {
     return done(ctx, null, { detail: "\u539F\u751F\u63A5\u53E3\u8BF7\u6C42\u5931\u8D25" });
-  }
-}
-
-// src/lib/userAgent.ts
-var CHROME_TOKEN = /Chrome\/(\d+(?:\.\d+){0,3})/;
-var PLATFORM_SEGMENT = /^Mozilla\/5\.0 \(([^)]*)\)/;
-function chromeVersionFromUa(rawUa) {
-  const m = CHROME_TOKEN.exec(rawUa || "");
-  return m ? m[1] : null;
-}
-function cleanUserAgent(rawUa) {
-  const raw = (rawUa || "").trim();
-  const version = chromeVersionFromUa(raw);
-  const platform = PLATFORM_SEGMENT.exec(raw)?.[1]?.trim();
-  if (version && platform) {
-    return `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version} Safari/537.36`;
-  }
-  return raw.replace(/\sElectron\/[^\s]+/g, "").replace(/\s(?:AIPro|AI\s?Pro|MuseDesk|muse-desk)\/[^\s]+/gi, "").replace(/\s{2,}/g, " ").trim();
-}
-function clientHintPlatform(cleanUa) {
-  const platform = PLATFORM_SEGMENT.exec(cleanUa || "")?.[1] || "";
-  if (/Windows/i.test(platform)) return "Windows";
-  if (/Macintosh|Mac OS X/i.test(platform)) return "macOS";
-  if (/CrOS/i.test(platform)) return "Chrome OS";
-  if (/Android/i.test(platform)) return "Android";
-  if (/Linux|X11/i.test(platform)) return "Linux";
-  return null;
-}
-var EMBEDDED_BRAND = /electron|aipro|ai\s?pro|musedesk|muse-desk|webview/i;
-function alignBrandList(value, major, fullVersion, full) {
-  const brands = [];
-  const re = /"([^"]+)"\s*;\s*v="([^"]*)"/g;
-  let m;
-  while ((m = re.exec(value)) !== null) {
-    const brand = m[1];
-    if (EMBEDDED_BRAND.test(brand)) continue;
-    const isEngine = /^(Chromium|Google Chrome)$/i.test(brand);
-    brands.push({
-      brand,
-      version: isEngine ? full ? fullVersion : major : m[2]
-    });
-  }
-  if (!brands.some((b) => /^Chromium$/i.test(b.brand))) {
-    brands.push({ brand: "Chromium", version: full ? fullVersion : major });
-  }
-  return brands.map((b) => `"${b.brand}";v="${b.version}"`).join(", ");
-}
-function alignClientHintHeaders(headers, cleanUa) {
-  const out = { ...headers };
-  const version = chromeVersionFromUa(cleanUa);
-  const platform = clientHintPlatform(cleanUa);
-  for (const key of Object.keys(out)) {
-    const lower = key.toLowerCase();
-    if (lower === "user-agent") {
-      out[key] = cleanUa;
-    } else if (version && lower === "sec-ch-ua") {
-      out[key] = alignBrandList(out[key], version.split(".")[0], version, false);
-    } else if (version && lower === "sec-ch-ua-full-version-list") {
-      out[key] = alignBrandList(out[key], version.split(".")[0], version, true);
-    } else if (version && lower === "sec-ch-ua-full-version") {
-      out[key] = `"${version}"`;
-    } else if (platform && lower === "sec-ch-ua-platform") {
-      out[key] = `"${platform}"`;
-    } else if (lower === "sec-ch-ua-mobile") {
-      out[key] = "?0";
-    }
-  }
-  if (!Object.keys(out).some((k) => k.toLowerCase() === "user-agent")) {
-    out["User-Agent"] = cleanUa;
-  }
-  return out;
-}
-var VERIFICATION_HOST = /(^|\.)(challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\.net|turnstile\.cloudflare\.com)$/i;
-function isVerificationHost(hostname) {
-  return VERIFICATION_HOST.test((hostname || "").trim());
-}
-function isVerificationUrl(url) {
-  try {
-    return isVerificationHost(new URL(url).hostname);
-  } catch {
-    return false;
   }
 }
 
@@ -6502,9 +6721,19 @@ var ViewManager = class {
   profileSyncInFlight = /* @__PURE__ */ new Set();
   lastNotifyAt = /* @__PURE__ */ new Map();
   lastActivityCountAt = /* @__PURE__ */ new Map();
+  /** Last SUCCESSFUL quota reading per account (freshness clock).
+   *  Failures never touch this — see record() in refreshQuota. */
   lastQuotaAt = /* @__PURE__ */ new Map();
-  quotaInFlight = /* @__PURE__ */ new Set();
+  /** Last quota attempt (throttles non-forced re-probes). */
+  lastQuotaAttemptAt = /* @__PURE__ */ new Map();
+  /** In-flight quota check per account; concurrent callers join it
+   *  instead of getting undefined / starting a duplicate. */
+  quotaInFlight = /* @__PURE__ */ new Map();
+  /** Force-refresh requested while a check was in flight (cookie
+   *  import / session sync landed mid-check): rerun once after. */
+  quotaPendingForce = /* @__PURE__ */ new Set();
   quotaRetryTimers = /* @__PURE__ */ new Map();
+  quotaSweepInFlight = false;
   /** Last Google-block URL probed per webContents (dedupe text probes). */
   googleBlockProbed = /* @__PURE__ */ new Map();
   lastCacheClearAt = /* @__PURE__ */ new Map();
@@ -7024,6 +7253,7 @@ var ViewManager = class {
     const platform = accountPlatform(account);
     if (!isNativeQuotaPlatform(platform)) return null;
     const origin = NATIVE_QUOTA_ORIGIN[platform];
+    this.ensureDownloadListener(account.id);
     await this.applyProxyForAccount(account).catch(() => void 0);
     const ses = import_electron8.session.fromPartition(this.getPartition(account.id));
     const queryUrls = platform === "hark" ? [`${origin}/`, "https://hark.com/"] : platform === "muse" ? [
@@ -7036,7 +7266,11 @@ var ViewManager = class {
     const cookies = (await Promise.all(
       queryUrls.map((url) => ses.cookies.get({ url }).catch(() => []))
     )).flat();
-    const { header, count } = buildCookieHeader(cookies);
+    const { header, count } = buildCookieHeader(
+      cookies,
+      Math.floor(Date.now() / 1e3),
+      new URL(origin).hostname
+    );
     return fetchNativeQuota({
       platform,
       cookieHeader: header,
@@ -7053,7 +7287,8 @@ var ViewManager = class {
             signal: ctl.signal,
             redirect: "follow"
           });
-          return { status: res.status, text: () => res.text() };
+          const body = await res.text();
+          return { status: res.status, url: res.url, text: async () => body };
         } finally {
           clearTimeout(timer);
         }
@@ -7073,49 +7308,93 @@ var ViewManager = class {
    * snapshot + the account:refresh-quota IPC result).
    */
   async refreshQuota(accountId, force = false, isRetry = false) {
+    const inFlight = this.quotaInFlight.get(accountId);
+    if (inFlight) return inFlight;
     if (!force && !this.isAccountVisible(accountId)) return void 0;
     const now = Date.now();
-    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 9e5) {
+    if (!force && now - (this.lastQuotaAttemptAt.get(accountId) ?? 0) < 9e5) {
       return void 0;
     }
-    if (this.quotaInFlight.has(accountId)) return void 0;
     const account = this.store.getAccount(accountId);
     const rt = this.runtime.get(accountId);
     if (!account || !rt) return void 0;
+    const run = this.doRefreshQuota(accountId, account, rt, force, isRetry);
+    this.quotaInFlight.set(accountId, run);
+    try {
+      return await run;
+    } finally {
+      if (this.quotaInFlight.get(accountId) === run) {
+        this.quotaInFlight.delete(accountId);
+      }
+      if (this.quotaPendingForce.delete(accountId) && this.store.getAccount(accountId)) {
+        void this.refreshQuota(accountId, true);
+      }
+    }
+  }
+  /**
+   * Force a quota re-check after the login state changed under us
+   * (cookie import, 叠号 import, synced session applied). Clears
+   * the attempt throttle; joins/queues behind an in-flight check.
+   */
+  triggerQuotaRefresh(accountId) {
+    const timer = this.quotaRetryTimers.get(accountId);
+    if (timer) {
+      clearTimeout(timer);
+      this.quotaRetryTimers.delete(accountId);
+    }
+    this.lastQuotaAttemptAt.delete(accountId);
+    if (this.quotaInFlight.has(accountId)) {
+      this.quotaPendingForce.add(accountId);
+      return;
+    }
+    void this.refreshQuota(accountId, true).catch(() => void 0);
+  }
+  async doRefreshQuota(accountId, account, rt, force, isRetry) {
+    const now = Date.now();
     const platform = accountPlatform(account);
     const tab = this.getActiveTab(accountId);
     const record = (diag, label) => {
       rt.quotaDiag = diag;
-      rt.quotaCheckedAt = diag.at;
-      if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
-      const patch = { quotaCheckedAt: diag.at };
+      const patch = {};
       const labelChanged = Boolean(label) && accountQuotaChanged(this.store.getAccount(accountId), label);
-      if (labelChanged) patch.quotaLabel = label;
       if (label) {
+        rt.quotaCheckedAt = diag.at;
+        this.lastQuotaAt.set(accountId, diag.at);
+        if (rt.quotaLabel !== label) rt.quotaLabel = label;
+        patch.quotaCheckedAt = diag.at;
+        if (labelChanged) patch.quotaLabel = label;
         if (account.quotaUnknownReason) patch.quotaUnknownReason = void 0;
-      } else if (account.quotaUnknownReason !== diag.reason) {
+      } else if (!rt.quotaLabel && !account.quotaLabel && account.quotaUnknownReason !== diag.reason) {
         patch.quotaUnknownReason = diag.reason;
       }
-      this.store.updateAccount(accountId, patch, { touch: labelChanged });
+      if (Object.keys(patch).length > 0) {
+        this.store.updateAccount(accountId, patch, { touch: labelChanged });
+      }
       if (labelChanged) this.maybeQuotaAlert(account, label);
       this.emitSnapshot();
       return diag;
     };
+    const finish = (diag, label) => {
+      const recorded = record(diag, label);
+      if (!label && diag.reason === "no_signal" && !isRetry) {
+        this.scheduleQuotaRetry(accountId);
+      }
+      return recorded;
+    };
     const currentUrl = tab && !tab.view.webContents.isDestroyed() ? tab.view.webContents.getURL() : rt.currentUrl;
     const knownLoggedOut = rt.profileSyncState === "not_logged_in" || rt.needsLogin || isLoginUrl(platform, currentUrl);
     if (knownLoggedOut && !force) {
-      this.lastQuotaAt.set(accountId, now);
-      return record(
+      this.lastQuotaAttemptAt.set(accountId, now);
+      return finish(
         diagnoseQuotaProbe(null, null, { at: now, loggedIn: false }),
         null
       );
     }
-    this.lastQuotaAt.set(accountId, now);
-    this.quotaInFlight.add(accountId);
+    this.lastQuotaAttemptAt.set(accountId, now);
     try {
       const native = await this.fetchNativeQuotaForAccount(account).catch(() => null);
       if (native?.label) {
-        return record(
+        return finish(
           {
             at: Date.now(),
             reason: "ok",
@@ -7135,7 +7414,7 @@ var ViewManager = class {
         detail: native.detail
       } : null;
       if (native?.unauthenticated && knownLoggedOut) {
-        return record(
+        return finish(
           {
             at: Date.now(),
             reason: "not_logged_in",
@@ -7150,8 +7429,10 @@ var ViewManager = class {
         );
       }
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) {
-        if (!isRetry) this.scheduleQuotaRetry(accountId);
-        return record(
+        if (!isRetry && !native?.unauthenticated) {
+          this.scheduleQuotaRetry(accountId);
+        }
+        return finish(
           {
             ...diagnoseQuotaProbe(null, null, {
               at: Date.now(),
@@ -7177,7 +7458,10 @@ var ViewManager = class {
         at: Date.now(),
         loggedIn
       });
-      return record(
+      if (!label && native?.unauthenticated && diag.reason === "no_signal") {
+        diag.reason = "not_logged_in";
+      }
+      return finish(
         {
           ...diag,
           source: "page",
@@ -7193,26 +7477,26 @@ var ViewManager = class {
       );
     } catch (err) {
       if (!isRetry) this.scheduleQuotaRetry(accountId);
-      return record(
+      return finish(
         diagnoseQuotaProbe(null, null, {
           at: Date.now(),
           error: err instanceof Error ? err.message : String(err)
         }),
         null
       );
-    } finally {
-      this.quotaInFlight.delete(accountId);
     }
   }
-  /** One delayed retry after page-not-ready / probe error. */
+  /** One delayed retry after page-not-ready / probe error / no_signal. */
   scheduleQuotaRetry(accountId) {
     if (this.quotaRetryTimers.has(accountId)) return;
     const timer = setTimeout(() => {
       this.quotaRetryTimers.delete(accountId);
       if (this.mainWindow.isDestroyed()) return;
-      if (this.isAccountVisible(accountId) || this.overlayVisible) {
-        void this.refreshQuota(accountId, true, true);
+      if (this.quotaInFlight.has(accountId)) {
+        this.quotaPendingForce.add(accountId);
+        return;
       }
+      void this.refreshQuota(accountId, true, true);
     }, 6e3);
     timer.unref?.();
     this.quotaRetryTimers.set(accountId, timer);
@@ -7224,19 +7508,43 @@ var ViewManager = class {
   /** Background native quota sweep over all native-platform accounts. */
   async refreshAllNativeQuota() {
     if (this.mainWindow.isDestroyed()) return;
-    for (const acct of this.store.getAccounts()) {
-      if (!isNativeQuotaPlatform(accountPlatform(acct))) continue;
-      const last = this.lastQuotaAt.get(acct.id) ?? 0;
-      if (Date.now() - last < 9e5) continue;
-      await this.refreshQuota(acct.id, true).catch(() => void 0);
+    if (this.quotaSweepInFlight) return;
+    this.quotaSweepInFlight = true;
+    try {
+      const due = this.store.getAccounts().filter((acct) => {
+        if (!isNativeQuotaPlatform(accountPlatform(acct))) return false;
+        if (Date.now() - (this.lastQuotaAt.get(acct.id) ?? 0) < 9e5) {
+          return false;
+        }
+        if (Date.now() - (this.lastQuotaAttemptAt.get(acct.id) ?? 0) < 6e4) {
+          return false;
+        }
+        return true;
+      });
+      let next = 0;
+      const workers = Array.from(
+        { length: Math.min(3, due.length) },
+        async () => {
+          while (next < due.length) {
+            const acct = due[next];
+            next += 1;
+            if (this.mainWindow.isDestroyed()) return;
+            await this.refreshQuota(acct.id, true).catch(() => void 0);
+          }
+        }
+      );
+      await Promise.all(workers);
+    } finally {
+      this.quotaSweepInFlight = false;
     }
   }
   refreshQuotaAfterLoginCheck(accountId) {
     const reason = this.runtime.get(accountId)?.quotaDiag?.reason;
-    void this.refreshQuota(
-      accountId,
-      reason === "not_logged_in" || reason === "page_not_ready"
-    );
+    const force = reason === "not_logged_in" || reason === "page_not_ready";
+    if (force && Date.now() - (this.lastQuotaAttemptAt.get(accountId) ?? 0) < 6e4) {
+      return;
+    }
+    void this.refreshQuota(accountId, force);
   }
   // ------------------------------------------ Google sign-in block
   /**
@@ -7795,7 +8103,7 @@ var ViewManager = class {
         if (acct && acct.quotaUnknownReason !== "not_logged_in") {
           this.store.updateAccount(
             accountId,
-            { quotaUnknownReason: "not_logged_in", quotaCheckedAt: rt.quotaDiag.at },
+            { quotaUnknownReason: "not_logged_in" },
             { touch: false }
           );
         }
@@ -8707,7 +9015,29 @@ var ViewManager = class {
       rt.needsLogin = true;
       rt.profileSyncState = "not_logged_in";
       rt.profileSyncing = false;
+      rt.quotaLabel = void 0;
+      rt.quotaCheckedAt = void 0;
+      rt.quotaDiag = {
+        at: Date.now(),
+        reason: "not_logged_in",
+        payloadCount: 0,
+        lineCount: 0,
+        endpointsTried: []
+      };
     }
+    this.lastQuotaAt.delete(id);
+    this.lastQuotaAttemptAt.delete(id);
+    this.quotaPendingForce.delete(id);
+    const quotaTimer = this.quotaRetryTimers.get(id);
+    if (quotaTimer) {
+      clearTimeout(quotaTimer);
+      this.quotaRetryTimers.delete(id);
+    }
+    this.store.updateAccount(id, {
+      quotaLabel: void 0,
+      quotaCheckedAt: void 0,
+      quotaUnknownReason: "not_logged_in"
+    }, { touch: false });
     this.clearProfileSyncTimers(id);
     this.profileSyncAttempts.delete(id);
     this.lastNotLoggedInAt.set(id, Date.now());
@@ -8855,6 +9185,7 @@ var ViewManager = class {
    */
   async applySyncedSessions(sessions) {
     const applied = [];
+    const appliedIds = [];
     let skipped = 0;
     let cookieCount = 0;
     if (this.store.getSettings().syncLoginStateEnabled === false) {
@@ -8920,6 +9251,7 @@ var ViewManager = class {
             rt.authExpired = false;
           }
           applied.push(account.note?.trim() || account.name);
+          appliedIds.push(account.id);
           cookieCount += count;
         } else {
           skipped += 1;
@@ -8928,7 +9260,10 @@ var ViewManager = class {
         setTimeout(() => this.applyingSessions.delete(account.id), 2e3);
       }
     }
-    if (applied.length > 0) this.emitSnapshot();
+    if (applied.length > 0) {
+      this.emitSnapshot();
+      for (const id of appliedIds) this.triggerQuotaRefresh(id);
+    }
     return { applied, skipped, cookies: cookieCount };
   }
   /** localStorage import only into a live tab on the same origin. */
@@ -9019,6 +9354,12 @@ var ViewManager = class {
         void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => {
         });
       }
+      const rt = this.runtime.get(accountId);
+      if (rt) {
+        rt.needsLogin = false;
+        rt.authExpired = false;
+      }
+      this.triggerQuotaRefresh(accountId);
     }
     return count;
   }
@@ -9249,6 +9590,9 @@ var ViewManager = class {
       }
     }
     this.emitSnapshot();
+    if (prev.url !== updated.url || prev.platform !== updated.platform) {
+      this.triggerQuotaRefresh(id);
+    }
   }
   async deleteAccount(id) {
     for (const [win, acctId] of [...this.popoutAccountByWindow.entries()]) {
@@ -9256,6 +9600,14 @@ var ViewManager = class {
     }
     this.hibernateAccount(id);
     this.runtime.delete(id);
+    this.lastQuotaAt.delete(id);
+    this.lastQuotaAttemptAt.delete(id);
+    this.quotaPendingForce.delete(id);
+    const quotaTimer = this.quotaRetryTimers.get(id);
+    if (quotaTimer) {
+      clearTimeout(quotaTimer);
+      this.quotaRetryTimers.delete(id);
+    }
     this.store.deleteAccount(id);
     try {
       const ses = import_electron8.session.fromPartition(this.getPartition(id));
@@ -9497,6 +9849,8 @@ var ViewManager = class {
     if (this.cooldownTimer) clearInterval(this.cooldownTimer);
     if (this.profilePollTimer) clearInterval(this.profilePollTimer);
     if (this.quotaAllTimer) clearInterval(this.quotaAllTimer);
+    for (const t of this.quotaRetryTimers.values()) clearTimeout(t);
+    this.quotaRetryTimers.clear();
     if (this.snapshotTimer) clearTimeout(this.snapshotTimer);
     this.hibernateTimer = null;
     this.metricsTimer = null;

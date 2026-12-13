@@ -25,6 +25,12 @@
  * 额度未知·<reason> instead of a bare 额度未知.
  */
 
+/** Known fetchSubscriptionAction id (叠号 protocol default, read
+ *  2026-12-13). Tried first; chunk discovery is only the fallback,
+ *  and a discovered id is cached only after a verified response. */
+export const DEFAULT_MUSE_SUB_ACTION_ID =
+  '40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
+
 const KEYWORD =
   /(剩余|额度|用量|配额|限额|可用次数|已用|quota|usage|remaining|limit|resets?|重置|恢复|刷新|weekly|additional tokens)/i;
 const HAS_NUMBER = /\d/;
@@ -113,23 +119,42 @@ export function parseQuotaPayload(text: string): string | null {
     return d ? ` · ${d}` : '';
   };
 
-  let used = num(/"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)"\s*[:=]\s*"?([\d.]+)/i);
-  const remainingPct = num(/"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)"\s*[:=]\s*"?([\d.]+)/i);
-  if (used == null && remainingPct != null) used = 100 - remainingPct;
+  const clampPct = (v: number) => Math.max(0, Math.min(100, v));
+  let topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim() || null;
+  if (!topup) {
+    // Numeric topupLabel (bare number) still counts.
+    const n = num(/"topupLabel"\s*[:=]\s*"?([\d.]+)/i);
+    if (n != null) topup = `剩余 ${Math.max(0, n)}`;
+  }
+  if (!topup) {
+    // Numeric topupBalance/topupTotal (叠号 subscription shape). A
+    // balance without a total (or total 0) is still a real reading.
+    const bal = num(/"(?:topupBalance|topup_balance)"\s*[:=]\s*"?(-?[\d.]+)/i);
+    const tot = num(/"(?:topupTotal|topup_total)"\s*[:=]\s*"?([\d.]+)/i);
+    if (bal != null && tot != null && tot > 0) {
+      topup = `剩余 ${Math.max(0, bal)}/${tot}`;
+    } else if (bal != null) {
+      topup = `剩余 ${Math.max(0, bal)}`;
+    }
+  }
+  // DEPLETED is a verdict, not a hint: it wins over a stale percent /
+  // row label in the same payload (topup still shown alongside).
+  if (/"(?:quotaStatus|quota_status|state|status)"\s*[:=]\s*"DEPLETED"/i.test(text)) {
+    return `已用尽${resetSuffix()}${topup ? ` · 附加 ${topup}` : ''}`.slice(0, 72);
+  }
+  let used = num(/"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)"\s*[:=]\s*"?(-?[\d.]+)/i);
+  const remainingPct = num(/"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)"\s*[:=]\s*"?(-?[\d.]+)/i);
+  if (used == null && remainingPct != null) used = 100 - clampPct(remainingPct);
   // fraction form 0..1 under a *ratio/fraction key
   if (used == null) {
-    const frac = num(/"(?:usedRatio|usageRatio|usedFraction)"\s*[:=]\s*"?([\d.]+)/i);
-    if (frac != null && frac >= 0 && frac <= 1) used = frac * 100;
+    const frac = num(/"(?:usedRatio|usageRatio|usedFraction)"\s*[:=]\s*"?(-?[\d.]+)/i);
+    if (frac != null && frac >= -1 && frac <= 2) used = clampPct(frac * 100);
   }
-  let topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{2,60})"/i)?.[1] ?? null;
-  if (!topup) {
-    // Numeric topupBalance/topupTotal (叠号 subscription shape).
-    const bal = num(/"(?:topupBalance|topup_balance)"\s*[:=]\s*"?([\d.]+)/i);
-    const tot = num(/"(?:topupTotal|topup_total)"\s*[:=]\s*"?([\d.]+)/i);
-    if (bal != null && tot != null && tot > 0) topup = `剩余 ${bal}/${tot}`;
-  }
-  if (used != null && used >= 0 && used <= 100) {
-    const left = Math.max(0, Math.min(100, Math.round(100 - used)));
+  if (used != null) {
+    // Out-of-range percents (101.2, -0.4) clamp instead of dropping
+    // the only signal the payload carried.
+    used = clampPct(used);
+    const left = Math.round(100 - used);
     let label = `剩余 ${left}%（已用 ${Math.round(used)}%）${resetSuffix()}`;
     if (topup) label += ` · 附加 ${topup}`;
     return label.slice(0, 72);
@@ -140,16 +165,16 @@ export function parseQuotaPayload(text: string): string | null {
   // (max utilization) window is the one that will block the user.
   const utilPairs = [
     ...text.matchAll(
-      /"utilization"\s*[:=]\s*"?([\d.]+)"?(?:[^}]{0,160}?"resets_at"\s*[:=]\s*"?([^",}]+))?/gi
+      /"utilization"\s*[:=]\s*"?(-?[\d.]+)"?(?:[^}]{0,160}?"resets_at"\s*[:=]\s*"?([^",}]+))?/gi
     ),
   ];
   if (utilPairs.length > 0) {
     let best: { usedPct: number; reset: string | null } | null = null;
     for (const m of utilPairs) {
       let v = Number(m[1]);
-      if (!Number.isFinite(v) || v < 0) continue;
-      if (v <= 1) v *= 100; // fraction form
-      if (v > 100) continue;
+      if (!Number.isFinite(v)) continue;
+      if (v > 0 && v <= 1) v *= 100; // fraction form
+      v = Math.max(0, Math.min(100, v));
       if (!best || v > best.usedPct) best = { usedPct: v, reset: m[2] ?? null };
     }
     if (best) {
@@ -164,13 +189,13 @@ export function parseQuotaPayload(text: string): string | null {
   if (limitsBlock) {
     const entries = [
       ...limitsBlock.matchAll(
-        /"remaining"\s*[:=]\s*"?(\d+)"?(?:[^}]{0,160}?"reset_after"\s*[:=]\s*"?([\d.]+))?/gi
+        /"remaining"\s*[:=]\s*"?(-?\d+)"?(?:[^}]{0,160}?"reset_after"\s*[:=]\s*"?([\d.]+))?/gi
       ),
     ];
     if (entries.length > 0) {
       let tightest: { remaining: number; resetAfter: number | null } | null = null;
       for (const m of entries) {
-        const remaining = Number(m[1]);
+        const remaining = Math.max(0, Number(m[1]));
         if (!Number.isFinite(remaining)) continue;
         if (!tightest || remaining < tightest.remaining) {
           tightest = { remaining, resetAfter: m[2] ? Number(m[2]) : null };
@@ -207,9 +232,10 @@ export function parseQuotaPayload(text: string): string | null {
   if (pair) {
     const usedN = Number(pair[1]);
     const limitN = Number(pair[2]);
-    if (Number.isFinite(usedN) && Number.isFinite(limitN) && limitN > 0 && usedN >= 0 && usedN <= limitN * 1.5) {
-      const leftPct = Math.max(0, Math.min(100, Math.round((1 - usedN / limitN) * 100)));
-      return `剩余 ${leftPct}%（已用 ${usedN}/${limitN}）${resetSuffix()}`.slice(0, 72);
+    if (Number.isFinite(usedN) && Number.isFinite(limitN) && limitN > 0) {
+      const usedClamped = Math.max(0, usedN);
+      const leftPct = Math.max(0, Math.min(100, Math.round((1 - usedClamped / limitN) * 100)));
+      return `剩余 ${leftPct}%（已用 ${usedClamped}/${limitN}）${resetSuffix()}`.slice(0, 72);
     }
   }
 
@@ -220,7 +246,6 @@ export function parseQuotaPayload(text: string): string | null {
     return `${rowValue || '无限额度'}${topup ? ` · 附加 ${topup}` : ''}`.slice(0, 72);
   }
   if (rowValue) return `${rowValue}${resetSuffix()}${topup ? ` · 附加 ${topup}` : ''}`.slice(0, 72);
-  if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"DEPLETED"/i.test(text)) return '已用尽';
   if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"LOW"/i.test(text)) return '额度偏低';
   // topup-only signal still counts as a real quota reading
   return topup ? `附加额度 ${topup}`.slice(0, 64) : null;
@@ -304,7 +329,44 @@ export interface QuotaProbeResult {
     actionFound?: boolean;
     actionCandidates?: number;
     retried?: boolean;
+    /** A probe fetch was redirected to a login page (final URL). */
+    loginRedirect?: boolean;
   };
+}
+
+/**
+ * One copyable diagnostics block (Settings 复制诊断）. Paths+statuses
+ * and counts only — never cookie values, tokens, or payload content,
+ * so it is safe to paste into a bug report.
+ */
+export function formatQuotaDiagnostics(input: {
+  accountName: string;
+  platformLabel: string;
+  label?: string | null;
+  diag?: QuotaDiagnostics | null;
+  reason?: QuotaReason;
+  checkedAt?: number;
+}): string {
+  const diag = input.diag ?? null;
+  const at = diag?.at || input.checkedAt || 0;
+  const lines = [
+    `账号：${input.accountName}（${input.platformLabel}）`,
+    `额度：${input.label || quotaUnknownText(diag?.reason ?? input.reason)}`,
+    `上次检测：${at ? new Date(at).toLocaleString('zh-CN') : '尚未检测'}`,
+  ];
+  if (diag) {
+    lines.push(
+      `来源：${diag.source === 'native' ? '原生接口' : diag.source === 'page' ? '页面探针' : '未知'}`,
+      `payload ${diag.payloadCount} / 文本行 ${diag.lineCount}` +
+        (diag.actionFound != null
+          ? ` / 订阅 action ${diag.actionFound ? '已找到' : '未找到'}` : ''),
+    );
+    if (diag.detail) lines.push(`详情：${diag.detail}`);
+    if (diag.endpointsTried.length > 0) {
+      lines.push(`已试：${diag.endpointsTried.join('  ')}`);
+    }
+  }
+  return lines.join('\n');
 }
 
 export function parseQuotaProbe(r: QuotaProbeResult | null | undefined): string | null {
@@ -331,6 +393,10 @@ export function diagnoseQuotaProbe(
     actionFound: probe?.diag?.actionFound,
   };
   if (label) return { ...base, reason: 'ok' };
+  // Redirected to a login page: that is a login verdict, not no_signal.
+  if (probe?.diag?.loginRedirect) {
+    return { ...base, reason: 'not_logged_in', detail: '接口跳转到登录页' };
+  }
   if (ctx.error) {
     return { ...base, reason: 'probe_error', detail: ctx.error.slice(0, 120) };
   }
@@ -386,9 +452,10 @@ export const QUOTA_GENERIC_ENDPOINTS: string[] = [
 export const QUOTA_PROBE_SCRIPT = `(async () => {
   const PLATFORM_ENDPOINTS = ${JSON.stringify(QUOTA_PLATFORM_ENDPOINTS)};
   const GENERIC_ENDPOINTS = ${JSON.stringify(QUOTA_GENERIC_ENDPOINTS)};
+  const KNOWN_ACTION_ID = '${DEFAULT_MUSE_SUB_ACTION_ID}';
   const out = { lines: [], payloads: [], diag: {
     host: location.hostname, endpoints: [], actionFound: false,
-    actionCandidates: 0, retried: false } };
+    actionCandidates: 0, retried: false, loginRedirect: false } };
   const seen = new Set();
   const payloadSeen = new Set();
   const pushLine = (t) => {
@@ -412,14 +479,23 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
     } catch (e) {}
   };
   collectLines();
-  const PAYLOAD_KEY = /(percentUsed|usedPercent|remainingPercent|resetsAt|topupLabel|quota|usage|utilization|limits_progress|message_cap|remainingQueries|remainingCredits|remaining_credits|rate_?limit|plan_type|entitlement)/i;
-  const scanJson = (s) => {
-    if (!s || s.length > 400000 || out.payloads.length >= 6) return false;
-    if (!PAYLOAD_KEY.test(s)) return false;
-    const key = s.slice(0, 200);
+  // No payload keyword/content-type gate: DEPLETED / row-label /
+  // topup-only / state-only payloads carry none of the old keywords
+  // and were silently dropped. Any non-HTML body is kept (capped,
+  // deduped); the parser alone decides whether it is a reading.
+  // Priority payloads (muse action, claude usage, chatgpt init) go
+  // first so a generic endpoint can never shadow the real signal.
+  const scanJson = (s, priority) => {
+    if (!s || typeof s !== 'string') return false;
+    const trimmed = s.trim();
+    if (!trimmed || /^<!doctype|^<html[\\s>]/i.test(trimmed)) return false;
+    if (out.payloads.length >= 12 && !priority) return false;
+    const body = s.slice(0, 80000);
+    const key = body.slice(0, 200);
     if (payloadSeen.has(key)) return false;
     payloadSeen.add(key);
-    out.payloads.push(s.slice(0, 40000));
+    if (priority) out.payloads.unshift(body); else out.payloads.push(body);
+    if (out.payloads.length > 12) out.payloads.length = 12;
     return true;
   };
   try {
@@ -434,27 +510,49 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
     try { return new URL(url, location.origin).pathname; }
     catch (e) { return String(url).split('?')[0].slice(0, 80); }
   };
-  const fetchText = async (url, init, diagLabel) => {
+  const isLoginFinalUrl = (url) => {
     try {
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 5000);
-      const r = await fetch(url, Object.assign({ credentials: 'include', signal: ctl.signal }, init || {}));
-      clearTimeout(t);
-      out.diag.endpoints.push((diagLabel || pathOnly(url)) + ':' + r.status);
+      const u = new URL(url, location.origin);
+      if (/(^|\\.)accounts\\.google\\.com$/i.test(u.hostname)) return true;
+      return /\\/(login|signin|sign-in)(\\/|$)/i.test(u.pathname)
+        || /\\/auth\\/(login|signin|sign-in)(\\/|$)/i.test(u.pathname);
+    } catch (e) { return false; }
+  };
+  const fetchText = async (url, init, diagLabel) => {
+    const ctl = new AbortController();
+    // Timeout covers headers AND body: clearing it after fetch()
+    // resolves left a hanging r.text() hanging the whole probe.
+    const t = setTimeout(() => ctl.abort(), 5000);
+    try {
+      const opts = Object.assign({}, init || {});
+      // Marker: the session UA hook strips it and must not rewrite
+      // quota requests (UA/client-hints stay as sent here).
+      opts.headers = Object.assign({}, opts.headers || {}, { 'x-aipro-quota': '1' });
+      const r = await fetch(url, Object.assign(
+        { credentials: 'include', signal: ctl.signal }, opts));
+      const label = diagLabel || pathOnly(url);
+      // Redirect final URL: a login page answering 200 is 未登录，
+      // not an empty quota signal.
+      if (r.url && isLoginFinalUrl(r.url) && !isLoginFinalUrl(url)) {
+        out.diag.loginRedirect = true;
+        out.diag.endpoints.push(label + ':login');
+        return '';
+      }
+      out.diag.endpoints.push(label + ':' + r.status);
       if (!r.ok) return '';
-      const ct = r.headers.get('content-type') || '';
-      if (!/(json|text|flight|x-component)/i.test(ct)) return '';
       return (await r.text()).slice(0, 80000);
     } catch (e) {
       out.diag.endpoints.push((diagLabel || pathOnly(url)) + ':err');
       return '';
+    } finally {
+      clearTimeout(t);
     }
   };
   const fetchBatch = async (urls) => {
     for (let i = 0; i < urls.length; i += 6) {
       const texts = await Promise.all(urls.slice(i, i + 6).map((u) => fetchText(u)));
       texts.forEach((t) => scanJson(t));
-      if (out.payloads.length >= 6) break;
+      if (out.payloads.length >= 12) break;
     }
   };
   try {
@@ -471,13 +569,15 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
     const hostKey = Object.keys(PLATFORM_ENDPOINTS).find(
       (h) => location.hostname === h || location.hostname.endsWith('.' + h));
     const platformPaths = hostKey ? PLATFORM_ENDPOINTS[hostKey] : [];
-    // Platform candidates first (most likely to carry the signal),
-    // then observed resource URLs, then generic REST guesses.
+    // Platform candidates first, then observed resource URLs.
+    // Generic REST guesses only on unknown hosts: on a known host
+    // (muse.ai above all) they only fill the payload list with
+    // noise and used to suppress the real subscription action.
     const ordered = [];
     const add = (u) => { if (!ordered.includes(u)) ordered.push(u); };
     platformPaths.forEach(add);
     Array.from(urls).forEach(add);
-    GENERIC_ENDPOINTS.forEach(add);
+    if (!hostKey) GENERIC_ENDPOINTS.forEach(add);
     await fetchBatch(ordered.slice(0, 14));
     // Claude: derive /api/organizations/{id}/usage from the org list.
     if (/(^|\\.)claude\\.ai$/i.test(location.hostname)) {
@@ -485,93 +585,142 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
       const uuid = orgText && orgText.match(
         /"uuid"\\s*:\\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i);
       if (uuid) {
-        scanJson(await fetchText('/api/organizations/' + uuid[1] + '/usage'));
-        if (out.payloads.length === 0) {
-          scanJson(await fetchText('/api/organizations/' + uuid[1] + '/subscription_details'));
+        const usage = await fetchText('/api/organizations/' + uuid[1] + '/usage');
+        if (!scanJson(usage, true)) {
+          scanJson(await fetchText(
+            '/api/organizations/' + uuid[1] + '/subscription_details'), true);
         }
       }
     }
     // ChatGPT: conversation init carries limits_progress/message_cap;
-    // it is the same call the page itself makes on load.
-    if (/(^|\\.)chatgpt\\.com$/i.test(location.hostname) && out.payloads.length === 0) {
+    // it is the same call the page itself makes on load. Not gated on
+    // an empty payload list any more.
+    if (/(^|\\.)chatgpt\\.com$/i.test(location.hostname)) {
       scanJson(await fetchText('/backend-api/conversation/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
-      }));
+      }), true);
     }
   } catch (e) {}
   // muse.ai: quota lives behind fetchSubscriptionAction (Settings>Usage).
+  const MUSE_SIGNAL = /(percentUsed|quotaStatus|usageRowValueLabel|topup|resetsAt|"state"\\s*:\\s*"(UNLIMITED|ACTIVE|DEPLETED)")/;
   const tryMuseActions = async (ids) => {
     for (const id of ids.slice(0, 3)) {
-      const body = await fetchText(location.pathname, {
+      // Same shape as the native protocol call: POST / (not the
+      // current chat path), includeAgreement body, RSC Accept.
+      const body = await fetchText('/', {
         method: 'POST',
-        headers: { 'Next-Action': id, 'Content-Type': 'text/plain;charset=UTF-8' },
-        body: '[]',
+        headers: {
+          'Next-Action': id,
+          'Content-Type': 'text/plain;charset=UTF-8',
+          Accept: 'text/x-component',
+        },
+        body: '[{"includeAgreement":true}]',
       }, 'next-action');
-      if (scanJson(body)) return true;
+      if (body) scanJson(body, true);
+      if (body && MUSE_SIGNAL.test(body)) return id;
     }
-    return false;
+    return null;
   };
-  try {
-    if (/(^|\\.)muse\\.ai$/i.test(location.hostname) && out.payloads.length === 0) {
-      let ids = Array.isArray(window.__aiproQuotaActionIds)
-        ? window.__aiproQuotaActionIds : [];
-      if (ids.length === 0 && window.__aiproQuotaActionId) {
-        ids = [window.__aiproQuotaActionId];
-      }
-      if (ids.length === 0) {
-        const chunkUrls = new Set();
-        performance.getEntriesByType('resource').forEach((e) => {
-          if (/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name);
-        });
-        document.querySelectorAll('script[src]').forEach((s) => {
-          if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
-        });
-        // More chunks than before (48) and more action-name patterns:
-        // the subscription action may live in a lazily-named chunk or
-        // be referenced as getSubscription/usageAction. Candidates are
-        // hex ids in a window around a keyword, best keyword first.
-        const KEYWORDS = ['fetchSubscriptionAction', 'getSubscription',
-          'subscriptionAction', 'fetchUsageAction', 'getUsage', 'usageAction',
-          'fetchSubscription', 'subscription'];
-        const ranked = new Map();
-        const chunks = Array.from(chunkUrls).slice(0, 48);
-        for (let i = 0; i < chunks.length && ranked.size < 6; i += 8) {
-          const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
-            try { const r = await fetch(u); return r.ok ? (await r.text()).slice(0, 400000) : ''; }
-            catch (e) { return ''; }
-          }));
-          for (const txt of texts) {
-            for (let k = 0; k < KEYWORDS.length; k++) {
-              let idx = txt.indexOf(KEYWORDS[k]);
-              let guard = 0;
-              while (idx !== -1 && guard < 8) {
-                guard++;
-                const win = txt.slice(Math.max(0, idx - 200), idx + 240);
-                const hexes = win.match(/[a-f0-9]{40,64}/g) || [];
-                for (const hex of hexes) {
-                  if (!ranked.has(hex) || ranked.get(hex) > k) ranked.set(hex, k);
-                }
-                idx = txt.indexOf(KEYWORDS[k], idx + KEYWORDS[k].length);
+  const discoverMuseActionIds = async () => {
+    const chunkUrls = new Set();
+    performance.getEntriesByType('resource').forEach((e) => {
+      if (/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name);
+    });
+    document.querySelectorAll('script[src]').forEach((s) => {
+      if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
+    });
+    // Validated extraction only: a createServerReference("<hex>")
+    // call bound near a subscription keyword (exact name argument
+    // best). Bare hex hashes near a keyword are never guessed.
+    const KEYWORDS = ['fetchSubscriptionAction', 'getSubscription',
+      'subscriptionAction', 'fetchUsageAction', 'getUsage', 'usageAction',
+      'fetchSubscription', 'subscription'];
+    const ranked = new Map();
+    const chunks = Array.from(chunkUrls).slice(0, 48);
+    for (let i = 0; i < chunks.length && ranked.size < 6; i += 8) {
+      const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 5000);
+        try {
+          const r = await fetch(u, {
+            credentials: 'include', signal: ctl.signal,
+            headers: { 'x-aipro-quota': '1' },
+          });
+          return r.ok ? (await r.text()).slice(0, 400000) : '';
+        } catch (e) { return ''; } finally { clearTimeout(t); }
+      }));
+      for (const txt of texts) {
+        if (!txt) continue;
+        const refs = [];
+        const re = /createServerReference\\(\\s*["']([a-f0-9]{40,64})["']([^)]{0,200})\\)/gi;
+        let m;
+        while ((m = re.exec(txt)) !== null) {
+          refs.push({ id: m[1], at: m.index, tail: m[2] || '' });
+        }
+        if (refs.length === 0) continue;
+        for (let k = 0; k < KEYWORDS.length; k++) {
+          let idx = txt.indexOf(KEYWORDS[k]);
+          let guard = 0;
+          while (idx !== -1 && guard < 8) {
+            guard++;
+            for (const ref of refs) {
+              const exactName = ref.tail.includes(KEYWORDS[k]);
+              const dist = Math.abs(ref.at - idx);
+              if (!exactName && dist > 600) continue;
+              const score = (exactName ? 0 : 100000) + k * 10000 + dist;
+              if (!ranked.has(ref.id) || ranked.get(ref.id) > score) {
+                ranked.set(ref.id, score);
               }
             }
+            idx = txt.indexOf(KEYWORDS[k], idx + KEYWORDS[k].length);
           }
         }
-        ids = Array.from(ranked.entries())
-          .sort((a, b) => a[1] - b[1]).map((e) => e[0]).slice(0, 3);
-        if (ids.length > 0) {
-          window.__aiproQuotaActionIds = ids;
-          window.__aiproQuotaActionId = ids[0];
+      }
+    }
+    return Array.from(ranked.entries())
+      .sort((a, b) => a[1] - b[1]).map((e) => e[0]).slice(0, 3);
+  };
+  try {
+    if (/(^|\\.)muse\\.ai$/i.test(location.hostname)) {
+      const validId = (id) => typeof id === 'string'
+        && /^[a-f0-9]{40,64}$/i.test(id);
+      let cached = (Array.isArray(window.__aiproQuotaActionIds)
+        ? window.__aiproQuotaActionIds : []).filter(validId);
+      if (cached.length === 0 && validId(window.__aiproQuotaActionId)) {
+        cached = [window.__aiproQuotaActionId];
+      }
+      const tried = new Set();
+      let verified = null;
+      // Cached/known id first; a failure invalidates the cache and
+      // falls through to chunk discovery instead of trusting it
+      // forever. Only a signal-bearing response re-caches an id.
+      const firstIds = cached.length > 0 ? cached : [KNOWN_ACTION_ID];
+      firstIds.forEach((id) => tried.add(id));
+      verified = await tryMuseActions(firstIds);
+      if (!verified) {
+        window.__aiproQuotaActionIds = [];
+        window.__aiproQuotaActionId = undefined;
+        const fresh = (await discoverMuseActionIds())
+          .filter((id) => !tried.has(id));
+        out.diag.actionCandidates = fresh.length;
+        if (fresh.length > 0) verified = await tryMuseActions(fresh);
+        if (!verified && !tried.has(KNOWN_ACTION_ID)) {
+          verified = await tryMuseActions([KNOWN_ACTION_ID]);
         }
       }
-      out.diag.actionCandidates = ids.length;
-      out.diag.actionFound = ids.length > 0;
-      if (ids.length > 0) await tryMuseActions(ids);
+      out.diag.actionFound = Boolean(verified)
+        || out.diag.actionCandidates > 0 || cached.length > 0;
+      if (verified) {
+        window.__aiproQuotaActionIds = [verified];
+        window.__aiproQuotaActionId = verified;
+        out.diag.actionCandidates = Math.max(out.diag.actionCandidates, 1);
+      }
     }
   } catch (e) {}
   // Wait/retry once: SPA usage data often lands after first paint.
-  if (out.payloads.length === 0) {
+  if (out.payloads.length === 0 && !out.diag.loginRedirect) {
     try {
       out.diag.retried = true;
       await new Promise((r) => setTimeout(r, 1500));

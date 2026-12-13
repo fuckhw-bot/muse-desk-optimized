@@ -29,7 +29,10 @@
  * cookie values, tokens, query strings, or payload content.
  */
 
-import { parseQuotaPayload } from './quota.ts';
+import { DEFAULT_MUSE_SUB_ACTION_ID, parseQuotaPayload } from './quota.ts';
+import { QUOTA_REQUEST_HEADER } from './userAgent.ts';
+
+export { DEFAULT_MUSE_SUB_ACTION_ID };
 
 export type NativeQuotaPlatform = 'muse' | 'hark' | 'chatgpt';
 
@@ -62,9 +65,17 @@ export const NATIVE_QUOTA_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 
-export const DEFAULT_MUSE_SUB_ACTION_ID =
-  '40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
+/**
+ * Discovered action id cache. Verified only: an id is stored after
+ * a signal-bearing response, and invalidated as soon as a POST with
+ * it fails — a stale/poisoned id must never suppress discovery (or
+ * the known default) on every later sweep.
+ */
 let discoveredActionId: string | null = null;
+
+export function invalidateDiscoveredActionId(): void {
+  discoveredActionId = null;
+}
 
 /** Headers 叠号 sends on every Muse protocol request (muse_headers). */
 export function museHeaders(): Record<string, string> {
@@ -109,6 +120,26 @@ export interface NativeQuotaResult {
 export interface NativeFetchResponse {
   status: number;
   text(): Promise<string>;
+  /** Final URL after redirects (Electron Response.url), when known. */
+  url?: string;
+}
+
+/**
+ * True when a redirect landed on a login page: the platform
+ * answered 200 with a sign-in page, which is 未登录 — not an empty
+ * quota signal. API auth paths (/api/auth/get-session) are not
+ * login pages.
+ */
+export function isLoginRedirectUrl(
+  finalUrl: string | undefined,
+  requestUrl: string
+): boolean {
+  if (!finalUrl || finalUrl === requestUrl) return false;
+  let u: URL;
+  try { u = new URL(finalUrl); } catch { return false; }
+  if (/(^|\.)accounts\.google\.com$/i.test(u.hostname)) return true;
+  return /\/(login|signin|sign-in)(\/|$)/i.test(u.pathname)
+    || /\/auth\/(login|signin|sign-in)(\/|$)/i.test(u.pathname);
 }
 
 export interface NativeFetchInit {
@@ -130,30 +161,76 @@ export interface CookieLike {
   domain?: string;
   path?: string;
   expirationDate?: number;
+  /** Electron: true = host-only cookie (exact host, no subdomains). */
+  hostOnly?: boolean;
 }
 
 /**
- * Build a Cookie header from partition cookies (already scoped to the
- * target URL by the caller, e.g. Electron cookies.get({url})).
- * Expired/malformed entries drop out; on duplicate names the longest
- * path wins (most specific), matching browser send order closely
- * enough for a protocol client. Values are never logged anywhere.
+ * Build a Cookie header for one target host from partition cookies
+ * collected across several query origins (muse.ai + www + meta…).
+ *
+ * Domain filter: with `targetHost`, only cookies a browser would
+ * actually send to that host survive — exact-host cookies and
+ * parent-domain cookies; cookies for sibling/other domains (www
+ * host-only, .meta.com) are dropped instead of leaking into the
+ * request and shadowing the real session cookie.
+ *
+ * Duplicate-name priority, best first:
+ *   1. entry-domain: exact target-host domain beats parent domain;
+ *   2. path=/ beats deeper paths (the root session cookie is the
+ *      authoritative one; a stale deep-path copy must not win);
+ *   3. longer domain, then longer path, as tie-breakers.
+ * Expired/malformed entries drop out. Values are never logged.
  */
 export function buildCookieHeader(
   cookies: CookieLike[],
-  nowSec = Math.floor(Date.now() / 1000)
+  nowSec = Math.floor(Date.now() / 1000),
+  targetHost?: string
 ): { header: string; count: number } {
-  const byName = new Map<string, { value: string; pathLen: number }>();
+  const host = (targetHost ?? '').trim().toLowerCase().replace(/^\./, '');
+  type Ranked = { value: string; rank: [number, number, number, number] };
+  const byName = new Map<string, Ranked>();
+  const better = (a: Ranked['rank'], b: Ranked['rank']) => {
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return a[i] > b[i];
+    }
+    return false;
+  };
   for (const c of cookies ?? []) {
     const name = (c?.name ?? '').trim();
     const value = c?.value ?? '';
     if (!name || !value || /[\s;=]/.test(name)) continue;
     if (/[\r\n]/.test(value)) continue;
     if (c.expirationDate && c.expirationDate <= nowSec) continue;
-    const pathLen = (c.path || '/').length;
+    const domainRaw = (c.domain ?? '').trim().toLowerCase();
+    const domain = domainRaw.replace(/^\./, '');
+    // Domain cookie (.muse.ai / hostOnly=false) vs host-only cookie
+    // (exact host): both may report domain=muse.ai, but the
+    // entry-host cookie is the more specific one.
+    const isDomainCookie = domainRaw.startsWith('.') || c.hostOnly === false;
+    let domainTier = 1; // no domain info: keep, lowest priority
+    if (domain && host) {
+      if (!isDomainCookie && domain === host) {
+        domainTier = 3; // exact entry-domain cookie
+      } else if (isDomainCookie
+          && (domain === host || host.endsWith(`.${domain}`))) {
+        domainTier = 2; // parent-domain cookie
+      } else {
+        continue; // domain filter: browser would not send this here
+      }
+    } else if (domain) {
+      domainTier = 2;
+    }
+    const path = c.path || '/';
+    const rank: Ranked['rank'] = [
+      domainTier,
+      path === '/' ? 1 : 0,
+      domain.length,
+      path.length,
+    ];
     const prev = byName.get(name);
-    if (!prev || pathLen >= prev.pathLen) {
-      byName.set(name, { value, pathLen });
+    if (!prev || better(rank, prev.rank)) {
+      byName.set(name, { value, rank });
     }
   }
   const parts = [...byName.entries()].map(([n, v]) => `${n}=${v.value}`);
@@ -170,11 +247,18 @@ export function extractNextStaticChunks(
 ): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  const re = /\/_next\/static\/[^\s"'<>\\]+\.js(?:\?[^\s"'<>\\]*)?/g;
+  // Relative references only: an absolute cross-origin URL whose
+  // path happens to match must not be rewritten to this origin.
+  const re = /["'(=\s](\/_next\/static\/[^\s"'<>\\]+\.js(?:\?[^\s"'<>\\]*)?)/g;
   for (const m of (html ?? '').matchAll(re)) {
     let abs: string;
     try {
-      abs = new URL(m[0], baseUrl).toString();
+      const u = new URL(m[1], baseUrl);
+      // Validate: same origin as the page, real /_next/static/*.js.
+      if (u.origin !== new URL(baseUrl).origin) continue;
+      if (!u.pathname.startsWith('/_next/static/')) continue;
+      if (!u.pathname.endsWith('.js')) continue;
+      abs = u.toString();
     } catch {
       continue;
     }
@@ -190,61 +274,57 @@ const ACTION_ID_RE = /^[a-f0-9]{40,64}$/i;
 
 /**
  * Extract the fetchSubscriptionAction server-action id from chunk
- * source. Next.js binds actions as
- *   createServerReference("<hex id>", …)  …named/exported near
- *   `fetchSubscriptionAction` in the same module scope.
- * Strategy, best first: (1) a createServerReference("<id>") call in a
- * window around a fetchSubscriptionAction mention, closest wins;
- * (2) any bare hex id in that window; (3) null. Other actions'
- * createServerReference ids elsewhere in the chunk are NOT guessed.
+ * source, validated: only a `createServerReference("<hex id>", …)`
+ * call counts (bare hex hashes near the name are never guessed —
+ * chunk/content hashes live there too), the id must be 40-64 hex
+ * chars, and the call must be bound to the action: either its own
+ * name argument is fetchSubscriptionAction (best), or the name sits
+ * in the assignment immediately before the call, or within a short
+ * window around it. Closest/best binding wins.
  */
 export function extractFetchSubscriptionActionId(
   chunkTexts: string[]
 ): string | null {
-  // 叠号 extract_muse_sub_action_id_from_script: id in
-  // createServerReference("<id>") within 220 chars BEFORE the name.
-  for (const text of chunkTexts ?? []) {
-    if (!text) continue;
-    const pos = text.indexOf('fetchSubscriptionAction');
-    if (pos < 0) continue;
-    const slice = text.slice(Math.max(0, pos - 220), pos);
-    const ref = slice.lastIndexOf('createServerReference');
-    if (ref < 0) continue;
-    const parts = slice.slice(ref).split('"');
-    for (let i = parts.length - 1; i >= 0; i--) {
-      const part = parts[i];
-      if (part.length >= 32 && part.length <= 64 && /^[a-f0-9]+$/i.test(part)) {
-        return part;
-      }
-    }
-  }
+  const NAME = 'fetchSubscriptionAction';
   let best: { id: string; score: number } | null = null;
   const consider = (id: string, score: number) => {
     if (!ACTION_ID_RE.test(id)) return;
+    if (/^(.)\1+$/.test(id)) return; // placeholder hash, not an action
     if (!best || score < best.score) best = { id, score };
   };
   for (const text of chunkTexts ?? []) {
-    if (!text || !text.includes('fetchSubscriptionAction')) continue;
-    let idx = text.indexOf('fetchSubscriptionAction');
+    if (!text || !text.includes(NAME)) continue;
+    const refs: Array<{ id: string; at: number; tail: string }> = [];
+    const re = /createServerReference\(\s*["']([a-f0-9]{40,64})["']([^)]{0,240})\)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      refs.push({ id: m[1], at: m.index, tail: m[2] ?? '' });
+    }
+    if (refs.length === 0) continue;
+    let idx = text.indexOf(NAME);
     let guard = 0;
     while (idx !== -1 && guard < 16) {
       guard += 1;
-      const start = Math.max(0, idx - 1200);
-      const win = text.slice(start, idx + 1200);
-      const nameAt = idx - start;
-      for (const m of win.matchAll(
-        /createServerReference\(\s*["']([a-f0-9]{40,64})["']/gi
-      )) {
-        consider(m[1], Math.abs((m.index ?? 0) - nameAt));
-      }
-      if (!best) {
-        for (const m of win.matchAll(/\b([a-f0-9]{40,64})\b/gi)) {
-          consider(m[1], 100_000 + Math.abs((m.index ?? 0) - nameAt));
+      for (const ref of refs) {
+        // Exact name argument inside the call: certain binding.
+        if (ref.tail.includes(NAME)) {
+          consider(ref.id, Math.abs(ref.at - idx));
+          continue;
         }
+        // `fetchSubscriptionAction = createServerReference(…)` (or
+        // const/let/var/export …): name immediately before the call.
+        const between = text.slice(idx + NAME.length, ref.at);
+        if (ref.at > idx && between.length <= 8 && /^[\s=:,]*$/.test(between)) {
+          consider(ref.id, 10_000 + between.length);
+          continue;
+        }
+        // Short window only — a far-away action is another action.
+        const dist = Math.abs(ref.at - idx);
+        if (dist <= 600) consider(ref.id, 100_000 + dist);
       }
-      idx = text.indexOf('fetchSubscriptionAction', idx + 1);
+      idx = text.indexOf(NAME, idx + NAME.length);
     }
-    if (best && (best as { score: number }).score < 100_000) break;
+    if (best && (best as { score: number }).score < 10_000) break;
   }
   return best ? (best as { id: string }).id : null;
 }
@@ -314,23 +394,33 @@ export function parseMuseSubscriptionRsc(text: string): string | null {
       if (lab != null) norm.topupLabel = String(lab);
     }
     if (!norm.topupLabel) {
-      const bal = Number(usage.topupBalance ?? (parsed as Record<string, unknown>)?.topupBalance);
-      const tot = Number(usage.topupTotal ?? (parsed as Record<string, unknown>)?.topupTotal);
-      // topupBalance/Total live beside usage on the subscription node;
-      // the raw-text fallback below also catches them.
+      const balRaw = usage.topupBalance
+        ?? (parsed as Record<string, unknown>)?.topupBalance;
+      const totRaw = usage.topupTotal
+        ?? (parsed as Record<string, unknown>)?.topupTotal;
+      const bal = balRaw == null || balRaw === '' ? NaN : Number(balRaw);
+      const tot = totRaw == null || totRaw === '' ? NaN : Number(totRaw);
+      // topupBalance/Total live beside usage on the subscription
+      // node; a balance without a total is still a real reading.
       if (Number.isFinite(bal) && Number.isFinite(tot) && tot > 0) {
-        norm.topupLabel = `剩余 ${bal}/${tot}`;
+        norm.topupLabel = `剩余 ${Math.max(0, bal)}/${tot}`;
+      } else if (Number.isFinite(bal)) {
+        norm.topupLabel = `剩余 ${Math.max(0, bal)}`;
       }
     }
+    // DEPLETED wins over percent/row-label/state in the same payload
+    // (parseQuotaPayload enforces it too; keep the verdict explicit).
+    const depleted = usage.quotaStatus === 'DEPLETED'
+      || usage.state === 'DEPLETED';
     const label = parseQuotaPayload(JSON.stringify(norm));
     if (label) return label;
+    if (depleted) return '已用尽';
     const rowValue = typeof usage.usageRowValueLabel === 'string'
       ? usage.usageRowValueLabel.trim() : '';
     if (usage.state === 'UNLIMITED') {
       return (rowValue || '无限额度').slice(0, 72);
     }
     if (rowValue) return rowValue.slice(0, 72);
-    if (usage.quotaStatus === 'DEPLETED') return '已用尽';
     if (usage.quotaStatus === 'LOW') return '额度偏低';
     // 叠号: usage state present, no percent/label = quota fine.
     if (usage.state) return '额度充足';
@@ -368,8 +458,14 @@ function harkWindow(
   key: 'daily' | 'pool'
 ): HarkWindow | null {
   const num = (v: unknown): number | null => {
-    const n = typeof v === 'number' ? v : Number(v);
-    return Number.isFinite(n) ? n : null;
+    // Strict: ''/null/boolean must not coerce to a fabricated 0
+    // (empty Hark fields used to read as 剩余 100%).
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v === 'string' && v.trim() !== '') {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
   };
   const nested = root[key];
   if (nested && typeof nested === 'object') {
@@ -409,8 +505,11 @@ export function parseHarkBillingSummary(text: string): string | null {
       for (const k of ['data', 'summary', 'billing']) {
         const inner = root[k];
         if (inner && typeof inner === 'object'
-            && !harkWindow(root, 'daily') && !harkWindow(root, 'pool')) {
+            && !harkWindow(root, 'daily') && !harkWindow(root, 'pool')
+            && (harkWindow(inner as Record<string, unknown>, 'daily')
+              || harkWindow(inner as Record<string, unknown>, 'pool'))) {
           root = inner as Record<string, unknown>;
+          break;
         }
       }
     }
@@ -422,10 +521,11 @@ export function parseHarkBillingSummary(text: string): string | null {
   const pool = harkWindow(root, 'pool');
   if (!daily && !pool) return parseQuotaPayload(text);
   const part = (label: string, w: HarkWindow): string => {
+    const used = Math.max(0, w.used);
     const leftPct = Math.max(
-      0, Math.min(100, Math.round((1 - w.used / w.limit) * 100))
+      0, Math.min(100, Math.round((1 - used / w.limit) * 100))
     );
-    return `${label}剩余 ${leftPct}%（已用 ${w.used}/${w.limit}）`;
+    return `${label}剩余 ${leftPct}%（已用 ${used}/${w.limit}）`;
   };
   const windows = [
     ...(daily ? [{ label: '今日', w: daily }] : []),
@@ -445,6 +545,14 @@ interface Ctx {
   cookieCount: number;
   userAgent?: string;
   endpointsTried: string[];
+  timeoutMs: number;
+}
+
+interface NativeResponse {
+  status: number;
+  text: string;
+  /** Redirect final URL was a login page. */
+  loginRedirect: boolean;
 }
 
 async function request(
@@ -452,25 +560,49 @@ async function request(
   url: string,
   init: NativeFetchInit = {},
   diagLabel?: string
-): Promise<{ status: number; text: string }> {
+): Promise<NativeResponse> {
   const path = diagLabel ?? safePath(url);
-  try {
+  // One timeout covering headers AND body read: a hanging text()
+  // used to hang the whole quota check (and its in-flight slot).
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const work = (async (): Promise<NativeResponse> => {
     const res = await ctx.fetchFn(url, {
       ...init,
       headers: {
         'User-Agent': NATIVE_QUOTA_UA,
         ...(ctx.cookieHeader ? { Cookie: ctx.cookieHeader } : {}),
         ...(init.headers ?? {}),
+        // Marker last so it cannot be overridden: the session UA
+        // hook strips it and must not rewrite quota requests to
+        // the embedded UA (UA/sec-ch-ua mismatch -> WAF reject).
+        [QUOTA_REQUEST_HEADER]: '1',
       },
     });
-    ctx.endpointsTried.push(`${path}:${res.status}`);
+    const loginRedirect = isLoginRedirectUrl(res.url, url);
+    ctx.endpointsTried.push(
+      loginRedirect ? `${path}:login` : `${path}:${res.status}`
+    );
+    if (loginRedirect) return { status: res.status, text: '', loginRedirect };
     const text = res.status >= 200 && res.status < 300
       ? (await res.text()).slice(0, 2_000_000)
       : '';
-    return { status: res.status, text };
+    return { status: res.status, text, loginRedirect: false };
+  })();
+  // The loser of the race must not surface as unhandled rejection.
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([
+      work,
+      new Promise<NativeResponse>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('quota request timeout')), ctx.timeoutMs);
+      }),
+    ]);
   } catch {
     ctx.endpointsTried.push(`${path}:err`);
-    return { status: 0, text: '' };
+    return { status: 0, text: '', loginRedirect: false };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -483,6 +615,57 @@ function safePath(url: string): string {
 }
 
 const isUnauth = (status: number) => status === 401 || status === 403;
+
+/** Strict JSON object parse; null for arrays/scalars/garbage. */
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+const isNonEmptyObject = (v: unknown): boolean =>
+  Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+  && Object.keys(v as Record<string, unknown>).length > 0;
+
+/**
+ * Strict session verdicts. Substring checks (`includes('"user"')`)
+ * passed `{"user":null,"session":null}` as signed in. Now: a
+ * non-null user/session object (or a real access token) is signed
+ * in; an explicit null/empty shape is signed out; unparseable is
+ * unknown and the quota endpoint itself decides.
+ */
+export function sessionVerdict(
+  platform: NativeQuotaPlatform,
+  text: string
+): 'in' | 'out' | 'unknown' {
+  const obj = parseJsonObject(text);
+  if (!obj) {
+    // Bare `null` / empty body on a session endpoint = signed out.
+    return !text || text.trim() === 'null' ? 'out' : 'unknown';
+  }
+  if (platform === 'muse') {
+    if (obj.ok === true) return 'in';
+    if (obj.ok === false) return 'out';
+    return 'unknown';
+  }
+  if (platform === 'chatgpt'
+      && typeof obj.accessToken === 'string' && obj.accessToken.trim()) {
+    return 'in';
+  }
+  if (isNonEmptyObject(obj.user) || isNonEmptyObject(obj.session)) {
+    return 'in';
+  }
+  if ('user' in obj || 'session' in obj || 'accessToken' in obj) {
+    return 'out';
+  }
+  return Object.keys(obj).length === 0 ? 'out' : 'unknown';
+}
 
 async function postMuseSubAction(
   ctx: Ctx,
@@ -503,7 +686,9 @@ async function postMuseSubAction(
     },
     'next-action'
   );
-  if (isUnauth(res.status)) return { label: null, unauthenticated: true };
+  if (res.loginRedirect || isUnauth(res.status)) {
+    return { label: null, unauthenticated: true };
+  }
   if (res.status < 200 || res.status >= 300) {
     return { label: null, unauthenticated: false };
   }
@@ -521,15 +706,16 @@ async function fetchMuseQuota(ctx: Ctx): Promise<NativeQuotaResult> {
     headers: { ...museHeaders(), 'Content-Type': 'application/json' },
     body: '{}',
   });
-  const authOk = auth.status >= 200 && auth.status < 300
-    && /"ok"\s*:\s*true/.test(auth.text);
-  if (isUnauth(auth.status) || (auth.status >= 200 && auth.status < 300 && !authOk)) {
+  if (auth.loginRedirect || isUnauth(auth.status)
+      || (auth.status >= 200 && auth.status < 300
+        && sessionVerdict('muse', auth.text) === 'out')) {
     return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
   }
-  // Known action id first; homepage chunk discovery only as fallback.
+  // Cached (verified) or known action id first.
   const firstId = discoveredActionId ?? DEFAULT_MUSE_SUB_ACTION_ID;
   const first = await postMuseSubAction(ctx, firstId);
   if (first.label) {
+    discoveredActionId = firstId; // verified by a real reading
     return done(ctx, first.label, {
       actionFound: true, detail: '原生接口（Cookie 直连）',
     });
@@ -539,41 +725,59 @@ async function fetchMuseQuota(ctx: Ctx): Promise<NativeQuotaResult> {
       actionFound: true, unauthenticated: true, detail: '原生接口未登录',
     });
   }
+  // Failure invalidates the cache: never let a stale id suppress
+  // discovery/default on every later sweep.
+  if (discoveredActionId === firstId) discoveredActionId = null;
   const home = await request(ctx, `${origin}/`, { headers: museHeaders() });
-  if (!home.text) {
-    return done(ctx, null, { actionFound: true, detail: '原生接口未取到首页' });
-  }
-  const chunks = extractNextStaticChunks(home.text, origin, 12);
-  const texts: string[] = [];
-  for (let i = 0; i < chunks.length; i += 6) {
-    const batch = await Promise.all(
-      chunks.slice(i, i + 6).map((u) =>
-        request(ctx, u, { headers: museHeaders() }, '/_next/static/*.js'))
-    );
-    for (const r of batch) if (r.text) texts.push(r.text);
-    if (extractFetchSubscriptionActionId(texts)) break;
-  }
-  const freshId = extractFetchSubscriptionActionId(texts);
-  if (!freshId) {
-    return done(ctx, null, {
-      actionFound: false, detail: '原生接口未找到订阅 action',
-    });
-  }
-  if (freshId === firstId) {
-    return done(ctx, null, {
-      actionFound: true, detail: '原生接口无额度信号',
-    });
-  }
-  discoveredActionId = freshId;
-  const second = await postMuseSubAction(ctx, freshId);
-  if (second.unauthenticated) {
+  if (home.loginRedirect) {
     return done(ctx, null, {
       actionFound: true, unauthenticated: true, detail: '原生接口未登录',
     });
   }
-  return done(ctx, second.label, {
-    actionFound: true,
-    detail: second.label ? '原生接口（Cookie 直连）' : '原生接口无额度信号',
+  let freshId: string | null = null;
+  if (home.text) {
+    const chunks = extractNextStaticChunks(home.text, origin, 12);
+    const texts: string[] = [];
+    for (let i = 0; i < chunks.length; i += 6) {
+      const batch = await Promise.all(
+        chunks.slice(i, i + 6).map((u) =>
+          request(ctx, u, { headers: museHeaders() }, '/_next/static/*.js'))
+      );
+      for (const r of batch) if (r.text) texts.push(r.text);
+      if (extractFetchSubscriptionActionId(texts)) break;
+    }
+    freshId = extractFetchSubscriptionActionId(texts);
+  }
+  // Candidates after the failed first id: freshly discovered, then
+  // the known default (when the failed id was a cached discovery,
+  // the default was never tried and may be the working one).
+  const candidates: string[] = [];
+  if (freshId && freshId !== firstId) candidates.push(freshId);
+  if (firstId !== DEFAULT_MUSE_SUB_ACTION_ID
+      && !candidates.includes(DEFAULT_MUSE_SUB_ACTION_ID)) {
+    candidates.push(DEFAULT_MUSE_SUB_ACTION_ID);
+  }
+  for (const candidate of candidates) {
+    const res = await postMuseSubAction(ctx, candidate);
+    if (res.label) {
+      discoveredActionId = candidate; // cache only after verification
+      return done(ctx, res.label, {
+        actionFound: true, detail: '原生接口（Cookie 直连）',
+      });
+    }
+    if (res.unauthenticated) {
+      return done(ctx, null, {
+        actionFound: true, unauthenticated: true, detail: '原生接口未登录',
+      });
+    }
+  }
+  return done(ctx, null, {
+    actionFound: Boolean(freshId) || firstId === DEFAULT_MUSE_SUB_ACTION_ID,
+    detail: !home.text
+      ? '原生接口未取到首页'
+      : freshId
+        ? '原生接口无额度信号'
+        : '原生接口未找到订阅 action',
   });
 }
 
@@ -582,24 +786,28 @@ async function fetchHarkQuota(ctx: Ctx): Promise<NativeQuotaResult> {
   const session = await request(ctx, `${origin}/api/auth/get-session`, {
     headers: harkHeaders(),
   });
-  // 叠号 check_session: 200 must carry a user or session object.
-  const signedOut =
-    isUnauth(session.status) ||
-    (session.status === 200 &&
-      !session.text.includes('"user"') &&
-      !session.text.includes('"session"'));
-  if (signedOut) {
+  // Strict: 200 must carry a non-null user/session object.
+  if (session.loginRedirect || isUnauth(session.status)
+      || (session.status === 200
+        && sessionVerdict('hark', session.text) === 'out')) {
     return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
   }
   const billing = await request(ctx, `${origin}/api/billing/summary`, {
     headers: harkHeaders(),
   });
-  if (isUnauth(billing.status)) {
+  if (billing.loginRedirect || isUnauth(billing.status)) {
     return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
   }
   const label = billing.text ? parseHarkBillingSummary(billing.text) : null;
+  const empty = billing.status >= 200 && billing.status < 300
+    && (!billing.text.trim() || billing.text.trim() === '{}'
+      || billing.text.trim() === 'null');
   return done(ctx, label, {
-    detail: label ? '原生接口（Cookie 直连）' : '原生接口无额度信号',
+    detail: label
+      ? '原生接口（Cookie 直连）'
+      : empty
+        ? '原生接口额度为空（无用量数据）'
+        : '原生接口无额度信号',
   });
 }
 
@@ -619,19 +827,16 @@ async function fetchChatGptQuota(ctx: Ctx): Promise<NativeQuotaResult> {
   const session = await request(ctx, `${origin}/api/auth/session`, {
     headers: { Accept: 'application/json' },
   });
-  if (isUnauth(session.status)) {
+  if (session.loginRedirect || isUnauth(session.status)
+      || (session.status === 200
+        && sessionVerdict('chatgpt', session.text) === 'out')) {
     return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
   }
-  let accessToken = '';
-  try {
-    const parsed = JSON.parse(session.text) as Record<string, unknown>;
-    if (typeof parsed.accessToken === 'string') {
-      accessToken = parsed.accessToken;
-    }
-  } catch { /* cookie-only candidates below */ }
-  if (session.status === 200 && !accessToken && !session.text.includes('user')) {
-    return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
-  }
+  const sessionObj = parseJsonObject(session.text);
+  const accessToken = typeof sessionObj?.accessToken === 'string'
+    ? sessionObj.accessToken.trim()
+    : '';
+  let sawUnauth = false;
   for (const cand of CHATGPT_CANDIDATES) {
     const res = await request(ctx, `${origin}${cand.path}`, {
       method: cand.method,
@@ -642,11 +847,17 @@ async function fetchChatGptQuota(ctx: Ctx): Promise<NativeQuotaResult> {
       },
       ...(cand.body ? { body: cand.body } : {}),
     });
-    if (isUnauth(res.status)) continue;
+    if (res.loginRedirect || isUnauth(res.status)) {
+      sawUnauth = true;
+      continue;
+    }
     const label = res.text ? parseQuotaPayload(res.text) : null;
     if (label) return done(ctx, label, { detail: '原生接口（Cookie 直连）' });
   }
-  return done(ctx, null, { detail: '原生接口无额度信号' });
+  return done(ctx, null, {
+    ...(sawUnauth ? { unauthenticated: true } : {}),
+    detail: sawUnauth ? '原生接口未登录' : '原生接口无额度信号',
+  });
 }
 
 function done(
@@ -672,6 +883,8 @@ export async function fetchNativeQuota(opts: {
   cookieCount: number;
   userAgent?: string;
   fetchFn: NativeFetch;
+  /** Per-request timeout covering headers + body (default 12s). */
+  timeoutMs?: number;
 }): Promise<NativeQuotaResult> {
   const ctx: Ctx = {
     fetchFn: opts.fetchFn,
@@ -679,6 +892,7 @@ export async function fetchNativeQuota(opts: {
     cookieCount: opts.cookieCount,
     userAgent: opts.userAgent,
     endpointsTried: [],
+    timeoutMs: opts.timeoutMs ?? 12_000,
   };
   if (!opts.cookieHeader || opts.cookieCount === 0) {
     return done(ctx, null, {

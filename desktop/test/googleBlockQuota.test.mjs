@@ -12,6 +12,7 @@ import {
 } from '../src/lib/googleBlock.ts';
 import {
   diagnoseQuotaProbe,
+  formatQuotaDiagnostics,
   parseQuotaPayload,
   QUOTA_PLATFORM_ENDPOINTS,
   QUOTA_PROBE_SCRIPT,
@@ -200,4 +201,62 @@ test('quota probe script: platform endpoints + muse action patterns, parses', ()
   assert.match(QUOTA_PROBE_SCRIPT, /fetchSubscriptionAction/);
   assert.match(QUOTA_PROBE_SCRIPT, /getSubscription/);
   assert.match(QUOTA_PROBE_SCRIPT, /slice\(0, 48\)/);
+});
+
+test('quota payload: DEPLETED wins, percents clamp, topup variants', () => {
+  // DEPLETED verdict beats a stale percent / row label.
+  assert.match(
+    parseQuotaPayload('{"percentUsed":40,"quotaStatus":"DEPLETED"}'),
+    /^已用尽/);
+  assert.match(
+    parseQuotaPayload('{"state":"DEPLETED","usageRowValueLabel":"剩余 5 次"}'),
+    /^已用尽/);
+  assert.match(
+    parseQuotaPayload('{"quotaStatus":"DEPLETED","topupBalance":30}'),
+    /已用尽.*附加 剩余 30/);
+  // Out-of-range percents clamp instead of dropping the signal.
+  assert.match(parseQuotaPayload('{"percentUsed":101.2}'), /剩余 0%（已用 100%）/);
+  assert.match(parseQuotaPayload('{"percentUsed":-3}'), /剩余 100%（已用 0%）/);
+  assert.match(parseQuotaPayload('{"percentRemaining":140}'), /剩余 100%/);
+  assert.match(
+    parseQuotaPayload('{"five_hour":{"utilization":130}}'), /剩余 0%/);
+  assert.match(
+    parseQuotaPayload('{"usage":{"used":150,"limit":100}}'),
+    /剩余 0%（已用 150\/100）/);
+  // Topup: balance without total, numeric label.
+  assert.match(
+    parseQuotaPayload('{"percentUsed":50,"topupBalance":30}'),
+    /附加 剩余 30/);
+  assert.match(parseQuotaPayload('{"topupLabel":12}'), /附加额度 剩余 12/);
+  assert.match(
+    parseQuotaPayload('{"topupBalance":30,"topupTotal":0}'), /剩余 30/);
+});
+
+test('quota probe script: muse POST / includeAgreement + Accept, no payload gate', () => {
+  assert.match(QUOTA_PROBE_SCRIPT, /fetchText\('\/'/);
+  assert.match(QUOTA_PROBE_SCRIPT, /includeAgreement/);
+  assert.match(QUOTA_PROBE_SCRIPT, /text\/x-component/);
+  assert.match(QUOTA_PROBE_SCRIPT, /x-aipro-quota/);
+  assert.match(QUOTA_PROBE_SCRIPT, /loginRedirect/);
+  assert.doesNotMatch(QUOTA_PROBE_SCRIPT, /PAYLOAD_KEY/);
+  assert.doesNotMatch(QUOTA_PROBE_SCRIPT, /location\.pathname, \{\s*method: 'POST'/);
+});
+
+test('quota diagnostics: login redirect + copyable format', () => {
+  const diag = diagnoseQuotaProbe(
+    { lines: [], payloads: [], diag: { endpoints: ['/api/billing/summary:login'], loginRedirect: true } },
+    null,
+    { at: 1000, loggedIn: true }
+  );
+  assert.equal(diag.reason, 'not_logged_in');
+  const text = formatQuotaDiagnostics({
+    accountName: '主力',
+    platformLabel: 'Muse',
+    label: null,
+    diag: { ...diag, source: 'native', detail: '原生接口未登录' },
+  });
+  assert.match(text, /账号：主力（Muse）/);
+  assert.match(text, /额度未知·未登录/);
+  assert.match(text, /已试：\/api\/billing\/summary:login/);
+  assert.doesNotMatch(text, /session=|Cookie:/);
 });

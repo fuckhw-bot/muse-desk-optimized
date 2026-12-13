@@ -7,13 +7,16 @@ import {
   fetchNativeQuota,
   parseHarkBillingSummary,
   parseMuseSubscriptionRsc,
+  invalidateDiscoveredActionId,
+  isLoginRedirectUrl,
+  sessionVerdict,
   DEFAULT_MUSE_SUB_ACTION_ID,
   museHeaders,
   harkHeaders,
 } from '../src/lib/nativeQuota.ts';
 
-const ACTION_ID = 'a'.repeat(40);
-const OTHER_ID = 'b'.repeat(40);
+const ACTION_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4';
+const OTHER_ID = 'b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5';
 
 function fakeFetch(routes, seen) {
   return async (url, init = {}) => {
@@ -28,19 +31,46 @@ function fakeFetch(routes, seen) {
   };
 }
 
-test('cookie header: dedupe by longest path, expired/malformed dropped', () => {
+test('cookie header: path=/ wins dupes, expired/malformed dropped', () => {
   const { header, count } = buildCookieHeader([
-    { name: 'session', value: 'root', path: '/' },
     { name: 'session', value: 'deep', path: '/api/auth' },
+    { name: 'session', value: 'root', path: '/' },
     { name: 'old', value: 'x', expirationDate: 1000 },
     { name: 'bad name', value: 'x' },
     { name: 'empty', value: '' },
     { name: 'theme', value: 'dark' },
   ], 2000);
   assert.equal(count, 2);
-  assert.match(header, /session=deep/);
+  assert.match(header, /session=root/);
   assert.match(header, /theme=dark/);
   assert.doesNotMatch(header, /old=/);
+});
+
+test('cookie header: entry-domain priority + domain filter', () => {
+  const { header, count } = buildCookieHeader([
+    // Parent-domain root cookie vs exact-host deep cookie: the
+    // entry domain wins the duplicate name.
+    { name: 'session', value: 'parent', domain: '.muse.ai', path: '/' },
+    { name: 'session', value: 'exact', domain: 'muse.ai', path: '/api' },
+    // Sibling/other domains a browser would not send to muse.ai.
+    { name: 'wwwonly', value: 'x', domain: 'www.muse.ai', path: '/', hostOnly: true },
+    { name: 'meta', value: 'x', domain: '.meta.com', path: '/' },
+    { name: 'sub', value: 'x', domain: '.api.muse.ai', path: '/' },
+    // Parent-domain cookie for a unique name still applies.
+    { name: 'shared', value: 'y', domain: '.muse.ai', path: '/' },
+  ], 2000, 'muse.ai');
+  assert.equal(count, 2);
+  assert.match(header, /session=exact/);
+  assert.match(header, /shared=y/);
+  assert.doesNotMatch(header, /wwwonly|meta=|sub=/);
+  // app.hark.com: .hark.com parent applies, hark.com host-only does not.
+  const hark = buildCookieHeader([
+    { name: 'a', value: '1', domain: '.hark.com', path: '/' },
+    { name: 'b', value: '2', domain: 'hark.com', path: '/', hostOnly: true },
+    { name: 'c', value: '3', domain: 'app.hark.com', path: '/', hostOnly: true },
+  ], 2000, 'app.hark.com');
+  assert.equal(hark.count, 2);
+  assert.doesNotMatch(hark.header, /b=2/);
 });
 
 test('next static chunks: first 12 unique .js only', () => {
@@ -51,6 +81,12 @@ test('next static chunks: first 12 unique .js only', () => {
   const chunks = extractNextStaticChunks(html, 'https://muse.ai');
   assert.equal(chunks.length, 12);
   assert.equal(chunks[0], 'https://muse.ai/_next/static/chunks/c0.js');
+  // Cross-origin / non-js chunk URLs are rejected.
+  assert.deepEqual(
+    extractNextStaticChunks(
+      '<script src="https://evil.example/_next/static/chunks/x.js"></script>',
+      'https://muse.ai'),
+    []);
 });
 
 test('action id: createServerReference near fetchSubscriptionAction wins', () => {
@@ -67,6 +103,25 @@ test('action id: createServerReference near fetchSubscriptionAction wins', () =>
     null
   );
   assert.equal(extractFetchSubscriptionActionId(['']), null);
+});
+
+test('action id extraction: validated binding only, no bare-hash guessing', () => {
+  // Bare hex hash near the name is not an action id.
+  assert.equal(extractFetchSubscriptionActionId([
+    `fetchSubscriptionAction ${ACTION_ID}`,
+  ]), null);
+  // Exact name argument inside the call binds even when far away.
+  const far = 'x'.repeat(5000)
+    + `createServerReference("${ACTION_ID}",callServer,void 0,findSourceMapURL,"fetchSubscriptionAction")`;
+  assert.equal(extractFetchSubscriptionActionId([far]), ACTION_ID);
+  // Another action's reference far from the name is not guessed.
+  const other = `createServerReference("${OTHER_ID}",callServer,void 0,findSourceMapURL,"otherAction")`
+    + 'x'.repeat(3000) + 'fetchSubscriptionAction';
+  assert.equal(extractFetchSubscriptionActionId([other]), null);
+  // Short/placeholder ids rejected.
+  assert.equal(extractFetchSubscriptionActionId([
+    'const fetchSubscriptionAction=createServerReference("abc123",callServer)',
+  ]), null);
 });
 
 test('muse RSC parse: subscription.usage percentUsed/resetsAt/topup', () => {
@@ -216,4 +271,140 @@ test('native: no cookies short-circuits without any request', async () => {
   assert.equal(called, 0);
   assert.equal(res.label, null);
   assert.equal(res.unauthenticated, true);
+});
+
+test('session verdicts are strict: null user/session is signed out', () => {
+  assert.equal(sessionVerdict('hark', '{"user":null,"session":null}'), 'out');
+  assert.equal(sessionVerdict('hark', '{"user":{"id":"1"}}'), 'in');
+  assert.equal(sessionVerdict('hark', 'null'), 'out');
+  assert.equal(sessionVerdict('hark', '{}'), 'out');
+  assert.equal(sessionVerdict('hark', 'not json'), 'unknown');
+  assert.equal(sessionVerdict('chatgpt', '{"accessToken":"","user":null}'), 'out');
+  assert.equal(sessionVerdict('chatgpt', '{"accessToken":"tok"}'), 'in');
+  assert.equal(sessionVerdict('muse', '{"ok":false}'), 'out');
+  assert.equal(sessionVerdict('muse', '{"ok":true}'), 'in');
+  assert.equal(sessionVerdict('muse', '{"nested":{"ok":true}}'), 'unknown');
+});
+
+test('native hark: null-user session is unauthenticated, billing not called', async () => {
+  const seen = [];
+  const fetchFn = fakeFetch([
+    ['https://app.hark.com/api/auth/get-session',
+      { body: '{"user":null,"session":null}' }],
+  ], seen);
+  const res = await fetchNativeQuota({
+    platform: 'hark', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+  });
+  assert.equal(res.unauthenticated, true);
+  assert.equal(seen.length, 1);
+});
+
+test('hark billing: empty fields never fabricate a reading', () => {
+  assert.equal(parseHarkBillingSummary('{}'), null);
+  assert.equal(parseHarkBillingSummary(''), null);
+  assert.equal(parseHarkBillingSummary('{"daily":{"used":"","limit":100}}'), null);
+  assert.equal(parseHarkBillingSummary('{"daily":{"used":null,"limit":100}}'), null);
+  assert.equal(parseHarkBillingSummary('{"data":{}}'), null);
+  // Over-limit clamps to 0% remaining, negative used clamps to 0.
+  assert.match(
+    parseHarkBillingSummary('{"daily":{"used":150,"limit":100}}'),
+    /剩余 0%（已用 150\/100）/);
+  assert.match(
+    parseHarkBillingSummary('{"daily":{"used":-5,"limit":100}}'),
+    /剩余 100%（已用 0\/100）/);
+});
+
+test('redirect final URL to login is unauthenticated', async () => {
+  assert.equal(isLoginRedirectUrl(
+    'https://app.hark.com/login?next=/', 'https://app.hark.com/api/billing/summary'), true);
+  assert.equal(isLoginRedirectUrl(
+    'https://app.hark.com/api/auth/get-session', 'https://app.hark.com/api/auth/get-session'), false);
+  assert.equal(isLoginRedirectUrl(undefined, 'https://x/'), false);
+  const fetchFn = async (url) => {
+    if (url.endsWith('/api/auth/get-session')) {
+      return { status: 200, text: async () => '{"user":{"id":"1"}}' };
+    }
+    return {
+      status: 200,
+      url: 'https://app.hark.com/login',
+      text: async () => '<html>login</html>',
+    };
+  };
+  const res = await fetchNativeQuota({
+    platform: 'hark', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+  });
+  assert.equal(res.label, null);
+  assert.equal(res.unauthenticated, true);
+  assert.ok(res.endpointsTried.some((e) => e.endsWith(':login')));
+});
+
+test('native requests carry the quota marker header', async () => {
+  const seen = [];
+  const fetchFn = fakeFetch([
+    ['https://app.hark.com/api/auth/get-session', { body: '{"user":{"id":"1"}}' }],
+    ['https://app.hark.com/api/billing/summary',
+      { body: '{"daily":{"used":1,"limit":4}}' }],
+  ], seen);
+  await fetchNativeQuota({
+    platform: 'hark', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+  });
+  assert.ok(seen.every((x) => x.init.headers['x-aipro-quota'] === '1'));
+});
+
+test('timeout covers body read: hanging text() cannot hang the check', async () => {
+  const fetchFn = async () => ({
+    status: 200,
+    text: () => new Promise(() => {}), // never resolves
+  });
+  const started = Date.now();
+  const res = await fetchNativeQuota({
+    platform: 'hark', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+    timeoutMs: 60,
+  });
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(res.label, null);
+  assert.ok(res.endpointsTried.some((e) => e.endsWith(':err')));
+});
+
+test('action id cache: verified on success, invalidated on failure', async () => {
+  invalidateDiscoveredActionId();
+  const rsc = '1:{"subscription":{"usage":{"percentUsed":10}}}';
+  const chunk = `const fetchSubscriptionAction=createServerReference("${ACTION_ID}",callServer,void 0,findSourceMapURL,"fetchSubscriptionAction");`;
+  const home = '<script src="/_next/static/chunks/c0.js"></script>';
+  let mode = 'discover';
+  const seen = [];
+  const fetchFn = async (url, init = {}) => {
+    seen.push({ url, init });
+    if (url.endsWith('/api/auth/check')) {
+      return { status: 200, text: async () => '{"ok":true}' };
+    }
+    if (url.endsWith('.js')) return { status: 200, text: async () => chunk };
+    if (init.method === 'POST') {
+      const id = init.headers['next-action'];
+      const ok = mode === 'discover'
+        ? id === ACTION_ID
+        : id === DEFAULT_MUSE_SUB_ACTION_ID;
+      return { status: 200, text: async () => (ok ? rsc : '0:{}') };
+    }
+    return { status: 200, text: async () => home };
+  };
+  // 1) Default fails, discovery finds ACTION_ID, verified + cached.
+  const first = await fetchNativeQuota({
+    platform: 'muse', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+  });
+  assert.match(first.label, /剩余 90%/);
+  // 2) Cached id is tried first and works: no homepage fetch.
+  seen.length = 0;
+  const second = await fetchNativeQuota({
+    platform: 'muse', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+  });
+  assert.match(second.label, /剩余 90%/);
+  assert.equal(seen.some((x) => x.url === 'https://muse.ai/' && !x.init.method), false);
+  // 3) Cached id goes stale: invalidated, default tried as fallback.
+  mode = 'default';
+  const third = await fetchNativeQuota({
+    platform: 'muse', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+  });
+  assert.match(third.label, /剩余 90%/);
+  invalidateDiscoveredActionId();
 });

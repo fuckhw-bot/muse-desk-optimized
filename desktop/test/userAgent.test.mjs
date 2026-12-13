@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   alignClientHintHeaders,
+  QUOTA_REQUEST_HEADER,
   chromeVersionFromUa,
   cleanUserAgent,
   isVerificationUrl,
@@ -62,4 +63,25 @@ test('verification hosts are recognised, app hosts are not', () => {
   assert.ok(isVerificationUrl('https://newassets.hcaptcha.com/captcha/v1/x'));
   assert.ok(!isVerificationUrl('https://hark.com/login'));
   assert.ok(!isVerificationUrl('not a url'));
+});
+
+test('quota marker: hook strips it and does not rewrite UA/hints', () => {
+  const ua = cleanUserAgent(RAW_WIN);
+  const quotaUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+  const out = alignClientHintHeaders(
+    {
+      'User-Agent': quotaUa,
+      'sec-ch-ua': '"Chromium";v="136", "Google Chrome";v="136"',
+      'sec-ch-ua-platform': '"macOS"',
+      [QUOTA_REQUEST_HEADER]: '1',
+      Cookie: 'session=x',
+    },
+    ua
+  );
+  // Marker never reaches the server; quota UA/hints untouched.
+  assert.equal(out[QUOTA_REQUEST_HEADER], undefined);
+  assert.equal(out['User-Agent'], quotaUa);
+  assert.equal(out['sec-ch-ua-platform'], '"macOS"');
+  assert.match(out['sec-ch-ua'], /136/);
+  assert.equal(out.Cookie, 'session=x');
 });

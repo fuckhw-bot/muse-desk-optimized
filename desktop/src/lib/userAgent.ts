@@ -102,11 +102,29 @@ function alignBrandList(
  * User-Agent is pinned to the clean UA so subresource/download/popup
  * requests can never leak the raw Electron UA.
  */
+/**
+ * Marker header on quota requests (native protocol HTTP + in-page
+ * probe). Those requests deliberately carry their own UA/client-hint
+ * set (native: the protocol Chrome 136 macOS hints); the session UA
+ * hook rewriting them to the embedded clean UA made UA and
+ * sec-ch-ua disagree and WAF checks rejected the quota call. The
+ * hook strips this marker and passes every other header untouched,
+ * so the marker itself never reaches the server.
+ */
+export const QUOTA_REQUEST_HEADER = 'x-aipro-quota';
+
 export function alignClientHintHeaders(
   headers: Record<string, string>,
   cleanUa: string
 ): Record<string, string> {
   const out: Record<string, string> = { ...headers };
+  const markerKey = Object.keys(out).find(
+    (k) => k.toLowerCase() === QUOTA_REQUEST_HEADER
+  );
+  if (markerKey) {
+    delete out[markerKey];
+    return out;
+  }
   const version = chromeVersionFromUa(cleanUa);
   const platform = clientHintPlatform(cleanUa);
   for (const key of Object.keys(out)) {

@@ -165,9 +165,20 @@ export class ViewManager {
   private profileSyncInFlight = new Set<string>();
   private lastNotifyAt = new Map<string, number>();
   private lastActivityCountAt = new Map<string, number>();
+  /** Last SUCCESSFUL quota reading per account (freshness clock).
+   *  Failures never touch this — see record() in refreshQuota. */
   private lastQuotaAt = new Map<string, number>();
-  private quotaInFlight = new Set<string>();
+  /** Last quota attempt (throttles non-forced re-probes). */
+  private lastQuotaAttemptAt = new Map<string, number>();
+  /** In-flight quota check per account; concurrent callers join it
+   *  instead of getting undefined / starting a duplicate. */
+  private quotaInFlight = new Map<
+    string, Promise<QuotaDiagnostics | undefined>>();
+  /** Force-refresh requested while a check was in flight (cookie
+   *  import / session sync landed mid-check): rerun once after. */
+  private quotaPendingForce = new Set<string>();
   private quotaRetryTimers = new Map<string, NodeJS.Timeout>();
+  private quotaSweepInFlight = false;
   /** Last Google-block URL probed per webContents (dedupe text probes). */
   private googleBlockProbed = new Map<number, string>();
   private lastCacheClearAt = new Map<string, number>();
@@ -777,6 +788,10 @@ export class ViewManager {
     const platform = accountPlatform(account);
     if (!isNativeQuotaPlatform(platform)) return null;
     const origin = NATIVE_QUOTA_ORIGIN[platform];
+    // Register the session first so the UA hook exists to strip the
+    // quota marker header (sleeping accounts may never have loaded
+    // a view, and the marker must never reach the server).
+    this.ensureDownloadListener(account.id);
     await this.applyProxyForAccount(account).catch(() => undefined);
     const ses = session.fromPartition(this.getPartition(account.id));
     // Hark session cookies may live on hark.com while the API is on
@@ -795,7 +810,12 @@ export class ViewManager {
         queryUrls.map((url) => ses.cookies.get({ url }).catch(() => []))
       )
     ).flat();
-    const { header, count } = buildCookieHeader(cookies);
+    // Domain-filtered for the entry host: cookies collected from
+    // sibling origins (www/meta) that a browser would not send to
+    // the API host are dropped, exact-domain + path=/ win dupes.
+    const { header, count } = buildCookieHeader(
+      cookies, Math.floor(Date.now() / 1000), new URL(origin).hostname
+    );
     return fetchNativeQuota({
       platform,
       cookieHeader: header,
@@ -812,7 +832,11 @@ export class ViewManager {
             signal: ctl.signal,
             redirect: 'follow',
           });
-          return { status: res.status, text: () => res.text() };
+          // Read the body inside the timeout (a hanging body used
+          // to hang the check forever) and surface the redirect
+          // final URL so a login page is detected as 未登录.
+          const body = await res.text();
+          return { status: res.status, url: res.url, text: async () => body };
         } finally {
           clearTimeout(timer);
         }
@@ -837,42 +861,109 @@ export class ViewManager {
     force = false,
     isRetry = false
   ): Promise<QuotaDiagnostics | undefined> {
+    // Join an in-flight check instead of returning undefined (the
+    // manual 重新检测 UI used to report done instantly) or starting
+    // a duplicate sweep/manual race for the same account.
+    const inFlight = this.quotaInFlight.get(accountId);
+    if (inFlight) return inFlight;
     // The page probe is heavy in-page (innerText layout + endpoint
     // fetches + Muse chunk scan) and native fetch is real traffic:
     // never run either for hidden/restored accounts unless forced,
     // and at most every 15 minutes per account unless forced.
     if (!force && !this.isAccountVisible(accountId)) return undefined;
     const now = Date.now();
-    if (!force && now - (this.lastQuotaAt.get(accountId) ?? 0) < 900_000) {
+    if (!force
+        && now - (this.lastQuotaAttemptAt.get(accountId) ?? 0) < 900_000) {
       return undefined;
     }
-    if (this.quotaInFlight.has(accountId)) return undefined;
     const account = this.store.getAccount(accountId);
     const rt = this.runtime.get(accountId);
     if (!account || !rt) return undefined;
+    const run = this.doRefreshQuota(accountId, account, rt, force, isRetry);
+    this.quotaInFlight.set(accountId, run);
+    try {
+      return await run;
+    } finally {
+      if (this.quotaInFlight.get(accountId) === run) {
+        this.quotaInFlight.delete(accountId);
+      }
+      // A trigger (cookie import / maam / session sync) landed
+      // mid-check with fresher cookies than this run used: rerun.
+      if (this.quotaPendingForce.delete(accountId)
+          && this.store.getAccount(accountId)) {
+        void this.refreshQuota(accountId, true);
+      }
+    }
+  }
+
+  /**
+   * Force a quota re-check after the login state changed under us
+   * (cookie import, 叠号 import, synced session applied). Clears
+   * the attempt throttle; joins/queues behind an in-flight check.
+   */
+  public triggerQuotaRefresh(accountId: string): void {
+    const timer = this.quotaRetryTimers.get(accountId);
+    if (timer) {
+      clearTimeout(timer);
+      this.quotaRetryTimers.delete(accountId);
+    }
+    this.lastQuotaAttemptAt.delete(accountId);
+    if (this.quotaInFlight.has(accountId)) {
+      this.quotaPendingForce.add(accountId);
+      return;
+    }
+    void this.refreshQuota(accountId, true).catch(() => undefined);
+  }
+
+  private async doRefreshQuota(
+    accountId: string,
+    account: Account,
+    rt: AccountRuntimeState,
+    force: boolean,
+    isRetry: boolean
+  ): Promise<QuotaDiagnostics | undefined> {
+    const now = Date.now();
     const platform = accountPlatform(account);
     const tab = this.getActiveTab(accountId);
     const record = (diag: QuotaDiagnostics, label: string | null) => {
       rt.quotaDiag = diag;
-      rt.quotaCheckedAt = diag.at;
-      // Keep last good reading if this probe found nothing (page may
-      // not expose quota until Settings>Usage data loads).
-      if (label && rt.quotaLabel !== label) rt.quotaLabel = label;
-      const patch: Partial<Account> = { quotaCheckedAt: diag.at };
+      const patch: Partial<Account> = {};
       const labelChanged = Boolean(label)
         && accountQuotaChanged(this.store.getAccount(accountId), label!);
-      if (labelChanged) patch.quotaLabel = label!;
       if (label) {
+        // Freshness clock advances ONLY on a real reading. A failed
+        // probe used to stamp quotaCheckedAt=now, making a stale
+        // label look fresh for 24h and winning four-end sync merges
+        // over another end's good reading.
+        rt.quotaCheckedAt = diag.at;
+        this.lastQuotaAt.set(accountId, diag.at);
+        if (rt.quotaLabel !== label) rt.quotaLabel = label;
+        patch.quotaCheckedAt = diag.at;
+        if (labelChanged) patch.quotaLabel = label;
         if (account.quotaUnknownReason) patch.quotaUnknownReason = undefined;
-      } else if (account.quotaUnknownReason !== diag.reason) {
+      } else if (!rt.quotaLabel && !account.quotaLabel
+          && account.quotaUnknownReason !== diag.reason) {
+        // No reading to protect: record why. With a cached label,
+        // keep it (and its reason-free state) untouched.
         patch.quotaUnknownReason = diag.reason;
       }
       // Quota syncs four-end: a changed reading marks data dirty so
       // auto-sync uploads it; an unchanged re-probe does not churn.
-      this.store.updateAccount(accountId, patch, { touch: labelChanged });
+      if (Object.keys(patch).length > 0) {
+        this.store.updateAccount(accountId, patch, { touch: labelChanged });
+      }
       if (labelChanged) this.maybeQuotaAlert(account, label!);
       this.emitSnapshot();
       return diag;
+    };
+    // One delayed retry also for no_signal (native+page both came
+    // back empty): SPA/session data often lands seconds later.
+    const finish = (diag: QuotaDiagnostics, label: string | null) => {
+      const recorded = record(diag, label);
+      if (!label && diag.reason === 'no_signal' && !isRetry) {
+        this.scheduleQuotaRetry(accountId);
+      }
+      return recorded;
     };
     const currentUrl = tab && !tab.view.webContents.isDestroyed()
       ? tab.view.webContents.getURL()
@@ -886,19 +977,18 @@ export class ViewManager {
     // re-check still tries native first — cookies may have just been
     // imported while the login verdict is stale.
     if (knownLoggedOut && !force) {
-      this.lastQuotaAt.set(accountId, now);
-      return record(
+      this.lastQuotaAttemptAt.set(accountId, now);
+      return finish(
         diagnoseQuotaProbe(null, null, { at: now, loggedIn: false }), null
       );
     }
-    this.lastQuotaAt.set(accountId, now);
-    this.quotaInFlight.add(accountId);
+    this.lastQuotaAttemptAt.set(accountId, now);
     try {
       // 1) Native protocol HTTP (preferred).
       const native = await this.fetchNativeQuotaForAccount(account)
         .catch((): NativeQuotaResult | null => null);
       if (native?.label) {
-        return record(
+        return finish(
           {
             at: Date.now(),
             reason: 'ok',
@@ -922,7 +1012,7 @@ export class ViewManager {
       // Native says unauthenticated and we already believed logged
       // out: precise 未登录， no page-probe noise.
       if (native?.unauthenticated && knownLoggedOut) {
-        return record(
+        return finish(
           {
             at: Date.now(),
             reason: 'not_logged_in',
@@ -938,8 +1028,10 @@ export class ViewManager {
       }
       // 2) In-page probe fallback (needs a live, loaded tab).
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) {
-        if (!isRetry) this.scheduleQuotaRetry(accountId);
-        return record(
+        if (!isRetry && !native?.unauthenticated) {
+          this.scheduleQuotaRetry(accountId);
+        }
+        return finish(
           {
             ...diagnoseQuotaProbe(null, null, {
               at: Date.now(),
@@ -967,7 +1059,10 @@ export class ViewManager {
         at: Date.now(),
         loggedIn,
       });
-      return record(
+      if (!label && native?.unauthenticated && diag.reason === 'no_signal') {
+        diag.reason = 'not_logged_in';
+      }
+      return finish(
         {
           ...diag,
           source: 'page',
@@ -986,27 +1081,30 @@ export class ViewManager {
       );
     } catch (err) {
       if (!isRetry) this.scheduleQuotaRetry(accountId);
-      return record(
+      return finish(
         diagnoseQuotaProbe(null, null, {
           at: Date.now(),
           error: err instanceof Error ? err.message : String(err),
         }),
         null
       );
-    } finally {
-      this.quotaInFlight.delete(accountId);
     }
   }
 
-  /** One delayed retry after page-not-ready / probe error. */
+  /** One delayed retry after page-not-ready / probe error / no_signal. */
   private scheduleQuotaRetry(accountId: string): void {
     if (this.quotaRetryTimers.has(accountId)) return;
     const timer = setTimeout(() => {
       this.quotaRetryTimers.delete(accountId);
       if (this.mainWindow.isDestroyed()) return;
-      if (this.isAccountVisible(accountId) || this.overlayVisible) {
-        void this.refreshQuota(accountId, true, true);
+      // No visibility gate: native quota works for sleeping
+      // accounts, and the background sweep's retries used to be
+      // dropped here because the account was not on screen.
+      if (this.quotaInFlight.has(accountId)) {
+        this.quotaPendingForce.add(accountId);
+        return;
       }
+      void this.refreshQuota(accountId, true, true);
     }, 6_000);
     timer.unref?.();
     this.quotaRetryTimers.set(accountId, timer);
@@ -1019,22 +1117,55 @@ export class ViewManager {
   /** Background native quota sweep over all native-platform accounts. */
   private async refreshAllNativeQuota(): Promise<void> {
     if (this.mainWindow.isDestroyed()) return;
-    for (const acct of this.store.getAccounts()) {
-      if (!isNativeQuotaPlatform(accountPlatform(acct))) continue;
-      const last = this.lastQuotaAt.get(acct.id) ?? 0;
-      if (Date.now() - last < 900_000) continue;
-      // force=true bypasses the visible-only gate; native fetch
-      // needs no live tab, page probe simply finds none.
-      await this.refreshQuota(acct.id, true).catch(() => undefined);
+    // Sweep in-flight guard: a slow sweep (many accounts x timeouts)
+    // must not stack with the next 15-minute tick.
+    if (this.quotaSweepInFlight) return;
+    this.quotaSweepInFlight = true;
+    try {
+      const due = this.store.getAccounts().filter((acct) => {
+        if (!isNativeQuotaPlatform(accountPlatform(acct))) return false;
+        // Freshness = last success; a recent attempt (manual/retry)
+        // also defers the sweep briefly instead of double-probing.
+        if (Date.now() - (this.lastQuotaAt.get(acct.id) ?? 0) < 900_000) {
+          return false;
+        }
+        if (Date.now() - (this.lastQuotaAttemptAt.get(acct.id) ?? 0) < 60_000) {
+          return false;
+        }
+        return true;
+      });
+      // Bounded concurrency: sequential sweeps over many accounts
+      // took minutes; unbounded would hammer the platforms.
+      let next = 0;
+      const workers = Array.from(
+        { length: Math.min(3, due.length) },
+        async () => {
+          while (next < due.length) {
+            const acct = due[next];
+            next += 1;
+            if (this.mainWindow.isDestroyed()) return;
+            // force=true bypasses the visible-only gate; native
+            // fetch needs no live tab, page probe simply finds none.
+            await this.refreshQuota(acct.id, true).catch(() => undefined);
+          }
+        }
+      );
+      await Promise.all(workers);
+    } finally {
+      this.quotaSweepInFlight = false;
     }
   }
 
   private refreshQuotaAfterLoginCheck(accountId: string): void {
     const reason = this.runtime.get(accountId)?.quotaDiag?.reason;
-    void this.refreshQuota(
-      accountId,
-      reason === 'not_logged_in' || reason === 'page_not_ready'
-    );
+    const force = reason === 'not_logged_in' || reason === 'page_not_ready';
+    // The profile poll calls this every 30s; a forced re-probe is
+    // still throttled to once a minute per account.
+    if (force
+        && Date.now() - (this.lastQuotaAttemptAt.get(accountId) ?? 0) < 60_000) {
+      return;
+    }
+    void this.refreshQuota(accountId, force);
   }
 
   // ------------------------------------------ Google sign-in block
@@ -1706,9 +1837,11 @@ export class ViewManager {
         };
         const acct = this.store.getAccount(accountId);
         if (acct && acct.quotaUnknownReason !== 'not_logged_in') {
+          // Reason only — a logout verdict is not a quota reading
+          // and must not advance quotaCheckedAt freshness.
           this.store.updateAccount(
             accountId,
-            { quotaUnknownReason: 'not_logged_in', quotaCheckedAt: rt.quotaDiag.at },
+            { quotaUnknownReason: 'not_logged_in' },
             { touch: false }
           );
         }
@@ -2786,7 +2919,31 @@ export class ViewManager {
       rt.needsLogin = true;
       rt.profileSyncState = 'not_logged_in';
       rt.profileSyncing = false;
+      // The old login's quota reading is gone with its session:
+      // subtitle must say 额度未知·未登录， not a stale percent.
+      rt.quotaLabel = undefined;
+      rt.quotaCheckedAt = undefined;
+      rt.quotaDiag = {
+        at: Date.now(),
+        reason: 'not_logged_in',
+        payloadCount: 0,
+        lineCount: 0,
+        endpointsTried: [],
+      };
     }
+    this.lastQuotaAt.delete(id);
+    this.lastQuotaAttemptAt.delete(id);
+    this.quotaPendingForce.delete(id);
+    const quotaTimer = this.quotaRetryTimers.get(id);
+    if (quotaTimer) {
+      clearTimeout(quotaTimer);
+      this.quotaRetryTimers.delete(id);
+    }
+    this.store.updateAccount(id, {
+      quotaLabel: undefined,
+      quotaCheckedAt: undefined,
+      quotaUnknownReason: 'not_logged_in',
+    }, { touch: false });
     this.clearProfileSyncTimers(id);
     this.profileSyncAttempts.delete(id);
     this.lastNotLoggedInAt.set(id, Date.now());
@@ -2957,6 +3114,7 @@ export class ViewManager {
     sessions: SyncSession[]
   ): Promise<{ applied: string[]; skipped: number; cookies: number }> {
     const applied: string[] = [];
+    const appliedIds: string[] = [];
     let skipped = 0;
     let cookieCount = 0;
     if (this.store.getSettings().syncLoginStateEnabled === false) {
@@ -3015,6 +3173,7 @@ export class ViewManager {
           const rt = this.runtime.get(account.id);
           if (rt) { rt.needsLogin = false; rt.authExpired = false; }
           applied.push(account.note?.trim() || account.name);
+          appliedIds.push(account.id);
           cookieCount += count;
         } else {
           skipped += 1;
@@ -3024,7 +3183,12 @@ export class ViewManager {
         setTimeout(() => this.applyingSessions.delete(account.id), 2_000);
       }
     }
-    if (applied.length > 0) this.emitSnapshot();
+    if (applied.length > 0) {
+      this.emitSnapshot();
+      // Fresh synced cookies = fresh quota: re-check each applied
+      // account instead of waiting for the 15-minute sweep.
+      for (const id of appliedIds) this.triggerQuotaRefresh(id);
+    }
     return { applied, skipped, cookies: cookieCount };
   }
 
@@ -3126,6 +3290,13 @@ export class ViewManager {
       if (tab && !tab.view.webContents.isDestroyed()) {
         void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => { /* did-fail-load shows error UI */ });
       }
+      // Imported cookies (manual import or 叠号 .maam) change the
+      // login state: refresh quota now, not at the next sweep.
+      // Also clear a stale not-logged-in verdict so the subtitle
+      // does not keep saying 未登录 over a working session.
+      const rt = this.runtime.get(accountId);
+      if (rt) { rt.needsLogin = false; rt.authExpired = false; }
+      this.triggerQuotaRefresh(accountId);
     }
     return count;
   }
@@ -3375,6 +3546,10 @@ export class ViewManager {
       }
     }
     this.emitSnapshot();
+    // Platform/URL change invalidates the old quota reading's source.
+    if (prev.url !== updated.url || prev.platform !== updated.platform) {
+      this.triggerQuotaRefresh(id);
+    }
   }
 
   public async deleteAccount(id: string): Promise<void> {
@@ -3384,6 +3559,14 @@ export class ViewManager {
     }
     this.hibernateAccount(id);
     this.runtime.delete(id);
+    this.lastQuotaAt.delete(id);
+    this.lastQuotaAttemptAt.delete(id);
+    this.quotaPendingForce.delete(id);
+    const quotaTimer = this.quotaRetryTimers.get(id);
+    if (quotaTimer) {
+      clearTimeout(quotaTimer);
+      this.quotaRetryTimers.delete(id);
+    }
     this.store.deleteAccount(id);
     // Remove the account's login state too, so deleted accounts leave no
     // orphaned cookies on disk or in environment backups.
@@ -3673,6 +3856,8 @@ export class ViewManager {
     if (this.cooldownTimer) clearInterval(this.cooldownTimer);
     if (this.profilePollTimer) clearInterval(this.profilePollTimer);
     if (this.quotaAllTimer) clearInterval(this.quotaAllTimer);
+    for (const t of this.quotaRetryTimers.values()) clearTimeout(t);
+    this.quotaRetryTimers.clear();
     if (this.snapshotTimer) clearTimeout(this.snapshotTimer);
     this.hibernateTimer = null;
     this.metricsTimer = null;

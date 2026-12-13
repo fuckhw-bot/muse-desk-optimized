@@ -24,7 +24,7 @@ import { assignProxiesRoundRobin, parseProxyList } from '../lib/parsers';
 import { parseSyncStatus } from '../lib/syncPayload';
 import { useModalA11y } from '../lib/useModalA11y';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
-import { quotaReasonLabel } from '../lib/quota';
+import { formatQuotaDiagnostics, quotaReasonLabel } from '../lib/quota';
 import { accountHealth, summarizeHealth } from '../lib/health';
 import type { Account, AccountRuntimeState, AppSettings, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
 
@@ -1435,15 +1435,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   )}
                   <button type="button"
+                    title="复制额度诊断（不含 Cookie / 令牌，可粘贴反馈）"
+                    onClick={() => {
+                      window.museDesk.clipboardWrite(formatQuotaDiagnostics({
+                        accountName: acct.note?.trim() || acct.name,
+                        platformLabel: PLATFORM_LABEL[accountPlatform(acct)],
+                        label,
+                        diag: diag ?? null,
+                        reason,
+                        checkedAt: at || undefined,
+                      }));
+                      setFeedback(`已复制「${acct.note?.trim() || acct.name}」的额度诊断`);
+                    }}
+                    className="wf-press h-9 px-3.5 rounded-full shrink-0 inline-flex items-center justify-center bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)]">
+                    复制诊断
+                  </button>
+                  <button type="button"
                     disabled={Boolean(quotaRefreshing[acct.id])}
+                    title="强制刷新额度（忽略 15 分钟缓存，立即重新检测）"
                     onClick={() => {
                       setQuotaRefreshing((m) => ({ ...m, [acct.id]: true }));
                       void window.museDesk.refreshQuota(acct.id)
                         .catch(() => undefined)
                         .finally(() => setQuotaRefreshing((m) => ({ ...m, [acct.id]: false })));
                     }}
-                    className="wf-press h-9 px-3.5 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
-                    {quotaRefreshing[acct.id] ? '检测中…' : '重新检测'}
+                    className="wf-press h-9 px-3.5 rounded-full shrink-0 inline-flex items-center justify-center bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                    {quotaRefreshing[acct.id] ? '检测中…' : '强制刷新'}
                   </button>
                   </span>
                 </div>

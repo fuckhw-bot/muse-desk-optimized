@@ -104,7 +104,8 @@ test('quota payload: muse fetchSubscriptionAction shape', () => {
   assert.match(label, /重置/);
   assert.match(label, /附加/);
   assert.equal(parseQuotaPayload('{"hello":1}'), null);
-  assert.equal(parseQuotaPayload('{"percentUsed":150}'), null);
+  // Out-of-range percent clamps to a reading instead of vanishing.
+  assert.match(parseQuotaPayload('{"percentUsed":150}'), /剩余 0%/);
   assert.match(parseQuotaProbe({lines:['Weekly limit 40% used','Resets Thu 9:00 AM'],payloads:[]}), /40%/);
   assert.equal(parseQuotaProbe({lines:[],payloads:[]}), null);
 });

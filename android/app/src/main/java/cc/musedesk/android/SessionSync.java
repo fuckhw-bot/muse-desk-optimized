@@ -38,8 +38,17 @@ final class SessionSync {
         List<String> out = new ArrayList<>();
         if (platform == null) return out;
         switch (platform) {
-            case "muse": out.add(".meta.com"); break;
-            case "metaai": out.add(".meta.com"); out.add(".facebook.com"); break;
+            // Muse login rides Meta/Facebook/Apple auth: their
+            // cookies must survive import + session sync, or the
+            // imported session dies at the next auth bounce.
+            case "muse":
+                out.add(".meta.com"); out.add(".meta.ai");
+                out.add(".facebook.com"); out.add(".apple.com");
+                break;
+            case "metaai":
+                out.add(".meta.com"); out.add(".meta.ai");
+                out.add(".facebook.com"); out.add(".apple.com");
+                break;
             case "gemini": out.add(".google.com"); break;
             case "copilot": out.add(".microsoft.com"); out.add(".live.com"); break;
             case "wenxin": out.add(".baidu.com"); break;

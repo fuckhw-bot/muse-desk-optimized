@@ -59,6 +59,7 @@ final class QuotaProbe {
             case "endpoint": return "用量接口";
             case "storage": return "页面存储";
             case "page_text": return "页面文本";
+            case "import": return "导入快照（待实时检测）";
             default: return "";
         }
     }
@@ -110,6 +111,46 @@ final class QuotaProbe {
         return false;
     }
 
+    /** Placeholder verdict with no numbers （额度充足）: healthy, but
+     *  it must never overwrite a real percent label. */
+    static boolean isPlaceholder(String label) {
+        if (label == null) return false;
+        String q = label.trim();
+        return q.contains("额度充足") && !q.matches(".*\\d.*");
+    }
+
+    /** Explicit percent quota （剩余 NN% / 已用 NN%). */
+    static boolean hasRealPercent(String quotaText) {
+        return quotaText != null
+                && quotaText.matches(".*\\d+(?:\\.\\d+)?\\s*%.*");
+    }
+
+    /** True when applying {@code incoming} would downgrade a real
+     *  percent label to the 额度充足 placeholder. */
+    static boolean placeholderWouldOverwrite(String existing,
+                                             String incoming) {
+        return isPlaceholder(incoming) && hasRealPercent(existing);
+    }
+
+    /**
+     * Remote snapshot apply gate: strictly newer checkedAt wins,
+     * future-dated (>10min skew) drops, an EMPTY remote snapshot
+     * never wipes a local label, and a placeholder never
+     * overwrites a real percent.
+     */
+    static boolean remoteShouldApply(String existingText,
+                                     long existingCheckedAt,
+                                     String remoteText,
+                                     long remoteCheckedAt, long now) {
+        if (remoteCheckedAt <= 0 || remoteCheckedAt <= existingCheckedAt
+                || remoteCheckedAt > now + 10 * 60_000L) return false;
+        String remote = remoteText == null ? "" : remoteText.trim();
+        String existing = existingText == null ? "" : existingText.trim();
+        if (remote.isEmpty() && !existing.isEmpty()) return false;
+        if (placeholderWouldOverwrite(existing, remote)) return false;
+        return true;
+    }
+
     /**
      * Message-list subtitle. A real label wins; otherwise the unknown
      * states its precise reason instead of a generic 打开账号后检测.
@@ -118,7 +159,11 @@ final class QuotaProbe {
                            String reason, long checkedAt, long now) {
         String q = quotaText == null ? "" : quotaText.trim();
         if (!q.isEmpty()) {
-            if (checkedAt > 0 && now - checkedAt > STALE_MS) {
+            // Quota ONLY, always: no chat preview, no identity-sync
+            // or login-failure text in the subtitle. A label with
+            // no success timestamp (legacy/imported snapshot) is
+            // expired, never shown forever.
+            if (checkedAt <= 0 || now - checkedAt > STALE_MS) {
                 return "额度未知 · 上次检测已过期，打开账号后更新";
             }
             String reset = quotaResetText == null ? "" : quotaResetText.trim();
@@ -275,7 +320,7 @@ final class QuotaProbe {
             + " if(now!=null) pushLine((lab||'usage')+' '+now+'%'); });\n"
             + "  } catch(e){}\n"
             + "  const scan = (s, source) => { if (s && s.length<=200000 &&\n"
-            + "    /(percentUsed|usedPercent|remainingPercent|usedRatio|resetsAt|topupLabel|remainingCredits|creditsRemaining|remainingCount|quota|usage)/i.test(s))\n"
+            + "    /(percentUsed|usedPercent|remainingPercent|usedRatio|resetsAt|topupLabel|topupRowValueLabel|remainingCredits|creditsRemaining|remainingCount|quota|usage)/i.test(s))\n"
             + "    payloads.push({text:s.slice(0,20000), source:source}); };\n"
             + "  try { for (const st of [localStorage,sessionStorage])\n"
             + "    for (let i=0;i<st.length&&i<200;i++){ const k=st.key(i);\n"
@@ -311,8 +356,11 @@ final class QuotaProbe {
             // muse.ai: quota lives behind fetchSubscriptionAction
             // (Settings>Usage); action id cached on the page (desktop
             // parity) so chunk rescans happen once per page load.
-            + "  try { if (/(^|\\.)muse\\.ai$/i.test(location.hostname)"
-            + " && payloads.length===0) {\n"
+            // ALWAYS try the Muse subscription action on muse.ai:
+            // gating on payloads.length===0 let a stray storage /
+            // endpoint payload (no real quota) suppress the one
+            // authoritative source.
+            + "  try { if (/(^|\\.)muse\\.ai$/i.test(location.hostname)) {\n"
             + "      const chunkUrls=new Set();\n"
             + "      performance.getEntriesByType('resource').forEach(e=>{\n"
             + "        if(/static\\/(immutable\\/)?chunks\\//.test(e.name))"
@@ -352,14 +400,32 @@ final class QuotaProbe {
             // chunk discovery failing must not end the probe.
             + "      if(!actionId)actionId="
             + "'40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';\n"
-            + "      if(actionId){window.__aiproQuotaActionId=actionId;"
-            + " diag.tried++;\n"
-            + "        const body=await fetchText(location.pathname,"
-            + "{method:'POST',headers:{'Next-Action':actionId,"
+            + "      if(actionId){diag.tried++;\n"
+            // POST / (not location.pathname: SPA routes 404/405 the
+            // action), same-origin fetch with the page's cookies —
+            // this is also the fallback when native HTTP fails.
+            + "        let body=''; let status=0;\n"
+            + "        try{const ctl=new AbortController();"
+            + " const t=setTimeout(()=>ctl.abort(),6000);\n"
+            + "          const r=await fetch('/',{method:'POST',"
+            + "credentials:'include',signal:ctl.signal,"
+            + "headers:{'Next-Action':actionId,"
             + "'Accept':'text/x-component',"
             + "'Content-Type':'text/plain;charset=UTF-8'},"
             + "body:'[{\"includeAgreement\":true}]'});\n"
-            + "        if(body){diag.ok++; scan(body,'subscription');}}\n"
+            + "          clearTimeout(t); status=r.status;"
+            + " if(r.ok)body=(await r.text()).slice(0,60000);"
+            + "}catch(e){}\n"
+            // Cache the id ONLY after a verified quota signal in
+            // the response; any failure invalidates the page cache
+            // so the next probe rediscovers from chunks.
+            + "        const verified=!!body&&/\"usage\"\\s*:/.test(body)"
+            + "&&/(percentUsed|usageRowValueLabel|quotaStatus|\"state\")/.test(body);\n"
+            + "        if(verified){window.__aiproQuotaActionId=actionId;"
+            + " diag.ok++; scan(body,'subscription');}\n"
+            + "        else {try{delete window.__aiproQuotaActionId;}"
+            + "catch(e){window.__aiproQuotaActionId='';}"
+            + " if(body){diag.ok++; scan(body,'subscription');}}}\n"
             + "  } } catch(e){}\n"
             + "  diag.lines=lines.length; diag.payloads=payloads.length;\n"
             // ---- compute label (mirror desktop parseQuotaPayload/Label)
@@ -372,18 +438,61 @@ final class QuotaProbe {
             + "    const p=v=>String(v).padStart(2,'0');\n"
             + "    return (d.getMonth()+1)+'月'+d.getDate()+'日 '+wd+' '"
             + "+p(d.getHours())+':'+p(d.getMinutes())+' 重置'; };\n"
-            + "  for (const item of payloads) { const text=item.text;\n"
-            + "    const num=re=>{const m=text.match(re);"
+            // Balanced "key":{...} body extractor (string-aware).
+            + "  const extractObj=(text,key)=>{"
+            + "const m=new RegExp('\"'+key+'\"\\\\s*:\\\\s*\\\\{','i')"
+            + ".exec(text); if(!m)return null;\n"
+            + "    let i=m.index+m[0].length; const start=i; let depth=1;"
+            + " let inStr=false; let esc=false;\n"
+            + "    for(;i<text.length;i++){const c=text[i];"
+            + " if(esc){esc=false;continue;}"
+            + " if(c==='\\\\'&&inStr){esc=true;continue;}"
+            + " if(c==='\"'){inStr=!inStr;continue;} if(inStr)continue;"
+            + " if(c==='{')depth++; else if(c==='}'){depth--;"
+            + " if(depth===0)return text.slice(start,i);} }\n"
+            + "    return text.slice(start); };\n"
+            // Subscription payload parses first (authoritative).
+            + "  const ordered=payloads.slice().sort((a,b)=>"
+            + "(a.source==='subscription'?0:1)-(b.source==='subscription'?0:1));\n"
+            + "  for (const item of ordered) { const text=item.text;\n"
+            // Muse subscription: percent/state/reset scope is the
+            // usage object ONLY; topup scope is subscription.
+            + "    const sub=extractObj(text,'subscription');"
+            + " const scoped=item.source==='subscription'||sub!=null;\n"
+            + "    const usage=scoped?(sub!=null?extractObj(sub,'usage')"
+            + ":extractObj(text,'usage')):null;\n"
+            + "    if(scoped&&usage==null)continue;\n"
+            + "    const scope=scoped?usage:text;"
+            + " const topScope=scoped?(sub!=null?sub:usage):text;\n"
+            + "    const num=re=>{const m=scope.match(re);"
             + "return m&&isFinite(Number(m[1]))?Number(m[1]):null;};\n"
             + "    let used=num(/\"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n"
             + "    const rem=num(/\"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n"
             + "    if(used==null&&rem!=null)used=100-rem;\n"
             + "    if(used==null){ const frac=num(/\"(?:usedRatio|usageRatio|usedFraction)\"\\s*[:=]\\s*\"?([\\d.]+)/i);\n"
             + "      if(frac!=null&&frac>=0&&frac<=1)used=frac*100; }\n"
-            + "    const rm=text.match(/\"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt)\"\\s*[:=]\\s*\"?([^\"},\\]]+)/i);\n"
-            + "    const top=text.match(/\"topupLabel\"\\s*[:=]\\s*\"([^\"]{2,60})\"/i);\n"
+            + "    const rm=scope.match(/\"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt)\"\\s*[:=]\\s*\"?([^\"},\\]]+)/i);\n"
+            + "    const top=topScope.match(/\"(?:topupLabel|topupRowValueLabel)\"\\s*[:=]\\s*\"([^\"]{1,60})\"/i);\n"
             + "    const rs=rm?fmtReset(rm[1].trim()):'';\n"
-            + "    if(used!=null&&used>=0&&used<=100){\n"
+            + "    if(used!=null)used=Math.max(0,Math.min(100,used));\n"
+            // Subscription state verdicts (native parity).
+            + "    if(scoped){"
+            + " const st=scope.match(/\"state\"\\s*:\\s*\"(UNLIMITED|ACTIVE)\"/i);"
+            + " const qs=scope.match(/\"quotaStatus\"\\s*:\\s*\"(DEPLETED|LOW|NORMAL)\"/i);"
+            + " const row=scope.match(/\"usageRowValueLabel\"\\s*:\\s*\"([^\"]{1,60})\"/i);\n"
+            + "      const done=(label)=>{diag.label=label.slice(0,72);"
+            + " diag.source=item.source; diag.reason='ok'; return diag;};\n"
+            + "      if(st&&st[1].toUpperCase()==='UNLIMITED')"
+            + " return done((row?row[1].trim():'无限额度')"
+            + "+(top?' · 附加 '+top[1]:''));\n"
+            + "      if(used==null&&row) return done(row[1].trim()"
+            + "+(rs?' · '+rs:'')+(top?' · 附加 '+top[1]:''));\n"
+            + "      if(used==null&&qs&&qs[1].toUpperCase()==='DEPLETED')"
+            + " return done('已用尽');\n"
+            + "      if(used==null&&qs&&qs[1].toUpperCase()==='LOW')"
+            + " return done('额度偏低');\n"
+            + "      if(used==null&&st) return done('额度充足'); }\n"
+            + "    if(used!=null){\n"
             + "      let label='剩余 '+Math.max(0,Math.min(100,Math.round(100-used)))"
             + "+'%（已用 '+Math.round(used)+'%）';\n"
             + "      if(rs)label+=' · '+rs;\n"
