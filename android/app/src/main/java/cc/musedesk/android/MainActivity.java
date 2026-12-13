@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.0.3";
+    private static final String APP_VERSION = "2.0.4";
 
     static final class Account {
         String id;
@@ -315,7 +315,8 @@ public class MainActivity extends Activity {
     // Native (Cookie-direct HTTP) quota: in-flight guard + last native
     // diagnostics detail to merge into the page-probe fallback result.
     private final java.util.Set<String> nativeQuotaInFlight =
-            new java.util.HashSet<>();
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<>());
     private final Map<String, String> quotaNativeDetail = new HashMap<>();
     // Google block dialog cooldown per account (page reloads / SPA
     // history updates must not stack the same dialog).
@@ -331,6 +332,8 @@ public class MainActivity extends Activity {
     private final List<View> popupOverlays = new ArrayList<>();
 
     private boolean safeMode;
+    private final Map<String, Long> rendererGoneAt = new HashMap<>();
+    private final Map<String, Integer> rendererGoneCount = new HashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -1155,7 +1158,22 @@ public class MainActivity extends Activity {
      *  keyboard height in one frame at the end (plus a nav-height
      *  drop from the bottom-bar padding split). Continuous padding
      *  = one continuous reflow, composer glued to the keyboard. */
+    private int lastImeAppliedBottom = -1;
     private void applyImeFrame(View root, WindowInsets insets) {
+        // 2.0.4 renderer-crash fix: per-frame padding resized the
+        // WebView viewport ~60x per keyboard animation; each resize
+        // reallocates the GPU surface and forces the SPA to reflow.
+        // On the user's device the renderer died mid-typing (black
+        // page + reload, video 2026-12-13). Quantize to 40dp steps:
+        // composer still tracks the keyboard, surface reallocs drop
+        // ~10x. onEnd applies the exact final inset.
+        int ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        if (lastImeAppliedBottom >= 0
+                && Math.abs(ime - lastImeAppliedBottom) < dp(40)
+                && ime != 0) {
+            return;
+        }
+        lastImeAppliedBottom = ime;
         applyRootInsets(root, insets);
     }
 
@@ -1297,7 +1315,12 @@ public class MainActivity extends Activity {
                         public WindowInsets onProgress(WindowInsets insets,
                                 java.util.List<WindowInsetsAnimation>
                                         running) {
-                            applyImeFrame(root, insets);
+                            try { applyImeFrame(root, insets); }
+                            catch (Throwable t) {
+                                imeAnimating = false;
+                                CrashGuard.record(MainActivity.this,
+                                        "ime-progress", t);
+                            }
                             return insets;
                         }
 
@@ -1305,8 +1328,9 @@ public class MainActivity extends Activity {
                         public void onEnd(
                                 WindowInsetsAnimation animation) {
                             imeAnimating = false;
-                            // Settle on the system's true final values.
-                            root.requestApplyInsets();
+                            lastImeAppliedBottom = -1;
+                            try { root.requestApplyInsets(); }
+                            catch (Throwable ignored) { }
                         }
                     });
         }
@@ -1447,7 +1471,13 @@ public class MainActivity extends Activity {
                     res.unauthenticated = true;
                     res.detail = "原生接口无 Cookie（未登录）";
                 } else {
-                    res = NativeQuota.fetch(a.platform, header, null);
+                    try {
+                        res = NativeQuota.fetch(a.platform, header, null);
+                    } catch (Throwable t) {
+                        CrashGuard.record(this, "native-quota", t);
+                        res = new NativeQuota.Result();
+                        res.detail = "原生接口异常：" + t.getClass().getSimpleName();
+                    }
                     if (res.label.isEmpty()) anyFailure = true;
                 }
                 final NativeQuota.Result result = res;
@@ -2340,12 +2370,6 @@ public class MainActivity extends Activity {
         titleTexts.setOrientation(LinearLayout.VERTICAL);
         titleTexts.setPadding(dp(12), 0, 0, 0);
         titleTexts.addView(label("AI Pro", 18, INK, true));
-        TextView platLine = label(plat.length() == 0
-                ? "暂无账号" : plat.toString(), 12, SECONDARY, false);
-        platLine.setSingleLine(true);
-        platLine.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        platLine.setPadding(0, dp(2), 0, 0);
-        titleTexts.addView(platLine);
         titleRow.addView(titleTexts, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(titleRow);
@@ -2358,23 +2382,6 @@ public class MainActivity extends Activity {
         stats.addView(overviewStat(quotaWarn, "额度预警",
                 quotaWarn > 0 ? WARN_INK : INK));
         card.addView(stats);
-        StringBuilder foot = new StringBuilder();
-        if (notLoggedIn > 0) foot.append("未登录 ").append(notLoggedIn);
-        if (unreadTotal > 0) {
-            if (foot.length() > 0) foot.append(" · ");
-            foot.append("未读 ").append(unreadTotal);
-        }
-        if (!multiProfile) {
-            if (foot.length() > 0) foot.append(" · ");
-            foot.append("本机 WebView 不支持账号隔离");
-        }
-        if (foot.length() > 0) {
-            TextView footLine = label(foot.toString(), 12,
-                    notLoggedIn > 0 || !multiProfile ? WARN_INK : SECONDARY,
-                    false);
-            footLine.setPadding(0, dp(14), 0, 0);
-            card.addView(footLine);
-        }
         card.setContentDescription("数据总览：账号总数 " + accounts.size()
                 + "，已登录 " + loggedIn + "，额度预警 " + quotaWarn
                 + "，点按做健康检查");
@@ -2395,7 +2402,7 @@ public class MainActivity extends Activity {
 
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_moon, ACCENT, "深色模式",
-                        label(themeLabel(), 14, SECONDARY, false), v ->
+                        null, v ->
                         choiceDialog("深色模式",
                                 new String[]{"跟随系统", "浅色", "深色"},
                                 themeIndex(), idx -> {
@@ -2404,27 +2411,51 @@ public class MainActivity extends Activity {
                                     recreate();
                                 })),
                 meCell(R.drawable.ic_refresh, ACCENT, "四端同步",
-                        label(nasStatusShort(), 14, SECONDARY, false),
+                        null,
                         v -> nasSyncMenu()),
                 meCell(R.drawable.ic_broadcast, ACCENT, "后台保活",
-                        label(keepAliveLevelLabel() + " · 上限 "
-                                + maxLiveWebViews + " 个", 14, SECONDARY, false),
+                        null,
                         v -> keepAliveMenu()),
         }));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_storage, ACCENT, "缓存与数据",
-                        storageVal, v -> cacheMenu(storageVal)),
+                        null, v -> cacheMenu(storageVal)),
                 meCell(R.drawable.ic_health, ACCENT, "健康检查",
-                        label(healthSummary(), 14, SECONDARY, false),
+                        null,
                         v -> healthCheck()),
                 meCell(R.drawable.ic_update, ACCENT, "检查更新",
-                        label("当前 " + APP_VERSION, 14, SECONDARY, false),
+                        null,
                         v -> updateManager.checkForUpdates()),
+                meCell(R.drawable.ic_info, ACCENT, "崩溃日志",
+                        null,
+                        v -> showCrashLog()),
         }));
         View bottomPad = new View(this);
         col.addView(bottomPad, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(24)));
         return page;
+    }
+
+    /** Crash log viewer （我 → 崩溃日志）: view / copy / clear, so a
+     *  闪退 report can include the actual stack instead of guessing. */
+    private void showCrashLog() {
+        String log = CrashGuard.readLogTail(this, 16000);
+        if (log.isEmpty()) log = "暂无崩溃记录。";
+        TextView body = label(log, 12, INK, false);
+        body.setTextIsSelectable(true);
+        body.setPadding(dp(16), dp(8), dp(16), dp(8));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        final String copy = log;
+        dialog().setTitle("崩溃日志")
+                .setView(scroll)
+                .setPositiveButton("复制日志",
+                        (d, w) -> copyText("crash-log", copy))
+                .setNeutralButton("清除",
+                        (d, w) -> { CrashGuard.clearLog(this);
+                                toast("崩溃日志已清除"); showTab(2); })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     private View overviewStat(int value, String caption, int color) {
@@ -3209,6 +3240,7 @@ public class MainActivity extends Activity {
         }
         try {
             WebView w = obtainWebView(a);
+            if (w == null) return;
             if (stage != null && w.getParent() != stage) {
                 w.setVisibility(View.GONE);
                 stage.addView(w, 0, new FrameLayout.LayoutParams(
@@ -5867,78 +5899,86 @@ public class MainActivity extends Activity {
 
     private void groupChatSend(List<Account> selected, String text,
                                boolean send) {
-        // Keep every selected view live for replies (temporary cap lift).
+        // 2.0.4 stability: never create/destroy every selected
+        // WebView at once (27 accounts = renderer OOM / 闪退).
+        // Process sequentially, at most the live cap resident.
         liveCapOverride = Math.max(liveCapOverride,
                 Math.min(selected.size(), 4));
         Map<String, String> status = new LinkedHashMap<>();
-        for (Account a : selected) {
-            boolean wasLive = liveViews.containsKey(a.id);
-            obtainWebView(a);
-            status.put(a.id, wasLive ? "发送中…" : "已打开页面，等待加载…");
-        }
+        for (Account a : selected) status.put(a.id, "等待…");
         toast("群聊" + (send ? "发送" : "填入") + "中（"
                 + selected.size() + " 个账号）…");
-        // Newly opened pages need load time; retry failures once.
-        uiHandler.postDelayed(
-                () -> groupChatAttempt(selected, text, send, status, 1), 1500);
+        groupChatOne(selected, text, send, status, 0, 1);
     }
 
-    private void groupChatAttempt(List<Account> selected, String text,
-                                  boolean send, Map<String, String> status,
-                                  int attempt) {
-        final int[] pending = {0};
-        for (Account a : selected) {
-            String cur = status.get(a.id);
-            if (cur != null && (cur.startsWith("已发送")
-                    || cur.startsWith("已填入"))) continue;
-            WebView view = liveViews.get(a.id);
-            if (view == null) {
-                status.put(a.id, "页面已关闭");
-                continue;
-            }
-            pending[0]++;
-            view.evaluateJavascript(fillComposerJs(text, send), value -> {
-                String r = jsString(value);
-                if ("sent".equals(r)) status.put(a.id, "已发送 ✓");
-                else if ("filled".equals(r)) status.put(a.id, "已填入输入框");
-                else if ("filled-nosend".equals(r)) {
-                    status.put(a.id, "已填入，未找到发送按钮（请手动发送）");
-                } else {
-                    status.put(a.id, "未找到输入框（可能未登录或仍在加载）");
-                }
-                if (--pending[0] == 0) {
-                    boolean anyFail = false;
-                    for (String v : status.values()) {
-                        if (v.startsWith("未找到")) anyFail = true;
-                    }
-                    if (anyFail && attempt < 2) {
-                        uiHandler.postDelayed(() -> groupChatAttempt(
-                                selected, text, send, status, attempt + 1),
-                                3000);
-                    } else {
-                        groupChatResults(selected, status);
-                    }
-                }
-            });
-        }
-        if (pending[0] == 0) {
+    private void groupChatOne(List<Account> selected, String text,
+                              boolean send, Map<String, String> status,
+                              int index, int attempt) {
+        if (!activityAlive()) { liveCapOverride = 0; return; }
+        if (index >= selected.size()) {
             groupChatResults(selected, status);
-        } else {
-            final int pendingAtStart = pending[0];
-            uiHandler.postDelayed(() -> {
-                if (pending[0] > 0 && pending[0] <= pendingAtStart) {
-                    pending[0] = 0;
-                    for (Account a : selected) {
-                        String cur = status.get(a.id);
-                        if (cur != null && (cur.startsWith("发送中")
-                                || cur.startsWith("已打开"))) {
-                            status.put(a.id, "页面无响应（可能仍在加载）");
-                        }
-                    }
-                    groupChatResults(selected, status);
-                }
-            }, 15_000);
+            return;
         }
+        Account a = selected.get(index);
+        boolean wasLive = liveViews.containsKey(a.id);
+        WebView view;
+        try { view = obtainWebView(a); }
+        catch (Throwable t) {
+            CrashGuard.record(this, "group-obtain", t);
+            view = null;
+        }
+        if (view == null) {
+            status.put(a.id, "页面打开失败");
+            groupChatOne(selected, text, send, status, index + 1, 1);
+            return;
+        }
+        status.put(a.id, wasLive ? "发送中…" : "已打开页面，等待加载…");
+        final boolean[] done = {false};
+        Runnable finish = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            String cur = status.get(a.id);
+            boolean fail = cur != null && cur.startsWith("未找到");
+            if (fail && attempt < 2) {
+                uiHandler.postDelayed(() -> groupChatOne(
+                        selected, text, send, status, index, attempt + 1),
+                        2500);
+            } else {
+                groupChatOne(selected, text, send, status, index + 1, 1);
+            }
+        };
+        uiHandler.postDelayed(() -> {
+            WebView v = liveViews.get(a.id);
+            if (v == null) {
+                status.put(a.id, "页面已关闭");
+                finish.run();
+                return;
+            }
+            try {
+                v.evaluateJavascript(fillComposerJs(text, send), value -> {
+                    String r = jsString(value);
+                    if ("sent".equals(r)) status.put(a.id, "已发送 ✓");
+                    else if ("filled".equals(r)) {
+                        status.put(a.id, "已填入输入框");
+                    } else if ("filled-nosend".equals(r)) {
+                        status.put(a.id, "已填入，未找到发送按钮（请手动发送）");
+                    } else {
+                        status.put(a.id, "未找到输入框（可能未登录或仍在加载）");
+                    }
+                    finish.run();
+                });
+            } catch (Throwable t) {
+                status.put(a.id, "页面无响应（可能仍在加载）");
+                finish.run();
+            }
+        }, wasLive ? 300 : 1800);
+        // Watchdog: a dead renderer never calls back.
+        uiHandler.postDelayed(() -> {
+            if (!done[0]) {
+                status.put(a.id, "页面无响应（可能仍在加载）");
+                finish.run();
+            }
+        }, 15_000);
     }
 
     private void groupChatResults(List<Account> selected,
@@ -8196,6 +8236,27 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
+    /** Destroy a WebView without ever crashing the caller:
+     *  detach, stop, drop JS bridges/clients, then destroy.
+     *  (loadUrl("about:blank") right before destroy raced the
+     *  renderer on some OEM WebViews.) */
+    private void destroyWebViewSafely(WebView w) {
+        if (w == null) return;
+        try {
+            if (w.getParent() instanceof ViewGroup) {
+                ((ViewGroup) w.getParent()).removeView(w);
+            }
+        } catch (Throwable ignored) { }
+        try { w.stopLoading(); } catch (Throwable ignored) { }
+        try { w.removeJavascriptInterface("AiProBridge"); }
+        catch (Throwable ignored) { }
+        try { w.removeJavascriptInterface("AiProBlockBridge"); }
+        catch (Throwable ignored) { }
+        try { w.setWebViewClient(null); } catch (Throwable ignored) { }
+        try { w.setWebChromeClient(null); } catch (Throwable ignored) { }
+        try { w.destroy(); } catch (Throwable ignored) { }
+    }
+
     private WebView obtainWebView(Account account) {
         return obtainWebView(account, null);
     }
@@ -8210,10 +8271,20 @@ public class MainActivity extends Activity {
             return existing;
         }
 
-        WebView w = new WebView(this);
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            // Must set the profile before any load.
-            WebViewCompat.setProfile(w, profileName(account));
+        WebView w;
+        try {
+            w = new WebView(this);
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.MULTI_PROFILE)) {
+                // Must set the profile before any load.
+                WebViewCompat.setProfile(w, profileName(account));
+            }
+        } catch (Throwable t) {
+            // Broken/missing WebView provider or profile store must
+            // degrade to "cannot open", never 闪退.
+            CrashGuard.record(this, "obtain-webview", t);
+            toast("页面引擎暂时不可用，请稍后重试");
+            return null;
         }
         WebSettings s = w.getSettings();
         // Clean Chrome UA + matching client hints (see applyUserAgent):
@@ -8350,15 +8421,45 @@ public class MainActivity extends Activity {
             public boolean onRenderProcessGone(WebView view,
                     android.webkit.RenderProcessGoneDetail detail) {
                 // Renderer crashed/OOM: drop this view, keep app + other
-                // accounts alive; reopening recreates it from the profile.
+                // accounts alive. If the user was looking at it,
+                // recreate once automatically (bounded: repeated
+                // deaths in a minute fall back to the list instead of
+                // a recreate-crash loop).
+                boolean wasActive = inWebView
+                        && account.id.equals(activeId);
+                CrashGuard.recordEvent(MainActivity.this,
+                        "renderer-gone account=" + account.id
+                        + " crashed=" + detail.didCrash()
+                        + " active=" + wasActive);
                 liveViews.remove(account.id);
-                if (view.getParent() instanceof ViewGroup) {
-                    ((ViewGroup) view.getParent()).removeView(view);
-                }
-                try { view.destroy(); } catch (Exception ignored) { }
-                toast("「" + displayName(account) + "」页面进程已恢复，点开即可重新加载");
+                destroyWebViewSafely(view);
                 persistLiveSession();
                 applyKeepAlive();
+                long now = System.currentTimeMillis();
+                long last = rendererGoneAt.getOrDefault(account.id, 0L);
+                int count = now - last < 60_000
+                        ? rendererGoneCount.getOrDefault(account.id, 0) + 1
+                        : 1;
+                rendererGoneAt.put(account.id, now);
+                rendererGoneCount.put(account.id, count);
+                if (wasActive && count <= 2 && activityAlive()) {
+                    toast("「" + displayName(account) + "」页面正在恢复…");
+                    uiHandler.postDelayed(() -> {
+                        if (activityAlive() && inWebView
+                                && account.id.equals(activeId)) {
+                            try { showAccount(account.id); }
+                            catch (Throwable t) {
+                                CrashGuard.record(MainActivity.this,
+                                        "renderer-recover", t);
+                                exitWebView();
+                            }
+                        }
+                    }, 400);
+                } else {
+                    if (wasActive) exitWebView();
+                    toast("「" + displayName(account)
+                            + "」页面进程已恢复，点开即可重新加载");
+                }
                 refreshAll();
                 return true;
             }
@@ -8433,7 +8534,7 @@ public class MainActivity extends Activity {
         // a 0x0 viewport layout then a full-screen relayout+rescale
         // on attach (the content-pop/scale jump in the video).
         if (stage != null && w.getParent() == null) {
-            w.setVisibility(View.INVISIBLE);
+            w.setVisibility(View.GONE);
             stage.addView(w, 0, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
@@ -8441,8 +8542,10 @@ public class MainActivity extends Activity {
         // Hidden renderers are waivable: system may reclaim them
         // under memory pressure instead of killing the process.
         try {
-            w.setRendererPriorityPolicy(
-                    WebView.RENDERER_PRIORITY_IMPORTANT, true);
+            boolean fg = inWebView && account.id.equals(activeId);
+            w.setRendererPriorityPolicy(fg
+                    ? WebView.RENDERER_PRIORITY_IMPORTANT
+                    : WebView.RENDERER_PRIORITY_WAIVED, !fg);
         } catch (Exception ignored) { }
         String target = restoreUrl != null
                 && (restoreUrl.startsWith("https://")
@@ -8540,13 +8643,20 @@ public class MainActivity extends Activity {
     private boolean openPopupWindow(Account account,
                                     android.os.Message resultMsg) {
         if (resultMsg == null || resultMsg.obj == null) return false;
-        if (popupOverlays.size() >= 3) {
+        if (popupOverlays.size() >= 2) {
             toast("弹窗过多，请先关闭已有弹窗");
             return false;
         }
-        WebView popup = new WebView(MainActivity.this);
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            WebViewCompat.setProfile(popup, profileName(account));
+        WebView popup;
+        try {
+            popup = new WebView(MainActivity.this);
+            if (WebViewFeature.isFeatureSupported(
+                    WebViewFeature.MULTI_PROFILE)) {
+                WebViewCompat.setProfile(popup, profileName(account));
+            }
+        } catch (Throwable t) {
+            CrashGuard.record(this, "popup-obtain", t);
+            return false;
         }
         WebSettings ps = popup.getSettings();
         applyUserAgent(popup, account);
@@ -8582,6 +8692,19 @@ public class MainActivity extends Activity {
             public void onPageStarted(WebView v, String url, Bitmap favicon) {
                 super.onPageStarted(v, url, favicon);
                 injectDarkCss(v); // Hark/OAuth popup follows app dark too
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView v,
+                    android.webkit.RenderProcessGoneDetail detail) {
+                // Popup renderer died: without this override the
+                // platform kills the whole app process （闪退）.
+                CrashGuard.recordEvent(MainActivity.this,
+                        "popup-renderer-gone account=" + account.id
+                        + " crashed=" + detail.didCrash());
+                closePopupOverlay(v);
+                toast("弹窗页面已恢复，请重新打开");
+                return true;
             }
 
             @Override
@@ -8669,8 +8792,7 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        try { popup.stopLoading(); popup.destroy(); }
-        catch (Exception ignored) { }
+        destroyWebViewSafely(popup);
     }
 
     private void closeAllPopups() {
@@ -8783,12 +8905,10 @@ public class MainActivity extends Activity {
             if (eldest == null) break;
             WebView w = liveViews.remove(eldest);
             if (w != null) {
-                if (stage != null) stage.removeView(w);
-                w.stopLoading();
                 if (noWebCache()) {
-                    try { w.clearCache(true); } catch (Exception ignored) { }
+                    try { w.clearCache(true); } catch (Throwable ignored) { }
                 }
-                w.destroy(); // hibernate: profile cookies persist
+                destroyWebViewSafely(w); // profile cookies persist
             }
         }
         persistLiveSession();
@@ -8819,7 +8939,15 @@ public class MainActivity extends Activity {
         // Opening clears unread for this account.
         if (a.unread > 0) { a.unread = 0; saveAccounts(); }
         cancelReplyNotification(a);
-        obtainWebView(a);
+        if (obtainWebView(a) == null) {
+            inWebView = wasInWebView;
+            if (!wasInWebView) {
+                webRoot.setVisibility(View.GONE);
+                mainRoot.setVisibility(View.VISIBLE);
+            }
+            refreshAll();
+            return;
+        }
         for (Map.Entry<String, WebView> e : liveViews.entrySet()) {
             WebView w = e.getValue();
             if (w.getParent() != stage) {
@@ -8828,7 +8956,22 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.MATCH_PARENT));
             }
             boolean show = e.getKey().equals(id);
-            w.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
+            // Hidden = GONE: INVISIBLE kept a full-screen GPU
+            // surface per keepalive account (renderer OOM while
+            // typing). Timers keep running; wake on show.
+            w.setVisibility(show ? View.VISIBLE : View.GONE);
+            try {
+                // Active renderer is not waivable; hidden ones are,
+                // so LMK reclaims background pages before the app.
+                w.setRendererPriorityPolicy(show
+                        ? WebView.RENDERER_PRIORITY_IMPORTANT
+                        : WebView.RENDERER_PRIORITY_WAIVED, !show);
+            } catch (Throwable ignored) { }
+            // Background quiet mode (muse-switcher warm-pool lesson,
+            // MIT): hidden warm views pause rendering/media work;
+            // JS timers/reply watch keep running. Active resumes.
+            try { if (show) w.onResume(); else w.onPause(); }
+            catch (Throwable ignored) { }
             // Hidden keepalive views are NOT paused: pausing froze the
             // renderer (blank page until tapping the composer) and would
             // stop new-reply detection. Only visibility toggles.
@@ -9274,8 +9417,7 @@ public class MainActivity extends Activity {
         WebView w = liveViews.remove(a.id);
         if (w != null) {
             if (stage != null) stage.removeView(w);
-            w.stopLoading();
-            w.destroy();
+            destroyWebViewSafely(w);
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             try {
@@ -10605,6 +10747,7 @@ public class MainActivity extends Activity {
                         CrashGuard.record(this, "restore-webview", t);
                         return;
                     }
+                    if (w == null) return;
                     if (stage != null && w.getParent() != stage) {
                         stage.addView(w, 0, new FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -10714,6 +10857,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        imeAnimating = false; // interrupted IME anim must not freeze insets
         // appForeground is driven by onStart/onStop: a dialog, file
         // picker or permission prompt pauses but is not background,
         // and must not turn the viewed account's replies into unread.
@@ -10773,6 +10917,10 @@ public class MainActivity extends Activity {
             uiHandler.postDelayed(() -> extractQuota(active), 1800);
         }
         // Battery/notification status may have changed in system settings.
+        if (rootView != null) {
+            try { rootView.requestApplyInsets(); }
+            catch (Throwable ignored) { }
+        }
         if (currentTab == 2 && !inWebView) showTab(2);
     }
 
@@ -10790,18 +10938,13 @@ public class MainActivity extends Activity {
             avatarCache.clear();
             platformIconCache.clear();
         }
-        if (level >= TRIM_MEMORY_BACKGROUND) {
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
             // Shed hidden keepalive renderers before LMK kills us.
             for (Map.Entry<String, WebView> e
                     : new ArrayList<>(liveViews.entrySet())) {
-                if (!e.getKey().equals(activeId)) {
+                if (!(inWebView && e.getKey().equals(activeId))) {
                     liveViews.remove(e.getKey());
-                    WebView w = e.getValue();
-                    if (w.getParent() instanceof ViewGroup) {
-                        ((ViewGroup) w.getParent()).removeView(w);
-                    }
-                    w.stopLoading();
-                    w.destroy();
+                    destroyWebViewSafely(e.getValue());
                 }
             }
             persistLiveSession();
@@ -10839,16 +10982,11 @@ public class MainActivity extends Activity {
             try { pendingWebPermission.deny(); } catch (Exception ignored) { }
             pendingWebPermission = null;
         }
-        for (WebView w : liveViews.values()) {
-            if (w.getParent() instanceof ViewGroup) {
-                ((ViewGroup) w.getParent()).removeView(w);
-            }
-            w.stopLoading();
-            try { w.loadUrl("about:blank"); } catch (Exception ignored) { }
+        for (WebView w : new ArrayList<>(liveViews.values())) {
             if (noWebCache()) {
-                try { w.clearCache(true); } catch (Exception ignored) { }
+                try { w.clearCache(true); } catch (Throwable ignored) { }
             }
-            w.destroy();
+            destroyWebViewSafely(w);
         }
         // No disk sweep on the UI thread here (ANR on destroy);
         // startup pruneCacheAsync cleans cache dirs next launch.

@@ -15,6 +15,13 @@ public class ReminderReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        try { onReceiveInternal(context, intent); }
+        catch (Throwable t) {
+            if (context != null) CrashGuard.record(context, "reminder", t);
+        }
+    }
+
+    private void onReceiveInternal(Context context, Intent intent) {
         if (context == null || intent == null) return;
         String accountId = intent.getStringExtra("accountId");
         String accountName = intent.getStringExtra("accountName");
@@ -43,7 +50,8 @@ public class ReminderReceiver extends BroadcastReceiver {
                 .setAutoCancel(true)
                 .build();
         try {
-            nm.notify(accountId == null ? 1 : accountId.hashCode(), n);
+            int nid = accountId == null ? 1 : accountId.hashCode();
+            nm.notify(nid == 0 ? 1 : nid, n);
         } catch (SecurityException ignored) {
             // POST_NOTIFICATIONS not granted (Android 13+).
         }

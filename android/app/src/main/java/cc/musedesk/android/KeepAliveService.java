@@ -76,7 +76,9 @@ public class KeepAliveService extends Service {
             applyWakeLock(level);
             Runnable cb = heartbeatCallback;
             if (cb != null) {
-                try { cb.run(); } catch (Exception ignored) { }
+                try { cb.run(); } catch (Throwable e) {
+                    CrashGuard.record(KeepAliveService.this, "keepalive-heartbeat", e);
+                }
             }
             scheduleHeartbeat(level);
         }
@@ -125,7 +127,7 @@ public class KeepAliveService extends Service {
             }
             lastStartError = "";
             return true;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             // ForegroundServiceStartNotAllowedException (API 31+) and
             // friends: background start refused. Degrade, don't crash;
             // settings UI shows this state and the next foreground

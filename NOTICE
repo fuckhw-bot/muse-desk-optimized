@@ -18,3 +18,5 @@ protocol HTTP clients use the Cookie header directly; Hark
 /api/auth/get-session + /api/billing/summary; Muse
 fetchSubscriptionAction server action). Clean-room reimplementation:
 no source code was copied; all implementations here are original.
+
+Warm-pool/background-quiet and quota-detail design lessons adapted from lucaisgrowing/muse-switcher (MIT License, Copyright (c) 2026 muse-switcher contributors); no code copied.

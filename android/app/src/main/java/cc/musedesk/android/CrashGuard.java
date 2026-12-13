@@ -153,30 +153,51 @@ final class CrashGuard {
     static synchronized void record(Context ctx, String where,
                                     Throwable t, String version) {
         try {
-            File f = new File(ctx.getFilesDir(), "crash.log");
             String entry = formatCrash(where,
                     Thread.currentThread().getName(), t, version,
                     Build.VERSION.SDK_INT, System.currentTimeMillis());
-            String existing = "";
-            if (f.exists() && f.length() < MAX_LOG_BYTES) {
-                try (FileInputStream in = new FileInputStream(f)) {
-                    byte[] buf = new byte[(int) f.length()];
-                    int n = in.read(buf);
-                    if (n > 0) {
-                        existing = new String(buf, 0, n,
-                                StandardCharsets.UTF_8);
-                    }
+            append(ctx, entry);
+        } catch (Throwable ignored) { }
+    }
+
+    /** Non-fatal event (renderer gone, FGS timeout...): same log,
+     *  so 我 → 崩溃日志 shows the full stability picture. */
+    static synchronized void recordEvent(Context ctx, String event) {
+        try {
+            String when = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                    Locale.ROOT).format(new Date());
+            append(ctx, "==== AI Pro event " + when + " sdk="
+                    + Build.VERSION.SDK_INT + " " + event + " ====\n");
+        } catch (Throwable ignored) { }
+    }
+
+    /** Append + trim. Append mode (not read-rewrite) so concurrent
+     *  records and a crash mid-write cannot lose/corrupt the log. */
+    private static void append(Context ctx, String entry) {
+        try {
+            File f = new File(ctx.getFilesDir(), "crash.log");
+            try (FileOutputStream out = new FileOutputStream(f, true)) {
+                out.write(entry.getBytes(StandardCharsets.UTF_8));
+            }
+            if (f.length() > MAX_LOG_BYTES) {
+                String tail = readLogTail(ctx, MAX_LOG_BYTES / 2);
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(tail.getBytes(StandardCharsets.UTF_8));
                 }
             }
-            String combined = existing + entry;
-            if (combined.length() > MAX_LOG_BYTES) {
-                combined = combined.substring(
-                        combined.length() - MAX_LOG_BYTES);
-            }
-            try (FileOutputStream out = new FileOutputStream(f)) {
-                out.write(combined.getBytes(StandardCharsets.UTF_8));
-            }
         } catch (Throwable ignored) { }
+    }
+
+    static boolean hasLog(Context ctx) {
+        try {
+            File f = new File(ctx.getFilesDir(), "crash.log");
+            return f.exists() && f.length() > 0;
+        } catch (Throwable ignored) { return false; }
+    }
+
+    static void clearLog(Context ctx) {
+        try { new File(ctx.getFilesDir(), "crash.log").delete(); }
+        catch (Throwable ignored) { }
     }
 
     /** Last chunk of crash.log for display/copy, "" when none. */
@@ -184,7 +205,9 @@ final class CrashGuard {
         try {
             File f = new File(ctx.getFilesDir(), "crash.log");
             if (!f.exists()) return "";
+            long skip = Math.max(0, f.length() - MAX_LOG_BYTES);
             try (FileInputStream in = new FileInputStream(f)) {
+                if (skip > 0) in.skip(skip);
                 byte[] buf = new byte[(int) Math.min(f.length(),
                         MAX_LOG_BYTES)];
                 int n = in.read(buf);
