@@ -62,6 +62,7 @@ import { normalizeProxyRules } from '../src/lib/proxyRules';
 import { resolveLocalHttpProxy } from './proxyBridge';
 import {
   diagnoseQuotaProbe,
+  isQuotaLabel,
   parseHookQuotaResult,
   parseQuotaProbe,
   quotaAlertLevel,
@@ -1094,21 +1095,37 @@ export class ViewManager {
     const platform = accountPlatform(account);
     const tab = this.getActiveTab(accountId);
     const record = (diag: QuotaDiagnostics, label: string | null) => {
-      // 叠号 apply_detected_metadata: a 额度充足/正在同步额度…
-      // placeholder never overwrites a real reading (and does not
-      // advance its freshness clock).
-      const existingLabel = rt.quotaLabel
-        ?? this.store.getAccount(accountId)?.quotaLabel;
-      if (label && (label === '额度充足' || label === '正在同步额度…')
-          && existingLabel && existingLabel !== label
-          && existingLabel !== '额度充足'
-          && existingLabel !== '正在同步额度…') {
+      // Strict whitelist at the storage boundary: whatever the
+      // native/page/hook path produced, a non-quota label (chat
+      // preview mis-captured by a visible-text scan) is never
+      // stored, and a previously stored bad label is cleared below
+      // instead of lingering in the subtitle/diagnostics/sync.
+      if (label && !isQuotaLabel(label)) {
         label = null;
+        if (diag.reason === 'ok') diag = { ...diag, reason: 'no_signal' };
+      }
+      const stored = this.store.getAccount(accountId);
+      const rtBadLabel = Boolean(rt.quotaLabel)
+        && !isQuotaLabel(rt.quotaLabel);
+      const storedBadLabel = Boolean(stored?.quotaLabel)
+        && !isQuotaLabel(stored?.quotaLabel);
+      // 叠号 apply_detected_metadata: a 额度充足 placeholder never
+      // overwrites a real reading (and does not advance its
+      // freshness clock). A bad existing label is not a reading to
+      // protect, so it does not block the placeholder either.
+      const existingLabel = (!rtBadLabel ? rt.quotaLabel : undefined)
+        ?? (!storedBadLabel ? stored?.quotaLabel : undefined);
+      if (label && label === '额度充足'
+          && existingLabel && existingLabel !== label
+          && existingLabel !== '额度充足') {
+        label = null;
+        if (diag.reason === 'ok') diag = { ...diag, reason: 'no_signal' };
       }
       rt.quotaDiag = diag;
       const patch: Partial<Account> = { quotaDiag: diag };
+      let clearedBadLabel = false;
       const labelChanged = Boolean(label)
-        && accountQuotaChanged(this.store.getAccount(accountId), label!);
+        && accountQuotaChanged(stored, label!);
       if (label) {
         // Freshness clock advances ONLY on a real reading. A failed
         // probe used to stamp quotaCheckedAt=now, making a stale
@@ -1120,6 +1137,22 @@ export class ViewManager {
         patch.quotaCheckedAt = diag.at;
         if (labelChanged) patch.quotaLabel = label;
         if (account.quotaUnknownReason) patch.quotaUnknownReason = undefined;
+      } else if (rtBadLabel || storedBadLabel) {
+        // Clear the mis-captured label (runtime and/or stored) and
+        // its freshness clock: it was never a real reading, so it
+        // must not win sync merges or look fresh. A good stored
+        // label under a bad runtime one is kept (runtime falls
+        // back to it); only the bad copies are removed.
+        if (rtBadLabel) {
+          rt.quotaLabel = undefined;
+          rt.quotaCheckedAt = undefined;
+        }
+        if (storedBadLabel) {
+          patch.quotaLabel = undefined;
+          patch.quotaCheckedAt = undefined;
+        }
+        clearedBadLabel = storedBadLabel;
+        if (!existingLabel) patch.quotaUnknownReason = diag.reason;
       } else if (!rt.quotaLabel && !account.quotaLabel
           && account.quotaUnknownReason !== diag.reason) {
         // No reading to protect: record why. With a cached label,
@@ -1129,7 +1162,11 @@ export class ViewManager {
       // Quota syncs four-end: a changed reading marks data dirty so
       // auto-sync uploads it; an unchanged re-probe does not churn.
       if (Object.keys(patch).length > 0) {
-        this.store.updateAccount(accountId, patch, { touch: labelChanged });
+        this.store.updateAccount(accountId, patch, {
+          // Clearing a bad stored label must sync too, so other
+          // ends drop the mis-captured chat text as well.
+          touch: labelChanged || clearedBadLabel,
+        });
       }
       if (labelChanged) this.maybeQuotaAlert(account, label!);
       this.emitSnapshot();
@@ -1139,7 +1176,8 @@ export class ViewManager {
     // back empty): SPA/session data often lands seconds later.
     const finish = (diag: QuotaDiagnostics, label: string | null) => {
       const recorded = record(diag, label);
-      if (!label && diag.reason === 'no_signal' && !isRetry) {
+      const effectiveLabel = label && isQuotaLabel(label) ? label : null;
+      if (!effectiveLabel && recorded.reason === 'no_signal' && !isRetry) {
         this.scheduleQuotaRetry(accountId);
       }
       return recorded;

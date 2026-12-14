@@ -158,7 +158,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.1.4";
+    private static final String APP_VERSION = "2.1.5";
 
     static final class Account {
         String id;
@@ -5678,8 +5678,8 @@ public class MainActivity extends Activity {
         // 额度充足 placeholder must not overwrite a real percent:
         // keep the precise label + its original success time (so
         // it still expires and rechecks), record the attempt.
-        boolean keepReal = found && QuotaProbe
-                .placeholderWouldOverwrite(a.quotaText, label);
+        boolean keepReal = found && QuotaProbe.isQuotaLabel(a.quotaText)
+                && QuotaProbe.placeholderWouldOverwrite(a.quotaText, label);
         if (keepReal) {
             a.quotaReason = QuotaProbe.OK;
             a.quotaDetail = (detail == null ? "" : detail)
@@ -5698,13 +5698,25 @@ public class MainActivity extends Activity {
             a.quotaCheckedAt = now;
             lastQuotaCheckAt.put(a.id, now);
         }
+        // Clear a previously stored mis-captured label (chat preview
+        // from the old visible-text scan) instead of letting it
+        // linger in subtitle/diagnostics/sync. Its freshness clock
+        // goes too: it was never a real reading.
+        boolean clearedBadLabel = false;
+        if (!found && a.quotaText != null && !a.quotaText.trim().isEmpty()
+                && !QuotaProbe.isQuotaLabel(a.quotaText)) {
+            a.quotaText = "";
+            a.quotaResetText = "";
+            a.quotaCheckedAt = 0;
+            clearedBadLabel = true;
+        }
         String prevReason = a.quotaReason;
         String prevDetail = a.quotaDetail;
         a.quotaReason = found ? QuotaProbe.OK
                 : (QuotaProbe.OK.equals(reason)
                                 || QuotaProbe.NEVER.equals(reason)
                         ? QuotaProbe.NO_SIGNAL : reason);
-        boolean unchangedFailure = !found
+        boolean unchangedFailure = !found && !clearedBadLabel
                 && a.quotaReason.equals(prevReason)
                 && java.util.Objects.equals(prevDetail, detail);
         if (found) a.quotaSource = source;
@@ -5734,6 +5746,9 @@ public class MainActivity extends Activity {
             maybeQuotaAlert(a);
             touchSync(); // quota snapshot rides the next sync round
         }
+        // Clearing a bad stored label must sync too, so other ends
+        // drop the mis-captured chat text as well.
+        if (clearedBadLabel) touchSync();
         if (!found) scheduleQuotaRetry(a, a.quotaReason);
     }
 
@@ -5743,7 +5758,7 @@ public class MainActivity extends Activity {
         int found = 0;
         long latest = 0;
         for (Account a : accounts) {
-            if (a.quotaText != null && !a.quotaText.trim().isEmpty()
+            if (QuotaProbe.isQuotaLabel(a.quotaText)
                     && QuotaProbe.OK.equals(a.quotaReason)) found++;
             latest = Math.max(latest, a.quotaCheckedAt);
         }

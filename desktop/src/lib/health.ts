@@ -3,7 +3,7 @@
  * state + quota reading, so Settings can list what needs attention
  * and offer 登录修复 / 重新检测 instead of raw diagnostics only.
  */
-import { quotaAlertLevel, quotaRemainingPercent } from './quota.ts';
+import { isQuotaLabel, quotaAlertLevel, quotaRemainingPercent } from './quota.ts';
 import type { Account, AccountRuntimeState } from '../types';
 
 export type HealthLevel = 'ok' | 'warn' | 'error';
@@ -39,7 +39,8 @@ export function accountHealth(
     raise('warn', '连接异常', 'repair-login');
   }
 
-  const quotaLabel = runtime?.quotaLabel ?? account.quotaLabel;
+  const rawQuotaLabel = runtime?.quotaLabel ?? account.quotaLabel;
+  const quotaLabel = isQuotaLabel(rawQuotaLabel) ? rawQuotaLabel : undefined;
   const checkedAt = runtime?.quotaCheckedAt ?? account.quotaCheckedAt;
   const alert = quotaAlertLevel(quotaLabel);
   if (alert === 'exhausted') {

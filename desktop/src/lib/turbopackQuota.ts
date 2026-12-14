@@ -1,0 +1,341 @@
+/**
+ * In-page Muse quota via the page's own Next.js/Turbopack runtime.
+ *
+ * Why: a raw same-origin POST with only `Next-Action: <id>` now
+ * answers 409 "action not found" — the server action dispatch
+ * expects the App Router state the page's own callServer attaches.
+ * Calling the page's real `fetchSubscriptionAction` reference (or
+ * its `callServer`) lets Next build that request itself.
+ *
+ * Clean-room reimplementation of the approach used by
+ * ldjx7/multi-agent-account-manager （叠号， Apache-2.0; see NOTICE):
+ * scan `globalThis.TURBOPACK` chunk registrations, find module
+ * factories whose source mentions fetchSubscriptionAction /
+ * preloadHatchSettingsData, capture a Turbopack context, preload
+ * the settings chunk when the action module is not registered yet,
+ * then invoke the action in-page. No code copied.
+ *
+ * This is a script fragment (not a module): quota.ts embeds it in
+ * QUOTA_PROBE_SCRIPT and quotaHook.ts in QUOTA_HOOK_SCRIPT (whose
+ * Android twin QuotaHook.java carries the same text). It defines
+ * `__aiproTurbopackQuota(knownActionId)` ->
+ * Promise<{text, actionId, via} | null>, where text is the action
+ * result object serialized as JSON for the existing quota parsers.
+ * It never throws and every await is time-bounded.
+ */
+export const TURBOPACK_QUOTA_SCRIPT = `
+  const __aiproTurbopackQuota = async (knownActionId) => {
+    const TP_TIMEOUT = 6000;
+    const withTimeout = (p, ms) => Promise.race([
+      Promise.resolve(p),
+      new Promise((unused, reject) =>
+        setTimeout(() => reject(new Error('turbopack timeout')), ms)),
+    ]);
+    const serialize = (result) => {
+      if (result == null) return '';
+      if (typeof result === 'string') return result;
+      try { return JSON.stringify(result) || ''; } catch (e) {
+        // Circular result: keep only the quota-shaped top-level keys.
+        try {
+          const picked = {};
+          ['subscription', 'usage', 'percentUsed', 'quotaStatus',
+            'state', 'resetsAt', 'topupLabel', 'topupBalance',
+            'topupTotal', 'usageRowValueLabel'].forEach((k) => {
+            if (result[k] != null) picked[k] = result[k];
+          });
+          return JSON.stringify(picked);
+        } catch (e2) { return ''; }
+      }
+    };
+    const hasSignal = (text) => /(percentUsed|quotaStatus|usageRowValueLabel|topup|resetsAt|"state"\\s*:\\s*"(UNLIMITED|ACTIVE|DEPLETED)")/
+      .test(text || '');
+    // ---- collect [moduleId, factory] pairs from chunk registrations ----
+    // Shapes: [script, id, factory, ...], several ids sharing one
+    // factory, [script, {id: factory}], nested groups, and entry
+    // objects {otherChunks, runtimeModuleIds} (no factories).
+    const collect = () => {
+      const mods = new Map();
+      const add = (id, factory) => {
+        if ((typeof id !== 'number' && typeof id !== 'string')
+            || typeof factory !== 'function') return;
+        const key = String(id);
+        if (!mods.has(key)) mods.set(key, { id: id, factory: factory, src: null });
+      };
+      const walk = (items) => {
+        if (!Array.isArray(items)) return;
+        let pending = [];
+        for (const item of items) {
+          if (Array.isArray(item)) { walk(item); pending = []; continue; }
+          if (typeof item === 'function') {
+            pending.forEach((id) => add(id, item));
+            pending = [];
+            continue;
+          }
+          if (item && typeof item === 'object') {
+            if (!Array.isArray(item.otherChunks)
+                && !Array.isArray(item.runtimeModuleIds)) {
+              for (const k of Object.keys(item)) {
+                if (typeof item[k] === 'function') {
+                  add(/^\\d+$/.test(k) ? Number(k) : k, item[k]);
+                }
+              }
+            }
+            pending = [];
+            continue;
+          }
+          if (typeof item === 'number' || typeof item === 'string') {
+            pending.push(item);
+          }
+        }
+      };
+      const chunks = globalThis.TURBOPACK;
+      if (Array.isArray(chunks)) {
+        for (const entry of chunks) {
+          if (Array.isArray(entry)) walk(entry.slice(1));
+          else if (entry && typeof entry === 'object') walk([entry]);
+        }
+      }
+      return mods;
+    };
+    const srcOf = (mod) => {
+      if (mod.src == null) {
+        try { mod.src = Function.prototype.toString.call(mod.factory); }
+        catch (e) { mod.src = ''; }
+      }
+      return mod.src;
+    };
+    // ---- find the subscription action + settings preload modules ----
+    const scan = (mods) => {
+      // Exact Turbopack binding shape: the reference factory is
+      // invoked as (0, x.createServerReference)("id", callServer,
+      // ..., "fetchSubscriptionAction") — note the ")(" between
+      // the helper name and the id, which a plain
+      // createServerReference\\("id" search never matches.
+      const exact = /createServerReference\\)\\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\\)/i;
+      const loose = /createServerReference\\s*\\)\\s*\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
+      const direct = /createServerReference\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
+      const subs = [];
+      const preload = [];
+      let aid = null;
+      for (const mod of mods.values()) {
+        const src = srcOf(mod);
+        if (!src) continue;
+        if (src.includes('preloadHatchSettingsData')) {
+          // Export-list binding first, then a module whose preload
+          // function async-loads via .A(loaderId), then mere mentions.
+          const score = /["']preloadHatchSettingsData["']/.test(src) ? 0
+            : src.includes('.A(') ? 1 : 2;
+          preload.push({ mod: mod, score: score });
+        }
+        if (!src.includes('fetchSubscriptionAction')) continue;
+        const m = src.match(exact) || src.match(loose) || src.match(direct);
+        if (m && !/^(.)\\1+$/.test(m[1])) {
+          subs.push({ mod: mod, score: 0 });
+          if (!aid) aid = m[1];
+        } else if (/["']fetchSubscriptionAction["']/.test(src)) {
+          // Re-export / export-list module: tp.i(id) may still hand
+          // back the real action function.
+          subs.push({ mod: mod, score: 1 });
+        }
+      }
+      subs.sort((a, b) => a.score - b.score);
+      preload.sort((a, b) => a.score - b.score);
+      return {
+        subs: subs.map((s) => s.mod),
+        preload: preload.map((p) => p.mod),
+        aid: aid,
+      };
+    };
+    // ---- capture a Turbopack context (tp.i / tp.A / tp.c) ----
+    // Register a throwaway module, then ask the runtime to
+    // instantiate it via a runtimeModuleIds entry; the factory
+    // receives the context object as its first argument. Cached on
+    // window; a failed capture is negative-cached briefly so a
+    // page without the runtime does not stall every trigger.
+    const captureCtx = async (mods) => {
+      const cached = window.__aiproTurbopackCtx;
+      if (cached && typeof cached.i === 'function') return cached;
+      if (Date.now() - (window.__aiproTurbopackCtxFailAt || 0) < 30000) {
+        return null;
+      }
+      const chunks = globalThis.TURBOPACK;
+      if (!Array.isArray(chunks) || typeof chunks.push !== 'function') {
+        return null;
+      }
+      let fakeId = 1900000000 + Math.floor(Math.random() * 100000000);
+      while (mods.has(String(fakeId))) fakeId += 1;
+      let captured = null;
+      const factory = (ctx) => { captured = ctx; };
+      // Injected code has no currentScript; borrow a real Next
+      // chunk script element so registration looks like a chunk.
+      const script = typeof document !== 'undefined'
+        ? document.currentScript
+          || (typeof document.querySelector === 'function'
+            ? document.querySelector('script[src*="/_next/static/"]')
+            : null)
+        : null;
+      try {
+        chunks.push([script, fakeId, factory]);
+        chunks.push([script,
+          { otherChunks: [], runtimeModuleIds: [fakeId] }]);
+      } catch (e) {
+        window.__aiproTurbopackCtxFailAt = Date.now();
+        return null;
+      }
+      const deadline = Date.now() + 1500;
+      while (!captured && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      if (captured && typeof captured.i === 'function') {
+        window.__aiproTurbopackCtx = captured;
+        return captured;
+      }
+      window.__aiproTurbopackCtxFailAt = Date.now();
+      return null;
+    };
+    const actionFnOf = (ns) => {
+      if (!ns) return null;
+      if (typeof ns.fetchSubscriptionAction === 'function') {
+        return ns.fetchSubscriptionAction;
+      }
+      if (ns.default
+          && typeof ns.default.fetchSubscriptionAction === 'function') {
+        return ns.default.fetchSubscriptionAction;
+      }
+      return null;
+    };
+    // tp.i(subModId) -> namespace -> fn({includeAgreement:true});
+    // the returned object is the decoded server-action result.
+    const invokeSub = async (tp, mod) => {
+      const namespaces = [];
+      try { namespaces.push(tp.i(mod.id)); } catch (e) {}
+      if (namespaces.length === 0 && typeof tp.A === 'function') {
+        try {
+          namespaces.push(await withTimeout(tp.A(mod.id), TP_TIMEOUT));
+        } catch (e) {}
+      }
+      for (const ns of namespaces) {
+        const fn = actionFnOf(ns);
+        if (!fn) continue;
+        const result = await withTimeout(
+          fn({ includeAgreement: true }), TP_TIMEOUT);
+        return serialize(result);
+      }
+      return '';
+    };
+    // Load the settings chunk: tp.A(preloadId).then(ns => preload())
+    // or tp.i(preloadId).preloadHatchSettingsData(), or the .A(loader)
+    // ids the preload module itself references.
+    const tryPreload = async (tp, mod) => {
+      let called = false;
+      const callPreload = async (ns) => {
+        const fn = ns
+          && (typeof ns.preloadHatchSettingsData === 'function'
+            ? ns.preloadHatchSettingsData
+            : ns.default
+              && typeof ns.default.preloadHatchSettingsData === 'function'
+              ? ns.default.preloadHatchSettingsData : null);
+        if (fn) {
+          called = true;
+          await withTimeout(fn(), TP_TIMEOUT).catch(() => {});
+        }
+      };
+      if (typeof tp.A === 'function') {
+        try {
+          await callPreload(await withTimeout(tp.A(mod.id), TP_TIMEOUT));
+        } catch (e) {}
+      }
+      if (!called) {
+        try { await callPreload(tp.i(mod.id)); } catch (e) {}
+      }
+      if (!called && typeof tp.A === 'function') {
+        const loaders = Array.from(
+          srcOf(mod).matchAll(/\\.A\\((\\d+)\\)/g)).slice(0, 4);
+        for (const m of loaders) {
+          try {
+            await withTimeout(tp.A(Number(m[1])), TP_TIMEOUT);
+            called = true;
+          } catch (e) {}
+        }
+      }
+      return called;
+    };
+    // Last in-page resort: Next's own callServer from the module
+    // cache (tp.c), which attaches the router state a raw POST lacks.
+    const tryCallServer = async (tp, aid) => {
+      if (!aid || !tp.c || typeof tp.c !== 'object') return '';
+      const seen = new Set();
+      let attempts = 0;
+      for (const key of Object.keys(tp.c)) {
+        const mod = tp.c[key];
+        if (!mod) continue;
+        const holders = [mod.exports, mod.namespaceObject,
+          mod.exports && mod.exports.default,
+          mod.namespaceObject && mod.namespaceObject.default];
+        for (const holder of holders) {
+          if (!holder || typeof holder.callServer !== 'function'
+              || seen.has(holder.callServer)) continue;
+          seen.add(holder.callServer);
+          attempts += 1;
+          if (attempts > 3) return '';
+          try {
+            const result = await withTimeout(
+              holder.callServer(aid, [{ includeAgreement: true }]),
+              TP_TIMEOUT);
+            const text = serialize(result);
+            if (text && hasSignal(text)) return text;
+          } catch (e) {}
+        }
+      }
+      return '';
+    };
+    try {
+      if (!Array.isArray(globalThis.TURBOPACK)) return null;
+      let mods = collect();
+      const tp = await captureCtx(mods);
+      if (!tp) return null;
+      let found = scan(mods);
+      let fallbackText = '';
+      const attemptSubs = async () => {
+        for (const mod of found.subs.slice(0, 3)) {
+          const text = await invokeSub(tp, mod).catch(() => '');
+          if (text && hasSignal(text)) return text;
+          if (text && !fallbackText) fallbackText = text;
+        }
+        return '';
+      };
+      let text = await attemptSubs();
+      if (text) {
+        return { text: text, actionId: found.aid || knownActionId || '',
+          via: 'turbopack' };
+      }
+      // Action module not registered yet (settings chunk lazy):
+      // preload, rescan the newly pushed chunks, retry.
+      for (const pre of found.preload.slice(0, 3)) {
+        await tryPreload(tp, pre).catch(() => false);
+        mods = collect();
+        const rescanned = scan(mods);
+        if (rescanned.aid) found.aid = rescanned.aid;
+        found.subs = rescanned.subs;
+        found.preload = rescanned.preload;
+        text = await attemptSubs();
+        if (text) {
+          return { text: text, actionId: found.aid || knownActionId || '',
+            via: 'turbopack-preload' };
+        }
+      }
+      text = await tryCallServer(tp, found.aid || knownActionId);
+      if (text) {
+        return { text: text, actionId: found.aid || knownActionId || '',
+          via: 'callServer' };
+      }
+      if (fallbackText) {
+        return { text: fallbackText,
+          actionId: found.aid || knownActionId || '', via: 'turbopack' };
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  };
+`;

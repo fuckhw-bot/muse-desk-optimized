@@ -24,7 +24,12 @@ session_manager.rs, used under the Apache License 2.0 with
 attribution here; the TypeScript/Java implementations are
 rewritten for Electron/Android and modified (stricter auth
 verdicts, verified-only action-id caching, 403 fall-through for
-Muse, label formatting).
+Muse, label formatting). The in-page Turbopack quota call
+(scan globalThis.TURBOPACK module factories for
+fetchSubscriptionAction / preloadHatchSettingsData, invoke the
+action or callServer through the captured runtime context instead
+of a raw Next-Action POST) likewise follows that project's
+latest approach, clean-room reimplemented; no code copied.
 
 Warm-pool/background-quiet, quota-detail and in-page quota network-hook
 (capture percentUsed/quotaStatus from the page's own responses, cache in

@@ -1022,6 +1022,47 @@ public class PureLogicTest {
         check("quota subtitle preview never shown",
                 QuotaProbe.subtitle("11:23 用户消息： 额度还是不行", "",
                         QuotaProbe.OK, 1000, 2000).contains("用户消息"), false);
+        // Regression: visible-text scan captured a chat preview
+        // mentioning 额度 (number = message timestamp) as the label.
+        check("quota label chat timestamp rejected",
+                QuotaProbe.isQuotaLabel(
+                        "9:37 用户消息：第一 额度还是不行 第二不能自动刷新名称"),
+                false);
+        check("quota label timestamp prefix rejected",
+                QuotaProbe.isQuotaLabel("9:37 额度还是不行"), false);
+        check("quota label sentence rejected",
+                QuotaProbe.isQuotaLabel("我的额度还剩多少啊，帮我看看。"),
+                false);
+        check("quota label count units ok",
+                QuotaProbe.isQuotaLabel("剩余 12 次")
+                        && QuotaProbe.isQuotaLabel("剩余 120 credits")
+                        && QuotaProbe.isQuotaLabel("用量 80%")
+                        && QuotaProbe.isQuotaLabel("Weekly limit 40% used"),
+                true);
+        check("quota label topup currency ok",
+                QuotaProbe.isQuotaLabel(
+                        "剩余 63%（已用 38%） · 附加 $5.00"), true);
+        check("quota label approx reset ok",
+                QuotaProbe.isQuotaLabel("剩余 40% · 约 3 天后重置"), true);
+        check("quota diagnostics chat label never shown",
+                QuotaProbe.diagnosticsLine(
+                        "9:37 用户消息：第一 额度还是不行", "",
+                        QuotaProbe.OK, "page_text", "", "")
+                        .contains("用户消息"), false);
+        check("quota diagnostics bad reset tail dropped",
+                QuotaProbe.diagnosticsLine("剩余 40%",
+                        "9:37 用户消息：额度还是不行",
+                        QuotaProbe.OK, "", "", "").contains("用户消息"),
+                false);
+        check("quota subtitle bad reset tail dropped",
+                QuotaProbe.subtitle("剩余 40%",
+                        "9:37 用户消息：额度还是不行",
+                        QuotaProbe.OK, 1000, 2000).contains("用户消息"),
+                false);
+        check("quota probe script chat line guard",
+                QuotaProbe.probeScript("muse").contains("用户消息")
+                        && QuotaProbe.probeScript("muse")
+                                .contains("isQuotaLine"), true);
         // ---- diehao quota replication (Task B) ----
         check("cookie merge-all keeps duplicates, drops exact dup",
                 NativeQuota.mergeCookieHeadersAll(
@@ -1073,6 +1114,77 @@ public class PureLogicTest {
         check("proxy fail-closed no direct",
                 badProxy.proxyFailed && badProxy.label.isEmpty()
                         && badProxy.endpoints.isEmpty(), true);
+        // ---- Muse quota 409: Turbopack )( binding, 48 chunks,
+        // router-state retry headers (desktop parity) ----
+        check("native max home chunks 48",
+                NativeQuota.MAX_HOME_CHUNKS, 48);
+        StringBuilder manyChunks = new StringBuilder();
+        for (int i = 0; i < 60; i++) {
+            manyChunks.append("<script src=\"/_next/static/chunks/c")
+                    .append(i).append(".js\"></script>");
+        }
+        check("native chunks capped at 48",
+                NativeQuota.extractNextStaticChunks(manyChunks.toString(),
+                        "https://muse.ai",
+                        NativeQuota.MAX_HOME_CHUNKS).size(),
+                48);
+        String shortActionId = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        String otherActionId = "b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5";
+        StringBuilder tpChunk = new StringBuilder(
+                "import{fetchSubscriptionAction}from\"./x\";");
+        for (int i = 0; i < 1000; i++) tpChunk.append('x');
+        tpChunk.append("var other=(0,z.createServerReference)(\"")
+                .append(otherActionId)
+                .append("\",callServer,void 0,f,\"otherAction\");")
+                .append("var fetchSubscriptionAction="
+                        + "(0,z.createServerReference)(\"")
+                .append(shortActionId)
+                .append("\",callServer,void 0,findSourceMapURL,"
+                        + "\"fetchSubscriptionAction\");");
+        check("native action id exact turbopack )( binding",
+                NativeQuota.extractFetchSubscriptionActionId(
+                        java.util.Collections.singletonList(
+                                tpChunk.toString())),
+                shortActionId);
+        check("native action id other )( binding never guessed",
+                NativeQuota.extractFetchSubscriptionActionId(
+                        java.util.Collections.singletonList(
+                                "(0,z.createServerReference)(\""
+                                        + otherActionId
+                                        + "\",callServer,void 0,f,"
+                                        + "\"otherAction\");"
+                                        + "fetchSubscriptionAction")),
+                null);
+        check("native action headers plain has no router state",
+                NativeQuota.museActionHeaders(shortActionId, false)
+                        .containsKey("Next-Router-State-Tree"),
+                false);
+        check("native action headers router variant",
+                NativeQuota.museActionHeaders(shortActionId, true)
+                        .get("Next-Router-State-Tree"),
+                NativeQuota.NEXT_ROUTER_STATE_TREE);
+        check("native action headers router RSC",
+                NativeQuota.museActionHeaders(shortActionId, true)
+                        .get("RSC"),
+                "1");
+        check("native router tree decodes to root page state",
+                java.net.URLDecoder.decode(
+                        NativeQuota.NEXT_ROUTER_STATE_TREE,
+                        java.nio.charset.StandardCharsets.UTF_8),
+                "[\"\",{\"children\":[\"__PAGE__\",{}]},null,null,true]");
+        java.util.List<String> diag = new java.util.ArrayList<>(
+                java.util.Arrays.asList("/api/auth/check:200",
+                        "next-action:409", "/:200",
+                        "/_next/static/*.js:200",
+                        "/_next/static/*.js:200",
+                        "/_next/static/*.js:200",
+                        "next-action-router:200"));
+        NativeQuota.compressEndpoints(diag);
+        check("native diag chunk entries collapse",
+                diag.toString(),
+                "[/api/auth/check:200, next-action:409, /:200, "
+                        + "/_next/static/*.js:200x3, "
+                        + "next-action-router:200]");
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }

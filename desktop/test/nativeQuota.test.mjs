@@ -12,7 +12,10 @@ import {
   sessionVerdict,
   DEFAULT_MUSE_SUB_ACTION_ID,
   museHeaders,
+  museActionHeaders,
   harkHeaders,
+  NATIVE_QUOTA_MAX_CHUNKS,
+  NEXT_ROUTER_STATE_TREE,
 } from '../src/lib/nativeQuota.ts';
 
 const ACTION_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4';
@@ -69,13 +72,19 @@ test('entry cookie header: browser domain/path matching', () => {
   assert.doesNotMatch(hark.header, /b=2/);
 });
 
-test('next static chunks: first 12 unique .js only', () => {
+test('next static chunks: all homepage chunks up to 48 unique .js only', () => {
+  assert.equal(NATIVE_QUOTA_MAX_CHUNKS, 48);
   const html = Array.from({ length: 20 }, (_, i) =>
     `<script src="/_next/static/chunks/c${i}.js"></script>`).join('')
     + '<script src="/_next/static/chunks/c0.js"></script>'
     + '<link href="/_next/static/css/x.css">';
   const chunks = extractNextStaticChunks(html, 'https://muse.ai');
-  assert.equal(chunks.length, 12);
+  // Beyond the old first-12 cap: the settings chunk can sit later.
+  assert.equal(chunks.length, 20);
+  const many = Array.from({ length: 60 }, (_, i) =>
+    `<script src="/_next/static/chunks/c${i}.js"></script>`).join('');
+  assert.equal(
+    extractNextStaticChunks(many, 'https://muse.ai').length, 48);
   assert.equal(chunks[0], 'https://muse.ai/_next/static/chunks/c0.js');
   // Cross-origin / non-js chunk URLs are rejected.
   assert.deepEqual(
@@ -528,5 +537,116 @@ test('muse 403 auth/action falls through to discovery (not 未登录)', async ()
   });
   assert.match(res.label, /剩余 90%/);
   assert.equal(res.unauthenticated, undefined);
+  invalidateDiscoveredActionId();
+});
+
+test('action id: exact Turbopack )( binding wins over usage site', () => {
+  const shortId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'; // 32 hex
+  // Name first occurs at an import/usage site (220-window sees no
+  // id), another action's )( binding precedes the real definition.
+  const chunk = 'import{fetchSubscriptionAction}from"./x";'
+    + 'x'.repeat(1000)
+    + `var other=(0,z.createServerReference)("${OTHER_ID}",callServer,void 0,f,"otherAction");`
+    + `var fetchSubscriptionAction=(0,z.createServerReference)("${shortId}",callServer,void 0,findSourceMapURL,"fetchSubscriptionAction");`;
+  assert.equal(extractFetchSubscriptionActionId([chunk]), shortId);
+  // 42-char id in the same shape, across chunks.
+  assert.equal(extractFetchSubscriptionActionId([
+    'fetchSubscriptionAction usage only',
+    `(0,z.createServerReference)("${ACTION_ID}",callServer,void 0,f,"fetchSubscriptionAction")`,
+  ]), ACTION_ID);
+  // Another action's )( binding alone is never guessed.
+  assert.equal(extractFetchSubscriptionActionId([
+    `(0,z.createServerReference)("${OTHER_ID}",callServer,void 0,f,"otherAction");fetchSubscriptionAction`,
+  ]), null);
+});
+
+test('muse action headers: router-state variant only on request', () => {
+  const plain = museActionHeaders(ACTION_ID);
+  assert.equal(plain['next-action'], ACTION_ID);
+  assert.equal(plain.Accept, 'text/x-component');
+  assert.equal(plain['Next-Router-State-Tree'], undefined);
+  assert.equal(plain.RSC, undefined);
+  const router = museActionHeaders(ACTION_ID, true);
+  assert.equal(router.RSC, '1');
+  assert.deepEqual(
+    JSON.parse(decodeURIComponent(router['Next-Router-State-Tree'])),
+    ['', { children: ['__PAGE__', {}] }, null, null, true]);
+  assert.equal(router['Next-Router-State-Tree'], NEXT_ROUTER_STATE_TREE);
+});
+
+test('muse 409 retries once with router state, no discovery', async () => {
+  invalidateDiscoveredActionId();
+  const seen = [];
+  const rsc = '1:{"subscription":{"usage":{"percentUsed":30}}}';
+  let posts = 0;
+  const fetchFn = async (url, init = {}) => {
+    seen.push({ url, init });
+    if (url.endsWith('/api/auth/check')) {
+      return { status: 200, text: async () => '{"ok":true}' };
+    }
+    if (init.method === 'POST') {
+      posts += 1;
+      // Raw POST (no router state) 409s; router variant succeeds.
+      return init.headers['Next-Router-State-Tree']
+        ? { status: 200, text: async () => rsc }
+        : { status: 409, text: async () => 'action not found' };
+    }
+    return { status: 200, text: async () => '<html>home</html>' };
+  };
+  const res = await fetchNativeQuota({
+    platform: 'muse', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+  });
+  assert.match(res.label, /剩余 70%/);
+  assert.equal(posts, 2);
+  // No homepage/chunk discovery needed.
+  assert.equal(seen.some((x) => x.url.endsWith('.js')), false);
+  assert.deepEqual(res.endpointsTried, [
+    '/api/auth/check:200', 'next-action:409', 'next-action-router:200',
+  ]);
+  const retry = seen.filter(
+    (x) => x.init.headers?.['next-action'])[1];
+  assert.equal(retry.init.headers.RSC, '1');
+  assert.equal(
+    retry.init.headers['next-action'], DEFAULT_MUSE_SUB_ACTION_ID);
+  invalidateDiscoveredActionId();
+});
+
+test('muse 409 on both variants falls through to >12 chunk discovery', async () => {
+  invalidateDiscoveredActionId();
+  const rsc = '1:{"subscription":{"usage":{"percentUsed":55}}}';
+  const home = Array.from({ length: 20 }, (_, i) =>
+    `<script src="/_next/static/chunks/c${i}.js"></script>`).join('');
+  const seen = [];
+  const fetchFn = async (url, init = {}) => {
+    seen.push({ url, init });
+    if (url.endsWith('/api/auth/check')) {
+      return { status: 200, text: async () => '{"ok":true}' };
+    }
+    if (url.endsWith('.js')) {
+      // Action definition only in chunk 19 (beyond the old 12).
+      const body = url.endsWith('/c19.js')
+        ? 'fetchSubscriptionAction usage;'
+          + `(0,z.createServerReference)("${ACTION_ID}",callServer,void 0,f,"fetchSubscriptionAction")`
+        : '/* filler */';
+      return { status: 200, text: async () => body };
+    }
+    if (init.method === 'POST') {
+      const ok = init.headers['next-action'] === ACTION_ID
+        && Boolean(init.headers['Next-Router-State-Tree']);
+      return ok
+        ? { status: 200, text: async () => rsc }
+        : { status: 409, text: async () => 'action not found' };
+    }
+    return { status: 200, text: async () => home };
+  };
+  const res = await fetchNativeQuota({
+    platform: 'muse', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+  });
+  assert.match(res.label, /剩余 45%/);
+  assert.equal(res.actionFound, true);
+  assert.equal(seen.filter((x) => x.url.endsWith('.js')).length, 20);
+  // Chunk diag entries collapse instead of burying the verdict.
+  assert.ok(res.endpointsTried.includes('/_next/static/*.js:200x20'));
+  assert.ok(res.endpointsTried.includes('next-action-router:200'));
   invalidateDiscoveredActionId();
 });

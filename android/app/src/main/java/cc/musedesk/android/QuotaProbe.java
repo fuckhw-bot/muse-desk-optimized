@@ -152,29 +152,67 @@ final class QuotaProbe {
         return true;
     }
 
-    /** Strict quota-label shape (2.0.5): anchored patterns only.
-     *  The old contains-marker whitelist let a chat preview through
-     *  because the message itself contained the word 额度
-     *  ("3:41 用户消息：…不显示额度"). Segments joined by · must
-     *  each be a quota or reset segment. */
+    /** Strict quota-label shape: anchored patterns only. The old
+     *  contains-marker whitelist let a chat preview through because
+     *  the message itself contained the word 额度 ("9:37 用户消息：
+     *  第一 额度还是不行…"). Segments joined by · must each be a
+     *  quota reading, a reset time, or a topup segment. Desktop
+     *  twin: quota.ts isQuotaLabel — keep the two in sync. */
     static boolean isQuotaLabel(String label) {
         if (label == null) return false;
         String q = label.trim();
-        if (q.isEmpty() || q.length() > 64) return false;
+        if (q.isEmpty() || q.length() > 80) return false;
+        if (q.matches("(?s).*(用户消息|助手消息|系统消息).*")
+                || q.matches("(?s).*[。！？；;].*")) return false;
+        // Leading clock time is a message timestamp; the one legit
+        // clock-first shape is a reset time ("9:00 重置").
+        if (q.matches("(?s)\\d{1,2}:\\d{2}(?!\\s*(重置|reset\\b)).*")) {
+            return false;
+        }
+        String num = "\\d[\\d,]*(?:\\.\\d+)?";
+        String unit = "(?:次|条|点|积分|credits?|tokens?)";
         for (String seg : q.split("\\s*·\\s*")) {
-            if (seg.matches("(已使用|已用|剩余|已用额度|剩余额度|额度已用|额度剩余)\\s*\\d+(?:\\.\\d+)?\\s*%(（已用\\s*\\d+(?:\\.\\d+)?\\s*%）)?")
-                    || seg.matches("剩余\\s*\\d+(?:\\.\\d+)?\\s*/\\s*\\d+(?:\\.\\d+)?(\\s*条)?")
-                    || seg.matches("剩余\\s*\\d+\\s*条(\\s*·.*)?")
-                    || seg.matches("(额度充足|额度不足|额度偏低|已用尽|无限额度|额度已用完)")
-                    || seg.matches("(\\d{1,2}月\\d{1,2}日|\\d{1,2}:\\d{2}|\\d+\\s*(天|小时|分钟)后|明天|今日|下周|下月).*重置.*")
-                    || seg.matches("重置(时间)?\\s*[:：]?.*\\d.*")
-                    || seg.matches("(基础|附加|加量包|Top-?up)\\s*剩余.*\\d.*")
+            if (seg.isEmpty() || seg.length() > 48) return false;
+            if (seg.matches("(?i)(每周|每日|每月|本周|本月|今日|今天)?\\s*(限额|配额)?\\s*"
+                            + "(已使用|已用|剩余|已用额度|剩余额度|额度已用|额度剩余|用量|使用量)"
+                            + "\\s*" + num + "\\s*(%(（已用\\s*" + num
+                            + "\\s*(%|/\\s*" + num + ")）)?|" + unit + ")?")
+                    || seg.matches("剩余\\s*" + num + "\\s*/\\s*" + num
+                            + "(\\s*" + unit + ")?")
+                    || seg.matches("(已用|用量)\\s*" + num + "\\s*/\\s*" + num)
+                    || seg.matches("(剩余次数|可用次数|剩余条数)\\s*[:：]?\\s*"
+                            + num + "(\\s*" + unit + ")?")
+                    || seg.matches("(?i)(额度充足|额度不足|额度偏低|已用尽|无限额度|额度无限|额度已用完|unlimited)")
+                    || seg.matches("(额度)?(将在|将于)?\\s*约?\\s*"
+                            + "(\\d{1,2}月\\d{1,2}日(\\s*周[一二三四五六日天])?(\\s*\\d{1,2}:\\d{2})?"
+                            + "|\\d+\\s*(天|小时|分钟)后|明天|明日|今日|今天"
+                            + "|下周[一二三四五六日天]?|下月|周[一二三四五六日天])"
+                            + "\\s*(重置|恢复|刷新)")
+                    || seg.matches("\\d{1,2}:\\d{2}\\s*(重置|恢复|刷新)")
+                    || seg.matches("(重置|恢复|刷新)(时间)?\\s*[:：]?\\s*"
+                            + "(\\d{1,2}月\\d{1,2}日(\\s*周[一二三四五六日天])?(\\s*\\d{1,2}:\\d{2})?"
+                            + "|\\d{1,2}:\\d{2}|\\d+\\s*(天|小时|分钟)后)")
+                    || seg.matches("(?i)resets?\\s+(in\\s+\\d+\\s*(minutes?|hours?|days?)"
+                            + "|(on\\s+)?(mon|tue|wed|thu|fri|sat|sun)[a-z]*"
+                            + "(\\s+\\d{1,2}:\\d{2}\\s*(am|pm)?)?"
+                            + "|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+                            + "\\s+\\d{1,2}(\\s+at\\s+\\d{1,2}:\\d{2}\\s*(am|pm)?)?)")
+                    || seg.matches("(?i)(基础|附加|加量包|top-?up)(额度)?\\s+"
+                            + "(剩余\\s*)?[$¥€]?" + num + "[kKmMbB]?\\s*"
+                            + "(%|/\\s*" + num + "|" + unit + ")?"
+                            + "(\\s*(used|left|remaining))?"
+                            + "(\\s*\\(" + num + "[kKmMbB]?\\s*tokens?\\s+left\\))?")
                     // Hark billing windows: 今日剩余 70%（已用 3/10）.
-                    // These labels were produced by the native/hook
-                    // parsers but rejected here, so Hark quota could
-                    // never reach the subtitle.
-                    || seg.matches("(今日|额度池|每日|每周|每月)剩余\\s*\\d+(?:\\.\\d+)?\\s*%(（已用\\s*[\\d.]+/[\\d.]+）)?")
-                    || seg.matches("剩余额度\\s*[\\d.]+")) {
+                    || seg.matches("(今日|额度池|每日|每周|每月)剩余\\s*" + num
+                            + "\\s*%(（已用\\s*" + num + "\\s*/\\s*" + num + "）)?")
+                    || seg.matches("(?i)(weekly|daily|monthly)?\\s*"
+                            + "(limit|usage|quota)\\s*[:：]?\\s*" + num
+                            + "\\s*%\\s*(used|remaining|left)?")
+                    || seg.matches("(?i)" + num + "\\s*%\\s*(used|remaining|left)")
+                    || seg.matches("(?i)(remaining|left)\\s*[:：]?\\s*" + num
+                            + "(\\s*(credits?|tokens?|messages?))?")
+                    || seg.matches("(?i)" + num + "[kKmMbB]?\\s*"
+                            + "(credits?|tokens?|messages?)\\s+(left|remaining)")) {
                 continue;
             }
             return false;
@@ -203,7 +241,12 @@ final class QuotaProbe {
                 return "额度未知 · 上次检测已过期，后台更新中";
             }
             String reset = quotaResetText == null ? "" : quotaResetText.trim();
-            if (!reset.isEmpty() && !q.contains(reset)) q += " · " + reset;
+            // Reset tail is stored free text too: append only when
+            // the combined label still passes the whitelist.
+            if (!reset.isEmpty() && !q.contains(reset)
+                    && isQuotaLabel(q + " · " + reset)) {
+                q += " · " + reset;
+            }
             return q;
         }
         switch (sanitizeReason(reason)) {
@@ -231,10 +274,14 @@ final class QuotaProbe {
                                   String detail, String when) {
         StringBuilder sb = new StringBuilder();
         String q = quotaText == null ? "" : quotaText.trim();
+        // Stored quotaText is free text: a mis-captured chat preview
+        // must never reach diagnostics (not even as 上次检出）.
+        if (!isQuotaLabel(q)) q = "";
         if (!q.isEmpty() && OK.equals(sanitizeReason(reason))) {
             sb.append(q);
             String reset = quotaResetText == null ? "" : quotaResetText.trim();
-            if (!reset.isEmpty() && !q.contains(reset)) {
+            if (!reset.isEmpty() && !q.contains(reset)
+                    && isQuotaLabel(q + " · " + reset)) {
                 sb.append(" · ").append(reset);
             }
             String src = sanitizeSource(source);
@@ -342,7 +389,12 @@ final class QuotaProbe {
             + "  const lines = [], payloads = [], seen = new Set();\n"
             + "  const pushLine = (t) => { t = String(t||'')"
             + ".replace(/\\s+/g,' ').trim();\n"
-            + "    if (t.length<4||t.length>90||seen.has(t)||!/\\d/.test(t)) return;\n"
+            + "    if (t.length<4||t.length>56||seen.has(t)||!/\\d/.test(t)) return;\n"
+            // Chat lines mention 额度 too ("9:37 用户消息：…额度还是
+            // 不行"); drop at collection and again at candidate time.
+            + "    if (/(用户消息|助手消息|系统消息|user message|assistant message)/i.test(t)) return;\n"
+            + "    if (/^\\d{1,2}:\\d{2}(?!\\s*(重置|reset\\b))/i.test(t)) return;\n"
+            + "    if (/[。！？；;]/.test(t)) return;\n"
             + "    if (!/(剩余|额度|用量|配额|限额|可用|已用|quota|usage|remaining|limit|resets?|重置|恢复|刷新|weekly|additional tokens|tokens? left)/i.test(t)) return;\n"
             + "    seen.add(t); if (lines.length<80) lines.push(t); };\n"
             + "  try { const raw=(document.body?document.body.innerText:'')"
@@ -552,9 +604,28 @@ final class QuotaProbe {
             + "    if(top){ diag.label=('附加额度 '+top[1]).slice(0,64);"
             + " diag.source=item.source; diag.reason='ok'; return diag; }\n"
             + "  }\n"
-            + "  const cand=lines.filter(l=>!/(升级|开通|购买|会员价格|套餐价格|pricing|upgrade to|subscribe now)/i.test(l));\n"
+            // Visible-text candidates: strict anchored whitelist
+            // only (mirror isQuotaLabel); keyword+number let chat
+            // text mentioning 额度 pose as a reading. Java
+            // applyQuotaResult re-validates as trust boundary.
+            + "  const QNUM='\\\\d[\\\\d,]*(?:\\\\.\\\\d+)?';\n"
+            + "  const QSEG=new RegExp('^(?:'+[\n"
+            + "    '(?:每周|每日|每月|本周|本月|今日|今天)?\\\\s*(?:限额|配额)?\\\\s*(?:已使用|已用|剩余|已用额度|剩余额度|额度已用|额度剩余|用量|使用量)\\\\s*'+QNUM+'\\\\s*(?:%(?:（已用\\\\s*'+QNUM+'\\\\s*(?:%|/\\\\s*'+QNUM+')）)?|次|条|点|积分|credits?|tokens?)?',\n"
+            + "    '剩余\\\\s*'+QNUM+'\\\\s*/\\\\s*'+QNUM+'(?:\\\\s*(?:次|条|credits?|tokens?))?',\n"
+            + "    '(?:额度充足|额度不足|额度偏低|已用尽|无限额度|额度已用完|unlimited)',\n"
+            + "    '(?:额度)?(?:将在|将于)?\\\\s*约?\\\\s*(?:\\\\d{1,2}月\\\\d{1,2}日(?:\\\\s*周[一二三四五六日天])?(?:\\\\s*\\\\d{1,2}:\\\\d{2})?|\\\\d+\\\\s*(?:天|小时|分钟)后|明天|明日|今日|今天|下周[一二三四五六日天]?|下月|周[一二三四五六日天])\\\\s*(?:重置|恢复|刷新)',\n"
+            + "    '\\\\d{1,2}:\\\\d{2}\\\\s*(?:重置|恢复|刷新)',\n"
+            + "    'resets?\\\\s+(?:in\\\\s+\\\\d+\\\\s*(?:minutes?|hours?|days?)|(?:on\\\\s+)?(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*(?:\\\\s+\\\\d{1,2}:\\\\d{2}\\\\s*(?:am|pm)?)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\\\s+\\\\d{1,2}(?:\\\\s+at\\\\s+\\\\d{1,2}:\\\\d{2}\\\\s*(?:am|pm)?)?)',\n"
+            + "    '(?:今日|额度池|每日|每周|每月)剩余\\\\s*'+QNUM+'\\\\s*%(?:（已用\\\\s*'+QNUM+'\\\\s*/\\\\s*'+QNUM+'）)?',\n"
+            + "    '(?:weekly|daily|monthly)?\\\\s*(?:limit|usage|quota)\\\\s*[:：]?\\\\s*'+QNUM+'\\\\s*%\\\\s*(?:used|remaining|left)?',\n"
+            + "    QNUM+'\\\\s*%\\\\s*(?:used|remaining|left)',\n"
+            + "    '(?:remaining|left)\\\\s*[:：]?\\\\s*'+QNUM+'(?:\\\\s*(?:credits?|tokens?|messages?))?',\n"
+            + "    QNUM+'[kKmMbB]?\\\\s*(?:credits?|tokens?|messages?)\\\\s+(?:left|remaining)'\n"
+            + "  ].join('|')+')$','i');\n"
+            + "  const isQuotaLine=l=>l.length>=4&&l.length<=56&&!/(用户消息|助手消息|系统消息)/.test(l)&&!/^\\d{1,2}:\\d{2}(?!\\s*(重置|reset\\b))/i.test(l)&&!/[。！？；;]/.test(l)&&l.split(/\\s*·\\s*/).every(seg=>QSEG.test(seg));\n"
+            + "  const cand=lines.filter(l=>isQuotaLine(l)&&!/(升级|开通|购买|会员价格|套餐价格|pricing|upgrade to|subscribe now)/i.test(l));\n"
             + "  if(cand.length){\n"
-            + "    const score=l=>(/(剩余|可用次数|remaining|tokens? left)/i.test(l)?4:0)+\n"
+            + "    const score=l=>((/(重置|恢复|刷新|resets?)/i.test(l)&&!/%|剩余|已用|用量|次|条|credits?|tokens?/i.test(l))?0:8)+(/(剩余|可用次数|remaining|tokens? left)/i.test(l)?4:0)+\n"
             + "      (/(用量|配额|额度|usage|quota|weekly|% used|已用)/i.test(l)?3:0)+\n"
             + "      (/(重置|恢复|刷新|resets?)/i.test(l)?2:0)"
             + "+(/%|次|条|tokens?|credits?/i.test(l)?1:0);\n"
@@ -562,7 +633,7 @@ final class QuotaProbe {
             + "    let best=cand[0];\n"
             + "    if(!/(重置|恢复|刷新|resets?)/i.test(best)){"
             + " const r=cand.find(l=>l!==best&&/(重置|恢复|刷新|resets?)/i.test(l));\n"
-            + "      if(r)best=(best+' · '+r).slice(0,64); }\n"
+            + "      if(r&&(best+' · '+r).length<=80)best=best+' · '+r; }\n"
             + "    diag.label=best; diag.source='page_text'; diag.reason='ok';\n"
             + "  }\n"
             + "  return diag;\n"

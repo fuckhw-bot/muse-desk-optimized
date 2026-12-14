@@ -15,15 +15,19 @@
  *   2. scans local/session storage JSON for usage fields,
  *   3. refetches same-origin performance-resource URLs that look like
  *      usage/subscription endpoints, plus platform-specific candidates,
- *   4. on muse.ai, discovers the fetchSubscriptionAction id (and
- *      sibling usage/subscription action ids) from the page's own JS
- *      chunks and calls them same-origin with the session,
+ *   4. on muse.ai, calls fetchSubscriptionAction through the
+ *      page's own Turbopack runtime (a raw Next-Action POST now
+ *      answers 409 without Next router state), falling back to
+ *      discovering the action id from the page's JS chunks and
+ *      calling it same-origin with the session,
  *   5. waits and rescans once when nothing was found (late SPA data).
  * A label is produced ONLY from explicit numbers/times in those
  * responses — never fabricated. When unknown, diagnostics record why
  * (未登录 / 探针无信号 / 页面未就绪 / 探针出错） so the UI can say
  * 额度未知·<reason> instead of a bare 额度未知.
  */
+
+import { TURBOPACK_QUOTA_SCRIPT } from './turbopackQuota.ts';
 
 /** Known fetchSubscriptionAction id (叠号 protocol default, read
  *  2026-12-13). Tried first; chunk discovery is only the fallback,
@@ -33,22 +37,76 @@ export const DEFAULT_MUSE_SUB_ACTION_ID =
 
 const KEYWORD =
   /(剩余|额度|用量|配额|限额|可用次数|已用|quota|usage|remaining|limit|resets?|重置|恢复|刷新|weekly|additional tokens)/i;
-const HAS_NUMBER = /\d/;
 const NOISE =
   /(升级|开通|购买|会员价格|套餐价格|pricing|upgrade to|subscribe now)/i;
 
 function compact(line: string): string {
-  return line.replace(/\s+/g, ' ').trim().slice(0, 64);
+  // No truncation: a long chat sentence must be rejected whole, not
+  // sliced down into a plausible-looking quota candidate.
+  return line.replace(/\s+/g, ' ').trim();
+}
+
+/** Chat-transcript markers: a visible-text line carrying any of these
+ *  is conversation, never a quota readout — even when the message
+ *  itself mentions 额度 ("9:37 用户消息：第一 额度还是不行…"). */
+const CHAT_LINE =
+  /(用户消息|助手消息|系统消息|user message|assistant message)/i;
+const SENTENCE_PUNCT = /[。！？；;]/;
+/** Leading clock time ("9:37 …") is a message timestamp. The one
+ *  legitimate clock-first quota shape is a reset time ("9:00 重置"). */
+const TIMESTAMP_PREFIX = /^\d{1,2}:\d{2}(?!\s*(重置|reset\b))/i;
+
+/**
+ * Normalise one visible-text line to a strict quota label, or null.
+ * The line must consist ENTIRELY of whitelist quota/reset segments
+ * (isQuotaLabel): keyword+number is not enough, so chat text that
+ * merely mentions 额度/重置 can never pose as a reading. Adjacent-line
+ * joins from the probe ("40% used Resets Thu 9:00 AM") are split at
+ * the reset clause first.
+ */
+function normalizeQuotaLine(raw: string): string | null {
+  const line = compact(raw);
+  if (line.length < 4 || line.length > 56) return null;
+  if (!KEYWORD.test(line) && !/%\s*(used|remaining|left)/i.test(line)) {
+    return null;
+  }
+  if (CHAT_LINE.test(line) || SENTENCE_PUNCT.test(line)) return null;
+  if (TIMESTAMP_PREFIX.test(line)) return null;
+  if (NOISE.test(line)) return null;
+  const joined = line
+    .replace(
+      /\s+(?=(?:额度)?(?:将在|将于)\s*\d+\s*(?:天|小时|分钟)后(?:重置|恢复|刷新)$)/,
+      ' · '
+    )
+    .replace(
+      // Not the space inside 额度将在 3 小时后重置 itself.
+      /(?<!将在|将于)\s+(?=\d+\s*(?:天|小时|分钟)后(?:重置|恢复|刷新)$)/,
+      ' · '
+    )
+    .replace(
+      /\s+(?=resets?\s+(?:in|on|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b)/i,
+      ' · '
+    )
+    .replace(
+      /\s+(?=\d{1,2}月\d{1,2}日(?:\s*周[一二三四五六日天])?(?:\s*\d{1,2}:\d{2})?\s*(?:重置|恢复|刷新)$)/,
+      ' · '
+    );
+  return isQuotaLabel(joined) ? joined : null;
 }
 
 export function parseQuotaLabel(lines: string[]): string | null {
-  const candidates = lines
-    .map(compact)
-    .filter((l) => l.length >= 4 && l.length <= 64)
-    .filter((l) => KEYWORD.test(l) && HAS_NUMBER.test(l))
-    .filter((l) => !NOISE.test(l));
+  const candidates = [
+    ...new Set(
+      lines
+        .map(normalizeQuotaLine)
+        .filter((l): l is string => l !== null)
+    ),
+  ];
   if (candidates.length === 0) return null;
+  const isResetOnly = (l: string) =>
+    /(重置|恢复|刷新|resets?)/i.test(l) && !/%|剩余|已用|用量|次|条|credits?|tokens?/i.test(l);
   const score = (l: string) =>
+    (isResetOnly(l) ? 0 : 8) +
     (/(剩余|可用次数|remaining|tokens? left)/i.test(l) ? 4 : 0) +
     (/(用量|配额|额度|usage|quota|weekly|% used|已用)/i.test(l) ? 3 : 0) +
     (/(重置|恢复|刷新|resets?)/i.test(l) ? 2 : 0) +
@@ -56,12 +114,13 @@ export function parseQuotaLabel(lines: string[]): string | null {
   candidates.sort((a, b) => score(b) - score(a) || a.length - b.length);
   const best = candidates[0];
   if (!/(重置|恢复|刷新|resets?)/i.test(best)) {
-    const reset = candidates.find(
-      (l) => l !== best && /(重置|恢复|刷新|resets?)/i.test(l)
-    );
-    if (reset) return `${best} · ${reset}`.slice(0, 64);
+    const reset = candidates.find((l) => l !== best && isResetOnly(l));
+    if (reset) {
+      const combined = `${best} · ${reset}`;
+      if (isQuotaLabel(combined)) return combined;
+    }
   }
-  return best;
+  return isQuotaLabel(best) ? best : null;
 }
 
 function fmtReset(raw: string | number): string | null {
@@ -137,10 +196,20 @@ export function parseQuotaPayload(text: string): string | null {
       topup = `剩余 ${Math.max(0, bal)}`;
     }
   }
+  // topupLabel is free text from the payload: only append it when
+  // the resulting segment passes the strict whitelist, so a stray
+  // string can neither pose as quota nor poison a real percent
+  // reading into rejection downstream.
+  const topupSuffix = topup && isQuotaLabel(`附加 ${topup}`)
+    ? ` · 附加 ${topup}` : '';
+  // Append topup only when the whole label still fits the whitelist
+  // length cap — slicing mid-segment would invalidate the reading.
+  const withTopup = (base: string) =>
+    base.length + topupSuffix.length <= 80 ? base + topupSuffix : base;
   // DEPLETED is a verdict, not a hint: it wins over a stale percent /
   // row label in the same payload (topup still shown alongside).
   if (/"(?:quotaStatus|quota_status|state|status)"\s*[:=]\s*"DEPLETED"/i.test(text)) {
-    return `已用尽${resetSuffix()}${topup ? ` · 附加 ${topup}` : ''}`.slice(0, 72);
+    return withTopup(`已用尽${resetSuffix()}`);
   }
   let used = num(/"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)"\s*[:=]\s*"?(-?[\d.]+)/i);
   const remainingPct = num(/"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)"\s*[:=]\s*"?(-?[\d.]+)/i);
@@ -155,9 +224,8 @@ export function parseQuotaPayload(text: string): string | null {
     // the only signal the payload carried.
     used = clampPct(used);
     const left = Math.round(100 - used);
-    let label = `剩余 ${left}%（已用 ${Math.round(used)}%）${resetSuffix()}`;
-    if (topup) label += ` · 附加 ${topup}`;
-    return label.slice(0, 72);
+    const label = `剩余 ${left}%（已用 ${Math.round(used)}%）${resetSuffix()}`;
+    return withTopup(label);
   }
 
   // Claude /api/organizations/{id}/usage: five_hour/seven_day windows
@@ -241,14 +309,18 @@ export function parseQuotaPayload(text: string): string | null {
 
   // No-percent verdicts (叠号 map_muse_subscription_value): a usage
   // object can carry only state/quotaStatus/row label.
-  const rowValue = text.match(/"usageRowValueLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim();
+  const rawRowValue = text.match(/"usageRowValueLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim();
+  // Row label is free text too: whitelist or it does not surface.
+  const rowValue = rawRowValue && isQuotaLabel(rawRowValue)
+    ? rawRowValue : undefined;
   if (/"state"\s*[:=]\s*"UNLIMITED"/i.test(text)) {
-    return `${rowValue || '无限额度'}${topup ? ` · 附加 ${topup}` : ''}`.slice(0, 72);
+    return withTopup(rowValue || '无限额度');
   }
-  if (rowValue) return `${rowValue}${resetSuffix()}${topup ? ` · 附加 ${topup}` : ''}`.slice(0, 72);
+  if (rowValue) return withTopup(`${rowValue}${resetSuffix()}`);
   if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"LOW"/i.test(text)) return '额度偏低';
   // topup-only signal still counts as a real quota reading
-  return topup ? `附加额度 ${topup}`.slice(0, 64) : null;
+  const topupOnly = topup ? `附加额度 ${topup}`.slice(0, 64) : null;
+  return topupOnly && isQuotaLabel(topupOnly) ? topupOnly : null;
 }
 
 // ------------------------------------------------------------ diagnostics
@@ -290,23 +362,74 @@ export function quotaReasonLabel(reason: QuotaReason | undefined): string {
 }
 
 /** Strict quota-label shape: anchored patterns only, so a chat
- *  preview containing the word 额度 can never pose as quota. */
+ *  preview containing the word 额度 can never pose as quota. Every
+ *  `·`-joined segment must be a quota reading, a reset time, or a
+ *  topup segment in one of the shapes the parsers/producers emit —
+ *  anything else (chat text, timestamps, sentences) is rejected.
+ *  Android twin: QuotaProbe.isQuotaLabel — keep the two in sync. */
 export function isQuotaLabel(label: string | undefined | null): boolean {
   if (!label) return false;
   const q = label.trim();
   if (!q || q.length > 80) return false;
-  return q.split(/\s*·\s*/).every((seg) =>
-    /^(已使用|已用|剩余|已用额度|剩余额度|额度已用|额度剩余)\s*\d+(?:\.\d+)?\s*%(（已用\s*\d+(?:\.\d+)?\s*%）)?$/.test(seg)
-    || /^剩余\s*\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?(\s*条)?$/.test(seg)
-    || /^剩余\s*\d+\s*条(\s*·.*)?$/.test(seg)
-    || /^(额度充足|额度不足|额度偏低|已用尽|无限额度|额度已用完)$/.test(seg)
-    || /^(\d{1,2}月\d{1,2}日|\d{1,2}:\d{2}|\d+\s*(天|小时|分钟)后|明天|今日|下周|下月).*重置.*$/.test(seg)
-    || /^重置(时间)?\s*[:：]?.*\d.*$/.test(seg)
-    || /^(基础|附加|加量包|Top-?up)\s*剩余.*\d.*$/i.test(seg)
-    // Hark billing windows: 今日剩余 70%（已用 3/10） — produced by
-    // the native/hook parsers but previously rejected here.
-    || /^(今日|额度池|每日|每周|每月)剩余\s*\d+(?:\.\d+)?\s*%(（已用\s*[\d.]+\/[\d.]+）)?$/.test(seg)
-    || /^剩余额度\s*[\d.]+$/.test(seg));
+  if (CHAT_LINE.test(q) || SENTENCE_PUNCT.test(q)) return false;
+  if (TIMESTAMP_PREFIX.test(q)) return false;
+  const NUM = String.raw`\d[\d,]*(?:\.\d+)?`;
+  const UNIT = String.raw`(?:次|条|点|积分|credits?|tokens?)`;
+  return q.split(/\s*·\s*/).every((seg) => {
+    if (!seg || seg.length > 48) return false;
+    return (
+      // 剩余/已用/用量 N%（已用 N%|a/b）, 剩余 12 次, 剩余 120 credits,
+      // bare 剩余 30 (Hark/topup counters), 剩余额度 30.
+      new RegExp(
+        `^(?:每周|每日|每月|本周|本月|今日|今天)?\\s*(?:限额|配额)?\\s*` +
+        `(?:已使用|已用|剩余|已用额度|剩余额度|额度已用|额度剩余|用量|使用量)` +
+        `\\s*${NUM}\\s*(?:%(?:（已用\\s*${NUM}\\s*(?:%|\\/\\s*${NUM})）)?|${UNIT})?$`
+      ).test(seg)
+      || new RegExp(`^剩余\\s*${NUM}\\s*\\/\\s*${NUM}(?:\\s*${UNIT})?$`).test(seg)
+      || new RegExp(`^(?:已用|用量)\\s*${NUM}\\s*\\/\\s*${NUM}$`).test(seg)
+      || new RegExp(
+        `^(?:剩余次数|可用次数|剩余条数)\\s*[:：]?\\s*${NUM}(?:\\s*${UNIT})?$`
+      ).test(seg)
+      || /^(额度充足|额度不足|额度偏低|已用尽|无限额度|额度无限|额度已用完|unlimited)$/i.test(seg)
+      // Reset segments: 12月17日 周三 09:00 重置 / 3 小时后重置 /
+      // 额度将在 3 小时后重置 / 明天重置 / 9:00 重置 / 重置时间：12月17日.
+      || /^(?:额度)?(?:将在|将于)?\s*约?\s*(?:\d{1,2}月\d{1,2}日(?:\s*周[一二三四五六日天])?(?:\s*\d{1,2}:\d{2})?|\d+\s*(?:天|小时|分钟)后|明天|明日|今日|今天|下周[一二三四五六日天]?|下月|周[一二三四五六日天])\s*(?:重置|恢复|刷新)$/.test(seg)
+      || /^\d{1,2}:\d{2}\s*(?:重置|恢复|刷新)$/.test(seg)
+      || /^(?:重置|恢复|刷新)(?:时间)?\s*[:：]?\s*(?:\d{1,2}月\d{1,2}日(?:\s*周[一二三四五六日天])?(?:\s*\d{1,2}:\d{2})?|\d{1,2}:\d{2}|\d+\s*(?:天|小时|分钟)后)$/.test(seg)
+      // English reset: Resets in 2 hours / Resets Thu 9:00 AM /
+      // Resets Dec 17 at 9:00 AM.
+      || /^resets?\s+(?:in\s+\d+\s*(?:minutes?|hours?|days?)|(?:on\s+)?(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*(?:\s+\d{1,2}:\d{2}\s*(?:am|pm)?)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}(?:\s+at\s+\d{1,2}:\d{2}\s*(?:am|pm)?)?)$/i.test(seg)
+      // Topup: 附加 剩余 5% / 附加 剩余 30/100 / 附加额度 剩余 12 /
+      // 附加 0% used (1B tokens left) / 附加 1B tokens left.
+      || new RegExp(
+        `^(?:基础|附加|加量包|top-?up)(?:额度)?\\s+(?:剩余\\s*)?[$¥€]?` +
+        `${NUM}[kKmMbB]?\\s*(?:%|\\/\\s*${NUM}|${UNIT})?` +
+        `(?:\\s*(?:used|left|remaining))?` +
+        `(?:\\s*\\(${NUM}[kKmMbB]?\\s*tokens?\\s+left\\))?$`,
+        'i'
+      ).test(seg)
+      // Hark billing windows: 今日剩余 70%（已用 3/10）.
+      || new RegExp(
+        `^(?:今日|额度池|每日|每周|每月)剩余\\s*${NUM}\\s*%` +
+        `(?:（已用\\s*${NUM}\\s*\\/\\s*${NUM}）)?$`
+      ).test(seg)
+      // English visible text: Weekly limit 40% used / Usage 80% /
+      // 40% used / Remaining 12 / 12 credits left.
+      || new RegExp(
+        `^(?:weekly|daily|monthly)?\\s*(?:limit|usage|quota)\\s*[:：]?\\s*${NUM}\\s*%\\s*(?:used|remaining|left)?$`,
+        'i'
+      ).test(seg)
+      || new RegExp(`^${NUM}\\s*%\\s*(?:used|remaining|left)$`, 'i').test(seg)
+      || new RegExp(
+        `^(?:remaining|left)\\s*[:：]?\\s*${NUM}(?:\\s*(?:credits?|tokens?|messages?))?$`,
+        'i'
+      ).test(seg)
+      || new RegExp(
+        `^${NUM}[kKmMbB]?\\s*(?:credits?|tokens?|messages?)\\s+(?:left|remaining)$`,
+        'i'
+      ).test(seg)
+    );
+  });
 }
 
 /** Subtitle text for an unknown quota, e.g. 额度未知·探针无信号. */
@@ -317,7 +440,8 @@ export function quotaUnknownText(reason: QuotaReason | undefined): string {
 /** Remaining percent from a quota label, or null when not a % reading.
  *  Handles 剩余 18%（已用 82%）, 已用 82%, 剩余 3/20, 已用尽. */
 export function quotaRemainingPercent(label: string | undefined | null): number | null {
-  if (!label) return null;
+  // Whitelist first: a chat preview mentioning 剩余 5% is not a reading.
+  if (!label || !isQuotaLabel(label)) return null;
   if (/已用尽|额度已用完|depleted/i.test(label)) return 0;
   const left = label.match(/剩余\s*(\d+(?:\.\d+)?)\s*%/);
   if (left) return Math.max(0, Math.min(100, Number(left[1])));
@@ -373,9 +497,13 @@ export function formatQuotaDiagnostics(input: {
 }): string {
   const diag = input.diag ?? null;
   const at = diag?.at || input.checkedAt || 0;
+  // Stored labels are free text (probe/import/sync): a mis-captured
+  // chat preview must never reach the copyable diagnostics either.
+  const label = isQuotaLabel(input.label) ? input.label!.trim() : null;
+  const reason = diag?.reason ?? input.reason;
   const lines = [
     `账号：${input.accountName}（${input.platformLabel}）`,
-    `额度：${input.label || quotaUnknownText(diag?.reason ?? input.reason)}`,
+    `额度：${label || quotaUnknownText(reason === 'ok' ? undefined : reason)}`,
     `上次检测：${at ? new Date(at).toLocaleString('zh-CN') : '尚未检测'}`,
   ];
   if (diag) {
@@ -395,12 +523,15 @@ export function formatQuotaDiagnostics(input: {
 
 export function parseQuotaProbe(r: QuotaProbeResult | null | undefined): string | null {
   if (!r) return null;
+  // Strict whitelist at the exit: only isQuotaLabel-valid labels may
+  // leave the probe. An invalid payload/line result does not shadow
+  // later signals — keep looking instead of returning chat text.
   for (const p of r.payloads ?? []) {
     const label = parseQuotaPayload(p);
-    if (label) return label;
+    if (label && isQuotaLabel(label)) return label.trim();
   }
   const fromLines = parseQuotaLabel(r.lines ?? []);
-  if (fromLines) return fromLines;
+  if (fromLines && isQuotaLabel(fromLines)) return fromLines;
   // Hook cache last: it may be minutes old, while the payloads above
   // were fetched by this very probe. (It used to enter via the generic
   // storage scan FIRST, shadowing a fresh Hark billing response.)
@@ -461,7 +592,7 @@ export function diagnoseQuotaProbe(
     endpointsTried,
     actionFound: probe?.diag?.actionFound,
   };
-  if (label) return { ...base, reason: 'ok' };
+  if (label && isQuotaLabel(label)) return { ...base, reason: 'ok' };
   // Redirected to a login page: that is a login verdict, not no_signal.
   if (probe?.diag?.loginRedirect) {
     return { ...base, reason: 'not_logged_in', detail: '接口跳转到登录页' };
@@ -529,7 +660,13 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
   const payloadSeen = new Set();
   const pushLine = (t) => {
     t = String(t || '').replace(/\\s+/g, ' ').trim();
-    if (t.length < 4 || t.length > 90 || seen.has(t)) return;
+    if (t.length < 4 || t.length > 56 || seen.has(t)) return;
+    // Chat transcript lines mention 额度 too ("9:37 用户消息：…额度
+    // 还是不行"); drop them here so they cannot fill the candidate
+    // cap, and again in parseQuotaLabel (the trust boundary).
+    if (/(用户消息|助手消息|系统消息|user message|assistant message)/i.test(t)) return;
+    if (/^\\d{1,2}:\\d{2}(?!\\s*(重置|reset\\b))/i.test(t)) return;
+    if (/[。！？；;]/.test(t)) return;
     if (!/\\d/.test(t)) return;
     if (!/(剩余|额度|用量|配额|限额|可用|已用|quota|usage|remaining|limit|resets?|重置|恢复|weekly|additional tokens|tokens? left|utilization)/i.test(t)) return;
     seen.add(t); if (out.lines.length < 80) out.lines.push(t);
@@ -688,6 +825,8 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
   } catch (e) {}
   // muse.ai: quota lives behind fetchSubscriptionAction (Settings>Usage).
   const MUSE_SIGNAL = /(percentUsed|quotaStatus|usageRowValueLabel|topup|resetsAt|"state"\\s*:\\s*"(UNLIMITED|ACTIVE|DEPLETED)")/;
+  // Turbopack in-page action call (409-proof; see turbopackQuota.ts).
+  ${TURBOPACK_QUOTA_SCRIPT}
   const tryMuseActions = async (ids) => {
     for (const id of ids.slice(0, 3)) {
       // Same shape as the native protocol call: POST / (not the
@@ -737,7 +876,10 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
       for (const txt of texts) {
         if (!txt) continue;
         const refs = [];
-        const re = /createServerReference\\(\\s*["']([a-f0-9]{40,64})["']([^)]{0,200})\\)/gi;
+        // Turbopack binding is (0, x.createServerReference)("id",
+        // ..., "fetchSubscriptionAction") — the ")(" form; the
+        // plain createServerReference("id" shape is the older one.
+        const re = /createServerReference\\)?\\(\\s*["']([a-f0-9]{32,64})["']([^)]{0,200})\\)/gi;
         let m;
         while ((m = re.exec(txt)) !== null) {
           refs.push({ id: m[1], at: m.index, tail: m[2] || '' });
@@ -768,7 +910,7 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
   try {
     if (/(^|\\.)muse\\.ai$/i.test(location.hostname)) {
       const validId = (id) => typeof id === 'string'
-        && /^[a-f0-9]{40,64}$/i.test(id);
+        && /^[a-f0-9]{32,64}$/i.test(id);
       let cached = (Array.isArray(window.__aiproQuotaActionIds)
         ? window.__aiproQuotaActionIds : []).filter(validId);
       if (cached.length === 0 && validId(window.__aiproQuotaActionId)) {
@@ -776,12 +918,29 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
       }
       const tried = new Set();
       let verified = null;
+      // Turbopack runtime first: the page's own action reference /
+      // callServer attaches the Next router state whose absence
+      // made raw Next-Action POSTs answer 409 "action not found".
+      // The result object arrives serialized as a JSON payload for
+      // the existing parsers.
+      const tpResult = await __aiproTurbopackQuota(KNOWN_ACTION_ID)
+        .catch(() => null);
+      if (tpResult && tpResult.text) {
+        out.diag.endpoints.push('turbopack-action:200');
+        out.diag.actionFound = true;
+        out.diag.actionCandidates = Math.max(out.diag.actionCandidates, 1);
+        scanJson(tpResult.text, true);
+        if (MUSE_SIGNAL.test(tpResult.text)) {
+          verified = validId(tpResult.actionId)
+            ? tpResult.actionId : KNOWN_ACTION_ID;
+        }
+      }
       // Cached/known id first; a failure invalidates the cache and
       // falls through to chunk discovery instead of trusting it
       // forever. Only a signal-bearing response re-caches an id.
       const firstIds = cached.length > 0 ? cached : [KNOWN_ACTION_ID];
       firstIds.forEach((id) => tried.add(id));
-      verified = await tryMuseActions(firstIds);
+      if (!verified) verified = await tryMuseActions(firstIds);
       if (!verified) {
         window.__aiproQuotaActionIds = [];
         window.__aiproQuotaActionId = undefined;
@@ -794,6 +953,7 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
         }
       }
       out.diag.actionFound = Boolean(verified)
+        || Boolean(tpResult && tpResult.text)
         || out.diag.actionCandidates > 0 || cached.length > 0;
       if (verified) {
         window.__aiproQuotaActionIds = [verified];

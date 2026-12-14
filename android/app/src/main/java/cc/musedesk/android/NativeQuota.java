@@ -44,11 +44,13 @@ import java.util.regex.Pattern;
  * cookies captured from the user's real browser, protocol clients
  * use the Cookie header directly, no WebView Google login.
  *
- *  - Muse: GET https://muse.ai/ HTML, first 12
+ *  - Muse: GET https://muse.ai/ HTML, up to 48
  *    /_next/static/*.js chunks, extract the fetchSubscriptionAction
- *    createServerReference id, POST https://muse.ai/ with
- *    next-action + accept: text/x-component +
- *    [{"includeAgreement":true}], parse RSC subscription.usage.
+ *    createServerReference id (Turbopack ")(" form included), POST
+ *    https://muse.ai/ with next-action + accept:
+ *    text/x-component + [{"includeAgreement":true}] — retrying a
+ *    409 once with Next-Router-State-Tree/RSC headers — parse RSC
+ *    subscription.usage.
  *  - Hark: GET https://app.hark.com/api/auth/get-session, then
  *    GET /api/billing/summary (daily/pool used+limit, resets).
  *
@@ -84,6 +86,26 @@ final class NativeQuota {
      */
     static final String DEFAULT_MUSE_SUB_ACTION_ID =
             "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
+
+    /**
+     * Homepage chunks scanned for the subscription action id. Was
+     * 12; the settings chunk can sit beyond the first 12 (desktop
+     * diagnostic: 12 chunks 200, action not found), so scan all
+     * homepage chunks up to 48, batched, stopping at the first
+     * batch that yields an id. Desktop parity.
+     */
+    static final int MAX_HOME_CHUNKS = 48;
+
+    /**
+     * App Router state tree for the root page (URL-encoded flight
+     * router state), as the Next client sends it on server-action
+     * POSTs. A raw next-action POST without it answers 409
+     * "action not found"; the 409 retry carries this plus RSC: 1.
+     */
+    static final String NEXT_ROUTER_STATE_TREE =
+            "%5B%22%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C"
+            + "%7B%7D%5D%7D%2Cnull%2Cnull%2Ctrue%5D";
+
     private static volatile String discoveredActionId;
 
     static String cachedActionId() { return discoveredActionId; }
@@ -138,6 +160,22 @@ final class NativeQuota {
         h.put("sec-fetch-site", "same-origin");
         h.put("sec-fetch-mode", "cors");
         h.put("sec-fetch-dest", "empty");
+        return h;
+    }
+
+    /** Headers for the Muse subscription server-action POST;
+     *  routerState adds the Next-Router-State-Tree/RSC variant
+     *  used by the 409 retry. Desktop parity. */
+    static Map<String, String> museActionHeaders(
+            String actionId, boolean routerState) {
+        Map<String, String> h = museHeaders();
+        h.put("Accept", "text/x-component");
+        h.put("Content-Type", "text/plain;charset=UTF-8");
+        h.put("next-action", actionId);
+        if (routerState) {
+            h.put("Next-Router-State-Tree", NEXT_ROUTER_STATE_TREE);
+            h.put("RSC", "1");
+        }
         return h;
     }
 
@@ -274,9 +312,24 @@ final class NativeQuota {
             "/_next/static/[^\\s\"'<>\\\\]+?\\.js(?![\\w.-])"
                     + "(?:\\?[^\\s\"'<>\\\\]*)?");
     private static final Pattern ACTION_ID_RE =
-            Pattern.compile("^[a-f0-9]{40,64}$", Pattern.CASE_INSENSITIVE);
+            Pattern.compile("^[a-f0-9]{32,64}$", Pattern.CASE_INSENSITIVE);
     private static final Pattern CREATE_REF_RE = Pattern.compile(
-            "createServerReference\\(\\s*[\"']([a-f0-9]{40,64})[\"']",
+            "createServerReference\\)?\\(\\s*[\"']([a-f0-9]{32,64})[\"']",
+            Pattern.CASE_INSENSITIVE);
+    // Exact Turbopack binding (叠号 latest): (0, x.createServerReference)
+    // ("id", callServer, ..., "fetchSubscriptionAction") — note ")(".
+    private static final Pattern EXACT_ACTION_RE = Pattern.compile(
+            "createServerReference\\)\\(\"([0-9a-f]{32,64})\"[^)]*"
+                    + "\"fetchSubscriptionAction\"\\)",
+            Pattern.CASE_INSENSITIVE);
+    // Name argument closing a createServerReference call:
+    // ...,"someAction") — used to reject other actions' ids.
+    private static final Pattern ACTION_NAME_ARG_RE = Pattern.compile(
+            "[\"']([A-Za-z_$][A-Za-z0-9_$]*)[\"']\\s*\\)");
+    private static final Pattern LOOSE_ACTION_RE = Pattern.compile(
+            "createServerReference\\s*\\)\\s*\\(\\s*[\"']"
+                    + "([0-9a-f]{32,64})[\"'][^;]{0,300}?"
+                    + "[\"']fetchSubscriptionAction[\"']\\s*\\)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern HEX_RE =
             Pattern.compile("\\b([a-f0-9]{40,64})\\b", Pattern.CASE_INSENSITIVE);
@@ -311,6 +364,25 @@ final class NativeQuota {
      * window; never another action's id from elsewhere in the chunk.
      */
     static String extractFetchSubscriptionActionId(List<String> chunkTexts) {
+        // Pass 0 — exact Turbopack ")(" binding with the action name
+        // as the call's own argument (certain binding). The 220-char
+        // window below only looks before the FIRST name occurrence,
+        // often an import/usage site rather than the definition.
+        if (chunkTexts != null) {
+            for (String text : chunkTexts) {
+                if (text == null
+                        || !text.contains("fetchSubscriptionAction")) {
+                    continue;
+                }
+                Matcher m = EXACT_ACTION_RE.matcher(text);
+                if (!m.find()) {
+                    m = LOOSE_ACTION_RE.matcher(text);
+                    if (!m.find()) continue;
+                }
+                String id = m.group(1);
+                if (!id.matches("(.)\\1+")) return id;
+            }
+        }
         // 叠号 extract_muse_sub_action_id_from_script: the id sits in
         // createServerReference("<id>") within 220 chars BEFORE the
         // fetchSubscriptionAction name. Try that exact shape first.
@@ -324,6 +396,18 @@ final class NativeQuota {
                 int ref = slice.lastIndexOf("createServerReference");
                 if (ref < 0) continue;
                 String[] parts = slice.substring(ref).split("\"");
+                // Guard: a reference bound to a DIFFERENT action
+                // name (...,"otherAction");fetchSubscriptionAction)
+                // is not ours. Quoted strings sit at odd indices;
+                // the last one is the name argument when present.
+                if (parts.length >= 5) {
+                    String lastQuoted = parts[parts.length - 2];
+                    if (!"fetchSubscriptionAction".equals(lastQuoted)
+                            && lastQuoted.matches(
+                                    "[A-Za-z_$][A-Za-z0-9_$]*")) {
+                        continue;
+                    }
+                }
                 for (int i = parts.length - 1; i >= 0; i--) {
                     String p = parts[i];
                     if (p.length() >= 32 && p.length() <= 64
@@ -341,6 +425,7 @@ final class NativeQuota {
                 continue;
             }
             int idx = text.indexOf("fetchSubscriptionAction");
+            Set<String> otherActionIds = new HashSet<>();
             int guard = 0;
             while (idx >= 0 && guard < 16) {
                 guard++;
@@ -350,6 +435,16 @@ final class NativeQuota {
                 int nameAt = idx - start;
                 Matcher m = CREATE_REF_RE.matcher(win);
                 while (m.find()) {
+                    // A reference bound to a different action name
+                    // is never ours, however close it sits.
+                    String tail = win.substring(m.end(),
+                            Math.min(win.length(), m.end() + 240));
+                    Matcher nameArg = ACTION_NAME_ARG_RE.matcher(tail);
+                    if (nameArg.find() && !"fetchSubscriptionAction"
+                            .equals(nameArg.group(1))) {
+                        otherActionIds.add(m.group(1));
+                        continue;
+                    }
                     long score = Math.abs(m.start() - nameAt);
                     if (ACTION_ID_RE.matcher(m.group(1)).matches()
                             && score < bestScore) {
@@ -360,6 +455,7 @@ final class NativeQuota {
                 if (best == null) {
                     Matcher h = HEX_RE.matcher(win);
                     while (h.find()) {
+                        if (otherActionIds.contains(h.group(1))) continue;
                         long score = 100_000L + Math.abs(h.start() - nameAt);
                         if (score < bestScore) {
                             best = h.group(1);
@@ -491,6 +587,9 @@ final class NativeQuota {
             // already checked; any non-empty value is the row label.
             if (subLabel.find()) rowValue = subLabel.group(1).trim();
         }
+        // Row label is free text: whitelist or it does not surface
+        // (a stray string must not pose as quota).
+        if (!QuotaProbe.isQuotaLabel(rowValue)) rowValue = "";
         Matcher subtitleM = STATUS_SUBTITLE_RE.matcher(labelScope);
         String subtitle = subtitleM.find()
                 ? subtitleM.group(1).trim() : "";
@@ -530,13 +629,16 @@ final class NativeQuota {
                 } catch (Exception ignored) { }
             }
         }
+        // topupLabel is free text: append only when the segment
+        // passes the strict whitelist, so it can neither pose as
+        // quota nor poison a real percent reading into rejection.
+        String topupSuffix = topup != null && !topup.trim().isEmpty()
+                && QuotaProbe.isQuotaLabel("附加 " + topup.trim())
+                ? " · 附加 " + topup.trim() : "";
         if (unlimited) {
-            StringBuilder sb = new StringBuilder(
-                    rowValue.isEmpty() ? "无限额度" : rowValue);
-            if (topup != null && !topup.trim().isEmpty()) {
-                sb.append(" · 附加 ").append(topup.trim());
-            }
-            return trimLabel(sb.toString(), 72);
+            String base = rowValue.isEmpty() ? "无限额度" : rowValue;
+            return base.length() + topupSuffix.length() <= 80
+                    ? base + topupSuffix : base;
         }
         if (m.find()) {
             double used;
@@ -554,13 +656,17 @@ final class NativeQuota {
             Matcher r = RESET_RE.matcher(text);
             String reset = r.find() ? fmtReset(r.group(1).trim()) : "";
             if (!reset.isEmpty()) sb.append(" · ").append(reset);
-            else if (!subtitle.isEmpty() && subtitle.length() <= 40) {
+            else if (!subtitle.isEmpty() && subtitle.length() <= 40
+                    && QuotaProbe.isQuotaLabel(
+                            sb + " · " + subtitle)) {
+                // statusSubtitle is free text: append only when the
+                // combined label still passes the whitelist.
                 sb.append(" · ").append(subtitle);
             }
-            if (topup != null && !topup.trim().isEmpty()) {
-                sb.append(" · 附加 ").append(topup.trim());
+            if (sb.length() + topupSuffix.length() <= 80) {
+                sb.append(topupSuffix);
             }
-            return trimLabel(sb.toString(), 72);
+            return sb.toString();
         }
         if (!rowValue.isEmpty()) {
             StringBuilder sb = new StringBuilder(rowValue);
@@ -569,10 +675,10 @@ final class NativeQuota {
                 String reset = fmtReset(r.group(1).trim());
                 if (!reset.isEmpty()) sb.append(" · ").append(reset);
             }
-            if (topup != null && !topup.trim().isEmpty()) {
-                sb.append(" · 附加 ").append(topup.trim());
+            if (sb.length() + topupSuffix.length() <= 80) {
+                sb.append(topupSuffix);
             }
-            return trimLabel(sb.toString(), 72);
+            return sb.toString();
         }
         if ("DEPLETED".equals(quotaStatus)
                 || "DEPLETED".equals(stateValue)) return "已用尽";
@@ -582,8 +688,9 @@ final class NativeQuota {
         // state but no percent/label still means quota is fine;
         // returning "" here showed 额度未知 for healthy accounts.
         if (!stateValue.isEmpty()) return "额度充足";
-        return topup != null && !topup.trim().isEmpty()
-                ? trimLabel("附加额度 " + topup.trim(), 64) : "";
+        String topupOnly = topup != null && !topup.trim().isEmpty()
+                ? "附加额度 " + topup.trim() : "";
+        return QuotaProbe.isQuotaLabel(topupOnly) ? topupOnly : "";
     }
 
     // ------------------------------------------------------------ Hark
@@ -1569,7 +1676,35 @@ final class NativeQuota {
         }
         out.detail = out.detail + " · Cookie "
                 + cookieCount(cookieHeader) + " 个";
+        compressEndpoints(out.endpoints);
         return out;
+    }
+
+    /** Collapse consecutive duplicate diag entries (48 chunk
+     *  fetches) into {@code path:200x48} so the auth/action
+     *  verdicts stay visible. Desktop parity. */
+    static void compressEndpoints(List<String> endpoints) {
+        if (endpoints == null) return;
+        synchronized (endpoints) {
+            List<String> out = new ArrayList<>();
+            for (String entry : endpoints) {
+                int last = out.size() - 1;
+                String prev = last >= 0 ? out.get(last) : null;
+                if (entry.equals(prev)) {
+                    out.set(last, entry + "x2");
+                } else if (prev != null && prev.startsWith(entry + "x")
+                        && prev.substring(entry.length() + 1)
+                                .matches("\\d+")) {
+                    int count = Integer.parseInt(
+                            prev.substring(entry.length() + 1));
+                    out.set(last, entry + "x" + (count + 1));
+                } else {
+                    out.add(entry);
+                }
+            }
+            endpoints.clear();
+            endpoints.addAll(out);
+        }
     }
 
     private static void fetchHark(Result out, String cookie, String ua,
@@ -1603,17 +1738,23 @@ final class NativeQuota {
 
     /** POST the subscription server action (叠号 post_muse_sub_action).
      *  Records out.actionStatus; 403/404/405 mean stale action id or
-     *  WAF and fall through to chunk discovery in fetchMuse. */
+     *  WAF and fall through to chunk discovery in fetchMuse. A 409
+     *  ("action not found": raw POST missing Next router state) is
+     *  retried once with Next-Router-State-Tree/RSC headers before
+     *  the id is treated as stale. Desktop parity. */
     private static String postMuseSubAction(Result out, String cookie,
                                             String ua, String actionId,
                                             ProxyConfig proxy) {
-        Map<String, String> headers = museHeaders();
-        headers.put("Accept", "text/x-component");
-        headers.put("Content-Type", "text/plain;charset=UTF-8");
-        headers.put("next-action", actionId);
         Response res = request(out, originFor("muse") + "/", "POST",
-                cookie, ua, headers, "[{\"includeAgreement\":true}]",
+                cookie, ua, museActionHeaders(actionId, false),
+                "[{\"includeAgreement\":true}]",
                 "next-action", proxy);
+        if (res.status == 409) {
+            res = request(out, originFor("muse") + "/", "POST",
+                    cookie, ua, museActionHeaders(actionId, true),
+                    "[{\"includeAgreement\":true}]",
+                    "next-action-router", proxy);
+        }
         out.actionStatus = res.status;
         if (isUnauth(res.status)) {
             out.unauthenticated = true;
@@ -1667,11 +1808,12 @@ final class NativeQuota {
             return;
         }
         List<String> chunks =
-                extractNextStaticChunks(home.text, origin, 12);
+                extractNextStaticChunks(home.text, origin,
+                        MAX_HOME_CHUNKS);
         List<String> texts = new ArrayList<>();
         String freshId = null;
         // Parallel batches of 6 (desktop parity): serial discovery
-        // was 12 x (connect+read timeout) worst case. Order of
+        // was chunks x (connect+read timeout) worst case. Order of
         // texts preserved; stop after the batch that yields an id.
         for (int i = 0; i < chunks.size() && freshId == null; i += 6) {
             List<String> batch = chunks.subList(

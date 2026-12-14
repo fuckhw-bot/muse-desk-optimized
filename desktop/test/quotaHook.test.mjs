@@ -218,3 +218,239 @@ test('probe ignores stale (>24h) hook cache', async () => {
   assert.equal(out.hookLabel, undefined);
   assert.equal(parseQuotaProbe(out), null);
 });
+
+// ---- Turbopack in-page quota (409 fix) ----
+// Minimal fake of the Next/Turbopack runtime contract our script
+// relies on: TURBOPACK chunk registrations [script, id, factory],
+// push() registering factories and instantiating runtimeModuleIds,
+// ctx.i/ctx.A/ctx.c/ctx.s/ctx.v per module.
+function fakeTurbopack(entries) {
+  const factories = new Map();
+  const cache = {};
+  function instantiate(id) {
+    const key = String(id);
+    if (cache[key]) return cache[key].namespaceObject || cache[key].exports;
+    const factory = factories.get(key);
+    if (!factory) throw new Error('no factory ' + id);
+    const mod = { id, exports: {}, namespaceObject: undefined };
+    cache[key] = mod;
+    const ctx = {
+      c: cache,
+      i: (target) => instantiate(target),
+      A: async (target) => {
+        const ns = instantiate(target);
+        return typeof ns === 'function'
+          ? ns((t) => instantiate(t)) : ns;
+      },
+      s(bindings) {
+        for (let i = 0; i < bindings.length;) {
+          const name = bindings[i];
+          if (bindings[i + 1] === 0) {
+            mod.exports[name] = bindings[i + 2];
+            i += 3;
+          } else {
+            const getter = bindings[i + 1];
+            Object.defineProperty(mod.exports, name,
+              { get: getter, enumerable: true });
+            i += typeof bindings[i + 2] === 'function' ? 3 : 2;
+          }
+        }
+        mod.namespaceObject = mod.exports;
+      },
+      v(value) { mod.exports = value; mod.namespaceObject = value; },
+    };
+    factory(ctx, mod, mod.exports);
+    return mod.namespaceObject || mod.exports;
+  }
+  function register(entry) {
+    if (!Array.isArray(entry)) return;
+    let pending = [];
+    for (const item of entry.slice(1)) {
+      if (Array.isArray(item)) {
+        register([null, ...item]);
+        pending = [];
+      } else if (typeof item === 'function') {
+        pending.forEach((id) => factories.set(String(id), item));
+        pending = [];
+      } else if (item && typeof item === 'object') {
+        if (Array.isArray(item.runtimeModuleIds)) {
+          item.runtimeModuleIds.forEach((id) => instantiate(id));
+        } else {
+          Object.keys(item).forEach((k) => {
+            if (typeof item[k] === 'function') factories.set(k, item[k]);
+          });
+        }
+        pending = [];
+      } else {
+        pending.push(item);
+      }
+    }
+  }
+  const chunks = [];
+  entries.forEach((entry) => { chunks.push(entry); register(entry); });
+  chunks.push = (entry) => {
+    Array.prototype.push.call(chunks, entry);
+    register(entry);
+    return chunks.length;
+  };
+  return { chunks, cache, instantiate };
+}
+
+const TP_ACTION_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+function subModuleEntry(holder, percentUsed) {
+  return [null, 4242, (ctx) => {
+    var callServer = function () {};
+    var findSourceMapURL = function () {};
+    var createServerReference = function (id) {
+      return async function (args) {
+        holder.subArgs = args;
+        holder.subId = id;
+        return { subscription: { usage: {
+          percentUsed, state: 'ACTIVE',
+          resetsAt: '2026-12-20T00:00:00Z',
+        } } };
+      };
+    };
+    var fetchSubscriptionAction = (0, createServerReference)("a1b2c3d4e5f60718293a4b5c6d7e8f90", callServer, void 0, findSourceMapURL, "fetchSubscriptionAction");
+    ctx.s(["fetchSubscriptionAction", 0, fetchSubscriptionAction]);
+  }];
+}
+
+function turbopackHookPage(runtime, fetchImpl) {
+  const store = {};
+  const sandbox = {
+    console, setTimeout, clearTimeout,
+    location: { hostname: 'muse.ai', pathname: '/' },
+    document: { currentScript: null },
+    TURBOPACK: runtime.chunks,
+    localStorage: {
+      getItem: (k) => store[k] ?? null,
+      setItem: (k, v) => { store[k] = v; },
+    },
+    fetch: fetchImpl,
+    XMLHttpRequest: function XMLHttpRequest() {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.XMLHttpRequest.prototype.open = function () {};
+  sandbox.XMLHttpRequest.prototype.send = function () {};
+  vm.createContext(sandbox);
+  vm.runInContext(QUOTA_HOOK_SCRIPT, sandbox);
+  return { sandbox, store };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('hook trigger: Turbopack tp.i action call, no raw POST', async () => {
+  const holder = {};
+  const runtime = fakeTurbopack([subModuleEntry(holder, 25)]);
+  let fetches = 0;
+  const { sandbox } = turbopackHookPage(runtime, () => {
+    fetches += 1;
+    return Promise.resolve({
+      ok: false, status: 409,
+      headers: { get: () => 'text/x-component' },
+      clone() { return this; }, text: () => Promise.resolve(''),
+    });
+  });
+  assert.equal(sandbox.__aiproTriggerQuota(true), true);
+  await sleep(80);
+  assert.equal(fetches, 0);
+  assert.equal(JSON.stringify(holder.subArgs), '{"includeAgreement":true}');
+  assert.equal(holder.subId, TP_ACTION_ID);
+  assert.match(sandbox.__aiproCachedQuota.label, /^剩余 75%（已用 25%）/);
+  assert.equal(sandbox.__aiproQuotaActionId, TP_ACTION_ID);
+  assert.equal(isQuotaLabel(sandbox.__aiproCachedQuota.label), true);
+});
+
+test('hook trigger: preloadHatchSettingsData loads settings chunk', async () => {
+  const holder = {};
+  const preloadEntry = [null, 777, (ctx) => {
+    var preloadHatchSettingsData = async function () {
+      holder.preloaded = true;
+      holder.runtime.chunks.push(subModuleEntry(holder, 60));
+    };
+    ctx.s(["preloadHatchSettingsData", 0, preloadHatchSettingsData]);
+  }];
+  const runtime = fakeTurbopack([preloadEntry]);
+  holder.runtime = runtime;
+  let fetches = 0;
+  const { sandbox } = turbopackHookPage(runtime, () => {
+    fetches += 1;
+    return Promise.resolve({
+      ok: false, status: 409,
+      headers: { get: () => 'text/x-component' },
+      clone() { return this; }, text: () => Promise.resolve(''),
+    });
+  });
+  sandbox.__aiproTriggerQuota(true);
+  await sleep(80);
+  assert.equal(holder.preloaded, true);
+  assert.equal(fetches, 0);
+  assert.match(sandbox.__aiproCachedQuota.label, /^剩余 40%（已用 60%）/);
+});
+
+test('hook trigger: callServer from tp.c when no action module', async () => {
+  const holder = {};
+  const routerEntry = [null, 555, (ctx) => {
+    var callServer = async function (aid, args) {
+      holder.call = [aid, args];
+      return { subscription: { usage: { percentUsed: 80 } } };
+    };
+    ctx.s(["callServer", 0, callServer]);
+  }];
+  const runtime = fakeTurbopack([routerEntry]);
+  runtime.instantiate(555); // router module already live in tp.c
+  let fetches = 0;
+  const { sandbox } = turbopackHookPage(runtime, () => {
+    fetches += 1;
+    return Promise.resolve({
+      ok: false, status: 409,
+      headers: { get: () => 'text/x-component' },
+      clone() { return this; }, text: () => Promise.resolve(''),
+    });
+  });
+  sandbox.__aiproTriggerQuota(true);
+  await sleep(80);
+  assert.equal(fetches, 0);
+  assert.equal(JSON.stringify(holder.call[1]), '[{"includeAgreement":true}]');
+  assert.match(holder.call[0], /^[0-9a-f]{32,64}$/);
+  assert.match(sandbox.__aiproCachedQuota.label, /^剩余 20%（已用 80%）/);
+});
+
+test('probe: Turbopack result object serialized to payload label', async () => {
+  const holder = {};
+  const runtime = fakeTurbopack([subModuleEntry(holder, 10)]);
+  const fetchCalls = [];
+  const sandbox = {
+    console, setTimeout, clearTimeout, AbortController, URL,
+    location: { hostname: 'muse.ai', origin: 'https://muse.ai', pathname: '/' },
+    document: {
+      body: { innerText: 'hello' },
+      querySelectorAll: () => [],
+      currentScript: null,
+    },
+    performance: { getEntriesByType: () => [] },
+    TURBOPACK: runtime.chunks,
+    localStorage: { length: 0, key: () => null, getItem: () => null },
+    sessionStorage: { length: 0, key: () => null, getItem: () => null },
+    fetch: (url, init) => {
+      fetchCalls.push({ url, init });
+      return Promise.resolve({
+        ok: false, status: 409, url: 'https://muse.ai/',
+        text: () => Promise.resolve('action not found'),
+      });
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  const out = await vm.runInContext(QUOTA_PROBE_SCRIPT, sandbox);
+  assert.match(parseQuotaProbe(out), /^剩余 90%（已用 10%）/);
+  assert.ok(out.diag.endpoints.includes('turbopack-action:200'));
+  assert.equal(out.diag.actionFound, true);
+  // No raw next-action POST was needed.
+  assert.equal(fetchCalls.some(
+    (c) => c.init?.headers?.['Next-Action']), false);
+  assert.equal(JSON.stringify(holder.subArgs), '{"includeAgreement":true}');
+});

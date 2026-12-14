@@ -24,7 +24,7 @@ import { assignProxiesRoundRobin, parseProxyList } from '../lib/parsers';
 import { parseSyncStatus } from '../lib/syncPayload';
 import { useModalA11y } from '../lib/useModalA11y';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
-import { formatQuotaDiagnostics, quotaReasonLabel } from '../lib/quota';
+import { formatQuotaDiagnostics, isQuotaLabel, quotaReasonLabel } from '../lib/quota';
 import { accountHealth, summarizeHealth } from '../lib/health';
 import type { Account, AccountRuntimeState, AppSettings, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
 
@@ -1389,7 +1389,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ) : accounts.map((acct) => {
               const rt = runtime[acct.id];
               const diag = rt?.quotaDiag;
-              const label = rt?.quotaLabel ?? acct.quotaLabel;
+              const rawLabel = rt?.quotaLabel ?? acct.quotaLabel;
+              // Stored label is free text: never render a mis-captured
+              // chat preview as quota (Sidebar already filters).
+              const label = isQuotaLabel(rawLabel) ? rawLabel : undefined;
               const reason = diag?.reason ?? acct.quotaUnknownReason;
               const at = diag?.at || acct.quotaCheckedAt;
               const health = accountHealth(acct, rt);
@@ -1405,7 +1408,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <p className="text-[12px] leading-relaxed text-[var(--wf-secondary)] mt-0.5 break-all">
                       {label
                         ? label
-                        : `额度未知·${quotaReasonLabel(reason)}`}
+                        : `额度未知·${quotaReasonLabel(reason === 'ok' ? undefined : reason)}`}
                       {at ? ` · 上次检测 ${new Date(at).toLocaleString('zh-CN')}` : ' · 尚未检测'}
                       {diag?.source ? ` · 来源 ${diag.source === 'native' ? '原生接口' : '页面探针'}` : ''}
                       {diag ? ` · payload ${diag.payloadCount} / 文本行 ${diag.lineCount}` : ''}

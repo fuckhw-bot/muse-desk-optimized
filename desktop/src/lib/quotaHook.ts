@@ -9,7 +9,13 @@
  * quota probe reads. Also exposes __aiproTriggerQuota() which
  * replays the page's own subscription action / billing fetch.
  * Android twin: QuotaHook.java — keep the two scripts in sync.
+ *
+ * Muse trigger order: the page's own Turbopack runtime first
+ * (turbopackQuota.ts — a raw Next-Action POST now answers 409
+ * "action not found" without Next router state), raw POST only as
+ * the last fallback.
  */
+import { TURBOPACK_QUOTA_SCRIPT } from './turbopackQuota.ts';
 export const QUOTA_HOOK_SCRIPT = `(function(){try{
 var host=(location.hostname||'').toLowerCase();
 var isMuse=/(^|\\.)muse\\.ai$/.test(host);
@@ -142,7 +148,7 @@ var m=scope.match(new RegExp('"'+name+'"\\\\s*:\\\\s*"?([^",}\\\\]]+)','i'));
 return m?m[1].trim():'';}
 function scanText(text){
 if(!text||text.length>600000)return null;
-if(!/(percentUsed|quotaStatus|usageRowValueLabel|topupLabel|topupRowValueLabel|"daily"|"pool"|remainingCredits)/.test(text))return null;
+if(!/(percentUsed|quotaStatus|usageRowValueLabel|topupLabel|topupRowValueLabel|topupBalance|"subscription"|"daily"|"pool"|remainingCredits)/.test(text))return null;
 try{var root=JSON.parse(text);var r=scanJson(root);if(r)return r;}catch(e){}
 var sub=extractObj(text,'subscription');
 var scope=sub?extractObj(sub,'usage'):null;
@@ -199,6 +205,8 @@ if(/event-stream/.test(ct))return;
 if(x.responseText&&x.responseText.length<=600000)
 window.__aiproScanQuota(x.responseText);}catch(e){}});}
 return os.apply(this,arguments);};
+// ---- Turbopack in-page action call (409-proof; see turbopackQuota.ts) ----
+${TURBOPACK_QUOTA_SCRIPT}
 // ---- trigger the page's own quota fetch ----
 var lastTrigger=0;
 window.__aiproTriggerQuota=function(force){
@@ -214,13 +222,24 @@ headers:{'Accept':'application/json'}})
 .then(function(t){if(t)window.__aiproScanQuota(t);}).catch(function(){});
 return true;}
 var actionId=window.__aiproQuotaActionId||'40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
+var rawPost=function(){
 fetch('/',{method:'POST',credentials:'include',
 headers:{'Next-Action':actionId,'Accept':'text/x-component',
 'Content-Type':'text/plain;charset=UTF-8'},
 body:'[{"includeAgreement":true}]'})
 .then(function(r){return r.ok?r.text():'';})
 .then(function(t){if(t&&window.__aiproScanQuota(t))
-window.__aiproQuotaActionId=actionId;}).catch(function(){});
+window.__aiproQuotaActionId=actionId;}).catch(function(){});};
+// Turbopack path first: the page's own action reference / callServer
+// attaches the Next router state whose absence made the raw POST
+// answer 409. The result object is serialized and handed to the
+// same scan/parser as a network response.
+__aiproTurbopackQuota(actionId).then(function(r){
+if(r&&r.text&&window.__aiproScanQuota(r.text)){
+if(r.actionId)window.__aiproQuotaActionId=r.actionId;
+return;}
+rawPost();
+}).catch(function(){rawPost();});
 return true;
 }catch(e){return false;}};
 // Cached reading first (instant list update), then one delayed

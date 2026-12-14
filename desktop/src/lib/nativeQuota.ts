@@ -9,13 +9,16 @@
  * the Cookie header directly. We adopt the same shape here, with
  * original code:
  *
- *  - Muse: GET https://muse.ai/ HTML, take the first 12
+ *  - Muse: GET https://muse.ai/ HTML, take up to 48
  *    /_next/static/*.js chunks, extract the fetchSubscriptionAction
- *    server-action id (the createServerReference id bound near that
- *    name), then POST https://muse.ai/ with header
- *    `next-action: <id>`, `accept: text/x-component` and body
- *    `[{"includeAgreement":true}]`; parse the React Flight (RSC)
- *    lines for subscription.usage percentUsed / resetsAt / topup.
+ *    server-action id (the createServerReference id bound to that
+ *    name, Turbopack ")(" form included), then POST
+ *    https://muse.ai/ with header `next-action: <id>`,
+ *    `accept: text/x-component` and body
+ *    `[{"includeAgreement":true}]` — retrying a 409 once with the
+ *    Next-Router-State-Tree/RSC headers the App Router sends;
+ *    parse the React Flight (RSC) lines for subscription.usage
+ *    percentUsed / resetsAt / topup.
  *  - Hark: GET https://app.hark.com/api/auth/get-session (login
  *    check), then GET /api/billing/summary (daily/pool used+limit,
  *    dailyResetsAt/poolResetsAt).
@@ -29,7 +32,11 @@
  * cookie values, tokens, query strings, or payload content.
  */
 
-import { DEFAULT_MUSE_SUB_ACTION_ID, parseQuotaPayload } from './quota.ts';
+import {
+  DEFAULT_MUSE_SUB_ACTION_ID,
+  isQuotaLabel,
+  parseQuotaPayload,
+} from './quota.ts';
 import { QUOTA_REQUEST_HEADER } from './userAgent.ts';
 
 export { DEFAULT_MUSE_SUB_ACTION_ID };
@@ -66,6 +73,15 @@ export const NATIVE_QUOTA_UA =
   '(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 
 /**
+ * Homepage chunks scanned for the subscription action id. Was 12;
+ * the Windows diagnostic (auth 200, next-action 409, home 200,
+ * 12 chunks 200, action not found) showed the settings chunk can
+ * sit beyond the first 12, so scan all homepage chunks up to 48
+ * (batched, stopping at the first batch that yields an id).
+ */
+export const NATIVE_QUOTA_MAX_CHUNKS = 48;
+
+/**
  * Discovered action id cache. Verified only: an id is stored after
  * a signal-bearing response, and invalidated as soon as a POST with
  * it fails — a stale/poisoned id must never suppress discovery (or
@@ -90,6 +106,32 @@ export function museHeaders(): Record<string, string> {
     'sec-fetch-site': 'same-origin',
     'sec-fetch-mode': 'cors',
     'sec-fetch-dest': 'empty',
+  };
+}
+
+/**
+ * App Router state tree for the root page, as the Next client
+ * sends it on server-action POSTs (URL-encoded flight router
+ * state). A raw `next-action` POST without it now answers 409
+ * "action not found"; the 409 retry carries this plus `RSC: 1`.
+ */
+export const NEXT_ROUTER_STATE_TREE = encodeURIComponent(JSON.stringify(
+  ['', { children: ['__PAGE__', {}] }, null, null, true]
+));
+
+/** Headers for the Muse subscription server-action POST. */
+export function museActionHeaders(
+  actionId: string,
+  routerState = false
+): Record<string, string> {
+  return {
+    ...museHeaders(),
+    Accept: 'text/x-component',
+    'Content-Type': 'text/plain;charset=UTF-8',
+    'next-action': actionId,
+    ...(routerState
+      ? { 'Next-Router-State-Tree': NEXT_ROUTER_STATE_TREE, RSC: '1' }
+      : {}),
   };
 }
 
@@ -225,7 +267,7 @@ export function buildEntryCookieHeader(
 export function extractNextStaticChunks(
   html: string,
   baseUrl: string,
-  limit = 12
+  limit = NATIVE_QUOTA_MAX_CHUNKS
 ): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -260,7 +302,7 @@ export function extractNextStaticChunks(
   return out;
 }
 
-const ACTION_ID_RE = /^[a-f0-9]{40,64}$/i;
+const ACTION_ID_RE = /^[a-f0-9]{32,64}$/i;
 
 /**
  * Extract the fetchSubscriptionAction server-action id from chunk
@@ -276,6 +318,22 @@ export function extractFetchSubscriptionActionId(
   chunkTexts: string[]
 ): string | null {
   const NAME = 'fetchSubscriptionAction';
+  // Pass 0 — exact Turbopack binding (叠号 latest): the reference
+  // factory is invoked as (0, x.createServerReference)("id",
+  // callServer, ..., "fetchSubscriptionAction"). The ")(" form
+  // matched neither pass below, and pass 1 only looks before the
+  // FIRST name occurrence (often an import/usage site, not the
+  // definition), so discovery reported "action not found" while
+  // the id sat in a later chunk. Exact name argument = certain.
+  const exactRe =
+    /createServerReference\)\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\)/i;
+  const looseRe =
+    /createServerReference\s*\)\s*\(\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\s*\)/i;
+  for (const text of chunkTexts ?? []) {
+    if (!text || !text.includes(NAME)) continue;
+    const m = text.match(exactRe) ?? text.match(looseRe);
+    if (m && !/^(.)\1+$/.test(m[1])) return m[1];
+  }
   // Pass 1 — 叠号 extract_muse_sub_action_id_from_script verbatim:
   // first fetchSubscriptionAction occurrence, the 220 chars before
   // it, after the last createServerReference in that window (or the
@@ -289,7 +347,16 @@ export function extractFetchSubscriptionActionId(
     if (pos < 0) continue;
     const slice = text.slice(Math.max(0, pos - 220), pos);
     const refIdx = slice.lastIndexOf('createServerReference');
-    const parts = slice.slice(refIdx < 0 ? 0 : refIdx).split('"');
+    const windowText = slice.slice(refIdx < 0 ? 0 : refIdx);
+    // Guard: a reference whose own name argument is a DIFFERENT
+    // action (`...,"otherAction");fetchSubscriptionAction`) is not
+    // ours, however close the name sits after it.
+    const quoted = [...windowText.matchAll(/"([^"]*)"/g)]
+      .map((m) => m[1]);
+    const lastQuoted = quoted[quoted.length - 1];
+    if (quoted.length >= 2 && lastQuoted !== NAME
+        && /^[A-Za-z_$][\w$]*$/.test(lastQuoted ?? '')) continue;
+    const parts = windowText.split('"');
     for (let i = parts.length - 1; i >= 0; i--) {
       const part = parts[i];
       if (/^[a-f0-9]{32,64}$/i.test(part) && !/^(.)\1+$/.test(part)) {
@@ -308,10 +375,17 @@ export function extractFetchSubscriptionActionId(
   for (const text of chunkTexts ?? []) {
     if (!text || !text.includes(NAME)) continue;
     const refs: Array<{ id: string; at: number; tail: string }> = [];
-    const re = /createServerReference\(\s*["']([a-f0-9]{40,64})["']([^)]{0,240})\)/gi;
+    const re = /createServerReference\)?\(\s*["']([a-f0-9]{32,64})["']([^)]{0,240})\)/gi;
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
-      refs.push({ id: m[1], at: m.index, tail: m[2] ?? '' });
+      const tail = m[2] ?? '';
+      // A reference bound to a different action name is never ours.
+      const quoted = [...tail.matchAll(/["']([^"']*)["']/g)]
+        .map((q) => q[1]);
+      const lastQuoted = quoted[quoted.length - 1];
+      if (lastQuoted && lastQuoted !== NAME
+          && /^[A-Za-z_$][\w$]*$/.test(lastQuoted)) continue;
+      refs.push({ id: m[1], at: m.index, tail });
     }
     if (refs.length === 0) continue;
     let idx = text.indexOf(NAME);
@@ -454,19 +528,24 @@ export function parseMuseSubscriptionRsc(text: string): string | null {
       // reset segment of its own.
       const sub = typeof usage.statusSubtitle === 'string'
         ? usage.statusSubtitle.trim() : '';
+      // statusSubtitle is free text: append only when the combined
+      // label still passes the strict whitelist, otherwise keep the
+      // bare reading instead of poisoning it into rejection.
       if (sub && sub.length <= 40 && !label.includes('重置')
-          && !label.includes(sub)) {
-        return `${label} · ${sub}`.slice(0, 72);
+          && !label.includes(sub)
+          && isQuotaLabel(`${label} · ${sub}`)) {
+        return `${label} · ${sub}`;
       }
       return label;
     }
     if (depleted) return '已用尽';
-    const rowValue = typeof usage.usageRowValueLabel === 'string'
+    const rawRowValue = typeof usage.usageRowValueLabel === 'string'
       ? usage.usageRowValueLabel.trim() : '';
+    const rowValue = isQuotaLabel(rawRowValue) ? rawRowValue : '';
     if (usage.state === 'UNLIMITED') {
-      return (rowValue || '无限额度').slice(0, 72);
+      return rowValue || '无限额度';
     }
-    if (rowValue) return rowValue.slice(0, 72);
+    if (rowValue) return rowValue;
     if (usage.quotaStatus === 'LOW') return '额度偏低';
     // 叠号: usage state present, no percent/label = quota fine.
     if (usage.state) return '额度充足';
@@ -769,21 +848,24 @@ async function postMuseSubAction(
   ctx: Ctx,
   actionId: string
 ): Promise<{ label: string | null; unauthenticated: boolean }> {
-  const res = await request(
+  const post = (routerState: boolean) => request(
     ctx,
     `${NATIVE_QUOTA_ORIGIN.muse}/`,
     {
       method: 'POST',
-      headers: {
-        ...museHeaders(),
-        Accept: 'text/x-component',
-        'Content-Type': 'text/plain;charset=UTF-8',
-        'next-action': actionId,
-      },
+      headers: museActionHeaders(actionId, routerState),
       body: '[{"includeAgreement":true}]',
     },
-    'next-action'
+    routerState ? 'next-action-router' : 'next-action'
   );
+  let res = await post(false);
+  // 409 "action not found": the raw POST lacks the Next router
+  // state the App Router attaches to server-action calls. Retry
+  // the same id once with Next-Router-State-Tree + RSC headers
+  // before treating the id as stale and falling to discovery.
+  if (res.status === 409 && !res.loginRedirect) {
+    res = await post(true);
+  }
   // 401 / login redirect = unauthenticated. 403 is NOT a veto: it is
   // as often WAF or a stale action id, so it falls through to the
   // discovery flow instead of declaring 未登录 (Android parity).
@@ -839,7 +921,8 @@ async function fetchMuseQuota(ctx: Ctx): Promise<NativeQuotaResult> {
   }
   let freshId: string | null = null;
   if (home.text) {
-    const chunks = extractNextStaticChunks(home.text, origin, 12);
+    const chunks = extractNextStaticChunks(
+      home.text, origin, NATIVE_QUOTA_MAX_CHUNKS);
     const texts: string[] = [];
     for (let i = 0; i < chunks.length; i += 6) {
       const batch = await Promise.all(
@@ -968,9 +1051,23 @@ function done(
   label: string | null,
   extra: Partial<NativeQuotaResult> = {}
 ): NativeQuotaResult {
+  // Collapse consecutive repeats (48 chunk fetches would otherwise
+  // bury the auth/action verdicts past the slice): `path:200x48`.
+  const endpoints: string[] = [];
+  for (const entry of ctx.endpointsTried) {
+    const last = endpoints[endpoints.length - 1];
+    const m = last?.match(/^(.*)x(\d+)$/);
+    if (last === entry) {
+      endpoints[endpoints.length - 1] = `${entry}x2`;
+    } else if (m && m[1] === entry) {
+      endpoints[endpoints.length - 1] = `${entry}x${Number(m[2]) + 1}`;
+    } else {
+      endpoints.push(entry);
+    }
+  }
   return {
     label,
-    endpointsTried: ctx.endpointsTried.slice(0, 20),
+    endpointsTried: endpoints.slice(0, 24),
     cookieCount: ctx.cookieCount,
     ...extra,
   };
