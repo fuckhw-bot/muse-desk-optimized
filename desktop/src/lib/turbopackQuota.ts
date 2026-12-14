@@ -195,44 +195,59 @@ export const TURBOPACK_QUOTA_SCRIPT = `
     };
     // ---- find the subscription action + settings preload modules ----
     const scan = (mods) => {
-      // Exact Turbopack binding shape: the reference factory is
-      // invoked as (0, x.createServerReference)("id", callServer,
-      // ..., "fetchSubscriptionAction") — note the ")(" between
-      // the helper name and the id, which a plain
-      // createServerReference\\("id" search never matches.
-      const exact = /createServerReference\\)\\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\\)/i;
-      const loose = /createServerReference\\s*\\)\\s*\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
-      const direct = /createServerReference\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
+      // Exact Turbopack binding shape: (0, x.createServerReference)
+      // ("id", callServer, ..., "fetchSubscriptionAction").
+      // Diagnostic no-subs-3241m1p (2026-12-14): runtime captured,
+      // 3241 factories, 1 preload, ZERO modules matched the exact
+      // name — so the action is renamed, re-exported under another
+      // name, or lives in the not-yet-loaded settings chunk. Scan
+      // every createServerReference binding name and keep any
+      // subscription/quota/billing/settings-shaped one as candidate.
+      const binding = /createServerReference\\s*\\)?\\s*\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']([A-Za-z_$][\\w$]*)["']\\s*\\)/gi;
       const subs = [];
       const preload = [];
+      const names = [];
       let aid = null;
+      let csr = 0;
       for (const mod of mods.values()) {
         const src = srcOf(mod);
         if (!src) continue;
-        if (src.includes('preloadHatchSettingsData')) {
-          // Export-list binding first, then a module whose preload
-          // function async-loads via .A(loaderId), then mere mentions.
+        if (/preloadHatchSettingsData|preload\\w*Settings|HatchSettings/.test(src)) {
           const score = /["']preloadHatchSettingsData["']/.test(src) ? 0
             : src.includes('.A(') ? 1 : 2;
           preload.push({ mod: mod, score: score });
         }
-        if (!src.includes('fetchSubscriptionAction')) continue;
-        const m = src.match(exact) || src.match(loose) || src.match(direct);
-        if (m && !/^(.)\\1+$/.test(m[1])) {
-          subs.push({ mod: mod, score: 0 });
-          if (!aid) aid = m[1];
-        } else if (/["']fetchSubscriptionAction["']/.test(src)) {
-          // Re-export / export-list module: tp.i(id) may still hand
-          // back the real action function.
-          subs.push({ mod: mod, score: 1 });
+        let m;
+        binding.lastIndex = 0;
+        let best = null;
+        while ((m = binding.exec(src)) !== null) {
+          csr += 1;
+          const name = m[2];
+          if (names.length < 8 && !names.includes(name)) names.push(name);
+          if (/^(.)\\1+$/.test(m[1])) continue;
+          const score = name === 'fetchSubscriptionAction' ? 0
+            : /subscription/i.test(name) ? 1
+            : /quota|billing|usage/i.test(name) ? 2
+            : /settings|hatch/i.test(name) ? 3 : -1;
+          if (score >= 0 && (!best || score < best.score)) {
+            best = { score: score, aid: m[1] };
+          }
+        }
+        if (best) {
+          subs.push({ mod: mod, score: best.score });
+          if (!aid || best.score === 0) aid = best.aid;
+        } else if (/["']fetchSubscriptionAction["']/.test(src)
+            || (/percentUsed|quotaStatus/.test(src)
+              && src.includes('createServerReference'))) {
+          subs.push({ mod: mod, score: 4 });
         }
       }
       subs.sort((a, b) => a.score - b.score);
       preload.sort((a, b) => a.score - b.score);
       return {
-        subs: subs.map((s) => s.mod),
-        preload: preload.map((p) => p.mod),
-        aid: aid,
+        subs: subs.map((x) => x.mod),
+        preload: preload.map((x) => x.mod),
+        aid: aid, csr: csr, names: names,
       };
     };
     // ---- capture a Turbopack context (tp.i / tp.A / tp.c) ----
@@ -330,12 +345,16 @@ export const TURBOPACK_QUOTA_SCRIPT = `
     };
     const actionFnOf = (ns) => {
       if (!ns) return null;
-      if (typeof ns.fetchSubscriptionAction === 'function') {
-        return ns.fetchSubscriptionAction;
-      }
-      if (ns.default
-          && typeof ns.default.fetchSubscriptionAction === 'function') {
-        return ns.default.fetchSubscriptionAction;
+      const holders = [ns, ns.default];
+      for (const h of holders) {
+        if (!h || typeof h !== 'object') continue;
+        if (typeof h.fetchSubscriptionAction === 'function') {
+          return h.fetchSubscriptionAction;
+        }
+        for (const k of Object.keys(h)) {
+          if (/subscription|quota|billing/i.test(k)
+              && typeof h[k] === 'function') return h[k];
+        }
       }
       return null;
     };
@@ -364,13 +383,21 @@ export const TURBOPACK_QUOTA_SCRIPT = `
     const tryPreload = async (tp, mod) => {
       let called = false;
       const callPreload = async (ns) => {
-        const fn = ns
-          && (typeof ns.preloadHatchSettingsData === 'function'
-            ? ns.preloadHatchSettingsData
-            : ns.default
-              && typeof ns.default.preloadHatchSettingsData === 'function'
-              ? ns.default.preloadHatchSettingsData : null);
-        if (fn) {
+        if (!ns) return;
+        const holders = [ns, ns.default];
+        const fns = [];
+        for (const h of holders) {
+          if (!h || typeof h !== 'object') continue;
+          for (const k of Object.keys(h)) {
+            if (typeof h[k] !== 'function') continue;
+            if (k === 'preloadHatchSettingsData') fns.unshift(h[k]);
+            else if (/preload|hatch|settings/i.test(k)) fns.push(h[k]);
+          }
+        }
+        if (fns.length === 0 && typeof ns.default === 'function') {
+          fns.push(ns.default);
+        }
+        for (const fn of fns.slice(0, 3)) {
           called = true;
           await withTimeout(fn(), TP_TIMEOUT).catch(() => {});
         }
@@ -383,13 +410,14 @@ export const TURBOPACK_QUOTA_SCRIPT = `
       if (!called) {
         try { await callPreload(tp.i(mod.id)); } catch (e) {}
       }
-      if (!called && typeof tp.A === 'function') {
+      if (typeof tp.A === 'function') {
         const loaders = Array.from(
-          srcOf(mod).matchAll(/\\.A\\((\\d+)\\)/g)).slice(0, 4);
+          srcOf(mod).matchAll(/\.A\((\d+)\)/g)).slice(0, 6);
         for (const m of loaders) {
           try {
-            await withTimeout(tp.A(Number(m[1])), TP_TIMEOUT);
+            const ns = await withTimeout(tp.A(Number(m[1])), TP_TIMEOUT);
             called = true;
+            await callPreload(ns);
           } catch (e) {}
         }
       }
@@ -397,7 +425,7 @@ export const TURBOPACK_QUOTA_SCRIPT = `
     };
     // Last in-page resort: Next's own callServer from the module
     // cache (tp.c), which attaches the router state a raw POST lacks.
-    const tryCallServer = async (tp, aid) => {
+    const tryCallServer = async (tp, aid, mods) => {
       if (!aid || !tp.c || typeof tp.c !== 'object') return '';
       const seen = new Set();
       let attempts = 0;
@@ -420,6 +448,33 @@ export const TURBOPACK_QUOTA_SCRIPT = `
             const text = serialize(result);
             if (text && hasSignal(text)) return text;
           } catch (e) {}
+        }
+      }
+      // tp.c is often empty in prod: instantiate modules whose
+      // factory mentions callServer and search their exports.
+      if (mods) {
+        let tried = 0;
+        for (const mod of mods.values()) {
+          if (tried >= 5) break;
+          const src = srcOf(mod);
+          if (!src || !src.includes('callServer')
+              || !src.includes('createServerReference')) continue;
+          tried += 1;
+          let ns = null;
+          try { ns = tp.i(mod.id); } catch (e) { continue; }
+          const holders = [ns, ns && ns.default];
+          for (const holder of holders) {
+            if (!holder || typeof holder.callServer !== 'function'
+                || seen.has(holder.callServer)) continue;
+            seen.add(holder.callServer);
+            try {
+              const result = await withTimeout(
+                holder.callServer(aid, [{ includeAgreement: true }]),
+                TP_TIMEOUT);
+              const text = serialize(result);
+              if (text && hasSignal(text)) return text;
+            } catch (e) {}
+          }
         }
       }
       return '';
@@ -454,20 +509,32 @@ export const TURBOPACK_QUOTA_SCRIPT = `
       }
       // Action module not registered yet (settings chunk lazy):
       // preload, rescan the newly pushed chunks, retry.
+      let preloadCalled = false;
       for (const pre of found.preload.slice(0, 3)) {
-        await tryPreload(tp, pre).catch(() => false);
+        if (await tryPreload(tp, pre).catch(() => false)) {
+          preloadCalled = true;
+        }
+        // Chunk registration is async: poll-rescan up to ~600ms
+        // until the subscription module lands in ctx.M.
+        let rescanned = scan(collect(tp));
+        for (let i = 0; i < 6 && rescanned.subs.length === 0; i += 1) {
+          await new Promise((r) => setTimeout(r, 100));
+          mods = collect(tp);
+          rescanned = scan(mods);
+        }
         mods = collect(tp);
-        const rescanned = scan(mods);
         if (rescanned.aid) found.aid = rescanned.aid;
         found.subs = rescanned.subs;
         found.preload = rescanned.preload;
+        found.csr = rescanned.csr;
+        found.names = rescanned.names;
         text = await attemptSubs();
         if (text) {
           return { text: text, actionId: found.aid || knownActionId || '',
             via: 'turbopack-preload' };
         }
       }
-      text = await tryCallServer(tp, found.aid || knownActionId);
+      text = await tryCallServer(tp, found.aid || knownActionId, mods);
       if (text) {
         return { text: text, actionId: found.aid || knownActionId || '',
           via: 'callServer' };
@@ -477,7 +544,11 @@ export const TURBOPACK_QUOTA_SCRIPT = `
           actionId: found.aid || knownActionId || '', via: 'turbopack' };
       }
       return fail((found.subs.length ? 'invoke-empty' : 'no-subs')
-        + '-' + mods.size + 'm' + found.preload.length + 'p');
+        + '-' + mods.size + 'm' + found.preload.length + 'p'
+        + '-csr' + (found.csr || 0)
+        + '-pre' + (preloadCalled ? 'Y' : 'N')
+        + (found.names && found.names.length
+          ? '-' + found.names.slice(0, 4).join(',') : ''));
     } catch (e) {
       return fail('error');
     }

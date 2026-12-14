@@ -547,3 +547,27 @@ test('hook trigger: drained Turbopack {push} runtime, factories via ctx.M', asyn
   assert.equal(JSON.stringify(holder.subArgs), '{"includeAgreement":true}');
   assert.match(sandbox.__aiproCachedQuota.label, /^剩余 75%（已用 25%）/);
 });
+
+test('hook trigger: renamed subscription action (no-subs-3241m1p)', async () => {
+  const holder = {};
+  const entry = [null, 4243, (ctx) => {
+    var callServer = function () {};
+    var findSourceMapURL = function () {};
+    var createServerReference = function (id) {
+      return async function () {
+        return { subscription: { usage: { percentUsed: 42 } } };
+      };
+    };
+    var getSubscriptionQuota = (0, createServerReference)("a1b2c3d4e5f60718293a4b5c6d7e8f90", callServer, void 0, findSourceMapURL, "getSubscriptionQuota");
+    ctx.s(["getSubscriptionQuota", 0, getSubscriptionQuota]);
+  }];
+  const runtime = fakeTurbopack([entry]);
+  const { sandbox } = turbopackHookPage(runtime, () => Promise.resolve({
+    ok: false, status: 409,
+    headers: { get: () => 'text/x-component' },
+    clone() { return this; }, text: () => Promise.resolve(''),
+  }));
+  sandbox.__aiproTriggerQuota(true);
+  await sleep(120);
+  assert.match(sandbox.__aiproCachedQuota.label, /^剩余 58%（已用 42%）/);
+});
