@@ -60,7 +60,7 @@ start_process() {
     AI_PRO_SYNC_PORT="${PORT}" \
     AI_PRO_SYNC_DATA="${TRIM_PKGVAR}/data" \
     AI_PRO_SYNC_TOKEN_FILE="${TRIM_PKGETC}/token" \
-    AI_PRO_SYNC_VERSION="${TRIM_APPVER:-2.3.0}" \
+    AI_PRO_SYNC_VERSION="${TRIM_APPVER:-2.3.1}" \
         nohup "${PY}" "${TRIM_APPDEST}/server.py" >> "${LOG_FILE}" 2>&1 &
     pid=$!
     printf "%s" "${pid}" > "${PID_FILE}"
