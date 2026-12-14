@@ -44,7 +44,29 @@ jobs:
           [ "$TAG" = "$VER" ] || { echo "::error::Tag $TAG != package.json version $VER (latest.yml would advertise a version that does not match the tag)"; exit 1; }
       - name: Install dependencies
         shell: bash
-        run: npm ci || (sleep 20 && npm ci) || (sleep 40 && npm ci)
+        env:
+          # Registry hiccups (E404/ECONNRESET on a tarball) must not kill
+          # a release build: npm itself retries fetches, and the loop
+          # below retries the whole install with a clean node_modules
+          # (a half-extracted tree makes the next npm ci fail too).
+          # setup-node's cache:npm above restores ~/.npm between runs,
+          # so --prefer-offline reuses it instead of re-downloading.
+          NPM_CONFIG_FETCH_RETRIES: '5'
+          NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: '10000'
+          NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '60000'
+        run: |
+          for attempt in 1 2 3 4; do
+            echo "npm ci attempt $attempt/4"
+            if npm ci --prefer-offline --no-audit --no-fund; then
+              exit 0
+            fi
+            echo "::warning::npm ci attempt $attempt failed"
+            rm -rf node_modules
+            if [ "$attempt" -eq 2 ]; then npm cache verify || true; fi
+            sleep $((attempt * 20))
+          done
+          echo "::error::npm ci failed after 4 attempts (check package-lock.json for phantom versions: never sed-replace the app version in the lockfile, it rewrites dependency versions too)"
+          exit 1
       - name: Typecheck and test
         run: |
           npm run typecheck
