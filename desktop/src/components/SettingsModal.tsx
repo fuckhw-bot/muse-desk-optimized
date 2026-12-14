@@ -12,6 +12,7 @@ import {
   MoonStar,
   Network,
   Palette,
+  Puzzle,
   RefreshCw,
   SlidersHorizontal,
   Sun,
@@ -24,9 +25,14 @@ import { assignProxiesRoundRobin, parseProxyList } from '../lib/parsers';
 import { parseSyncStatus } from '../lib/syncPayload';
 import { useModalA11y } from '../lib/useModalA11y';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
-import { formatQuotaDiagnostics, isQuotaLabel, quotaReasonLabel } from '../lib/quota';
+import { formatQuotaDiagnostics, isQuotaLabel, quotaAlertLevel, quotaReasonLabel } from '../lib/quota';
+import { loadShellPrefs, saveShellPrefs, PREFS_EVENT, type ShellPrefs } from '../lib/prefs';
+import {
+  accountOverview, IDLE_RECYCLE_MINUTE_PRESETS, keepAliveLimitOptions,
+  LIGHT_MODE_SETTINGS, QUOTA_INTERVAL_MINUTE_PRESETS,
+} from '../lib/keepAlive';
 import { accountHealth, summarizeHealth } from '../lib/health';
-import type { Account, AccountRuntimeState, AppSettings, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
+import type { Account, AccountRuntimeState, AppSettings, BrowserBridgeStatus, ImChannelConfig, ImChannelKind, ProxyTestResult, StorageUsage, ThemeMode, UpdateState } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -119,6 +125,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [onlyEmptyProxy, setOnlyEmptyProxy] = useState(true);
   const [quotaRefreshing, setQuotaRefreshing] = useState<Record<string, boolean>>({});
   const [healthChecking, setHealthChecking] = useState(false);
+  // Extension channel: browser bridge + IM channel config (local only).
+  const [bridge, setBridge] = useState<BrowserBridgeStatus | null>(null);
+  const [bridgePort, setBridgePort] = useState('');
+  const [bridgeBusy, setBridgeBusy] = useState('');
+  const [showBridgeKey, setShowBridgeKey] = useState(false);
+  const [imList, setImList] = useState<ImChannelConfig[]>([]);
+  const [imBusy, setImBusy] = useState('');
+  const [imDraft, setImDraft] = useState({
+    kind: 'wechat-ilink' as ImChannelKind,
+    name: '',
+    wechatBaseUrl: '',
+    wechatBotToken: '',
+    wechatBotId: '',
+    wechatUserId: '',
+    qqAppId: '',
+    qqClientSecret: '',
+    qqSandbox: false,
+  });
+  // Smart-keepalive renderer prefs （协议直连/笔记本读写/同代理/额度间隔/轻量模式）.
+  const [shellPrefs, setShellPrefs] = useState<ShellPrefs>(loadShellPrefs);
+  const [refreshAll, setRefreshAll] = useState<{ done: number; total: number } | null>(null);
+  const [lightBusy, setLightBusy] = useState(false);
+  useEffect(() => {
+    const onPrefs = () => setShellPrefs(loadShellPrefs());
+    window.addEventListener(PREFS_EVENT, onPrefs);
+    return () => window.removeEventListener(PREFS_EVENT, onPrefs);
+  }, []);
   useEffect(() => {
     if (open) {
       setShortcutDraft(settings.globalShortcut);
@@ -154,8 +187,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [open, section]);
   useEffect(() => {
+    if (open && section === 'channels') {
+      void window.museDesk.getBrowserBridgeStatus()
+        .then((st) => { setBridge(st); setBridgePort(String(st.port)); })
+        .catch(() => setFeedback('读取浏览器桥接状态失败'));
+      void window.museDesk.listImChannels().then(setImList)
+        .catch(() => setFeedback('读取外部通道失败'));
+    }
+    if (!open) {
+      // Channel secrets never linger in the form between opens.
+      setShowBridgeKey(false);
+      setImDraft((d) => ({ ...d, wechatBotToken: '', qqClientSecret: '' }));
+    }
+  }, [open, section]);
+  useEffect(() => {
     if (!open) return;
-    const known = ['security', 'general', 'appearance', 'performance', 'proxy', 'backup', 'update', 'health'];
+    const known = ['security', 'general', 'appearance', 'performance', 'proxy', 'backup', 'channels', 'update', 'health'];
     setSection(known.includes(initialSection) ? initialSection : 'general');
     // Secrets never linger in the form between opens.
     setBackupPassword('');
@@ -168,10 +215,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'performance', label: '性能与存储', Icon: Gauge },
     { id: 'proxy', label: '代理池', Icon: Network },
     { id: 'backup', label: '备份与同步', Icon: Archive },
+    { id: 'channels', label: '扩展与通道', Icon: Puzzle },
     { id: 'update', label: '软件更新', Icon: RefreshCw },
   ];
 
   if (!open) return null;
+
+  const channelInputCls =
+    'w-full h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[14px] text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text';
+  const channelBtnCls =
+    'wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50';
+  const copyChannelText = (text: string, label: string) => {
+    window.museDesk.clipboardWrite(text);
+    setFeedback(`已复制${label}`);
+  };
+  const applyBridge = (st: BrowserBridgeStatus) => {
+    setBridge(st);
+    setBridgePort(String(st.port));
+  };
+  const handleBridgeUpdate = async (patch: { enabled?: boolean; port?: number }) => {
+    setBridgeBusy('update');
+    try {
+      const res = await window.museDesk.updateBrowserBridge(patch);
+      applyBridge(res.status);
+      setFeedback(res.ok
+        ? (res.status.enabled ? '浏览器桥接已开启（仅本机 127.0.0.1）' : '浏览器桥接已关闭')
+        : (res.error || '桥接设置失败'));
+    } finally { setBridgeBusy(''); }
+  };
+  const handleAddImChannel = async () => {
+    setImBusy('add');
+    try {
+      const res = await window.museDesk.addImChannel({ ...imDraft });
+      if (!res.ok) { setFeedback(res.error || '添加通道失败'); return; }
+      setImList(await window.museDesk.listImChannels());
+      setImDraft((d) => ({
+        ...d, name: '', wechatBotToken: '', qqClientSecret: '',
+      }));
+      setFeedback('通道已保存（本机）。消息收发协议尚未接入，当前未连接。');
+    } finally { setImBusy(''); }
+  };
 
   const saveSyncSettings = () => onUpdateSettings({
     syncMode: syncDraft.mode,
@@ -284,7 +367,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const res = await window.museDesk.saveTextFile(
         `ai-pro-backup-encrypted-${new Date().toISOString().slice(0, 10)}.json`, json
       );
-      if (res.ok) setFeedback('加密配置已导出（AES-256-GCM + scrypt）');
+      if (res.ok) setFeedback('加密备份已导出（含全部账号登录态，可跨设备恢复；请妥善保管密码）');
       else if (res.error !== '已取消') setFeedback(res.error ?? '加密导出失败');
     } catch {
       setFeedback('加密导出失败，请检查密码长度');
@@ -335,10 +418,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setFeedback(formatMaamFeedback(res));
       return;
     }
-    if (!window.confirm('导入将覆盖当前账号配置（登录态不受影响），继续吗？')) {
+    // Sync envelope / plain sync payload: merge + restore login
+    // state. Legacy plain config: overwrite accounts, login kept.
+    const looksSync = text.includes('mh-encrypted-backup')
+      || /"syncVersion"\s*:\s*1/.test(text);
+    if (!window.confirm(looksSync
+      ? '检测到 AI Pro 加密备份/同步文件：将合并账号并恢复其中全部账号的登录态'
+        + '（写入各账号隔离空间）。加密文件需已在上方填入备份密码。继续吗？'
+      : '导入将覆盖当前账号配置（登录态不受影响），继续吗？')) {
       return;
     }
-    const isEncrypted = text.includes('musedesk-encrypted-config');
+    const isEncrypted = text.includes('musedesk-encrypted-config')
+      || text.includes('mh-encrypted-backup');
     const res = isEncrypted
       ? await window.museDesk.importEncryptedConfig(text, backupPassword)
       : await window.museDesk.importConfig(text, backupPassword);
@@ -346,10 +437,110 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setFeedback(formatMaamFeedback(res.maam));
     } else {
       setFeedback(
-        res.ok ? `已成功导入 ${res.count ?? 0} 个账号配置` : res.error || '导入失败'
+        res.ok
+          ? `已成功导入 ${res.count ?? 0} 个账号配置`
+            + (res.sessionsApplied
+              ? `，已恢复 ${res.sessionsApplied} 个账号登录态（${res.cookies ?? 0} 条 Cookie）`
+              : '')
+          : res.error || '导入失败'
       );
     }
   };
+
+  // 一键刷新全部额度： bounded concurrency (3), honest summary —
+  // accounts whose probe found nothing stay 额度未知， never invented.
+  const handleRefreshAllQuota = async () => {
+    if (refreshAll || accounts.length === 0) return;
+    setRefreshAll({ done: 0, total: accounts.length });
+    let known = 0;
+    let done = 0;
+    let next = 0;
+    const worker = async () => {
+      while (next < accounts.length) {
+        const acct = accounts[next];
+        next += 1;
+        const diag = await window.museDesk.refreshQuota(acct.id).catch(() => undefined);
+        if (diag && diag.reason === 'ok') known += 1;
+        done += 1;
+        setRefreshAll({ done, total: accounts.length });
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(3, accounts.length) }, worker));
+      setFeedback(
+        `全部额度已刷新：${known}/${accounts.length} 个拿到额度`
+        + (known < accounts.length
+          ? `，其余 ${accounts.length - known} 个仍为额度未知（见下方账号健康检查的诊断）`
+          : '')
+      );
+    } finally {
+      setRefreshAll(null);
+    }
+  };
+
+  // 一键轻量模式 / 恢复： snapshot current keepalive settings first so
+  // restore is exact; applying light mode also hibernates background
+  // accounts immediately instead of waiting for idle recycle.
+  const handleLightMode = async () => {
+    if (lightBusy) return;
+    setLightBusy(true);
+    try {
+      if (!shellPrefs.lightModeBackup) {
+        saveShellPrefs({
+          lightModeBackup: {
+            keepAliveLevel: settings.keepAliveLevel ?? 'standard',
+            maxActiveAccounts: settings.maxActiveAccounts ?? 6,
+            autoHibernateMinutes: settings.autoHibernateMinutes,
+            onlyKeepCurrentAlive: settings.onlyKeepCurrentAlive === true,
+            quotaIntervalMinutes: shellPrefs.quotaIntervalMinutes,
+          },
+        });
+      }
+      const res = await onUpdateSettings({
+        keepAliveLevel: LIGHT_MODE_SETTINGS.keepAliveLevel,
+        maxActiveAccounts: LIGHT_MODE_SETTINGS.maxActiveAccounts,
+        autoHibernateMinutes: LIGHT_MODE_SETTINGS.autoHibernateMinutes,
+        onlyKeepCurrentAlive: LIGHT_MODE_SETTINGS.onlyKeepCurrentAlive,
+      });
+      if (!res.ok) { setFeedback(res.error || '轻量模式开启失败'); return; }
+      saveShellPrefs({ quotaIntervalMinutes: LIGHT_MODE_SETTINGS.quotaIntervalMinutes });
+      void onUpdateSettings({ quotaIntervalMinutes: LIGHT_MODE_SETTINGS.quotaIntervalMinutes });
+      await onHibernateInactive().catch(() => undefined);
+      setFeedback('轻量模式已开启：保活关 · 上限 4 个 · 仅保活当前 · 空闲 5 分钟回收 · 额度 60 分钟刷新，后台账号已休眠');
+    } finally { setLightBusy(false); }
+  };
+  const handleRestoreLightMode = async () => {
+    const backup = shellPrefs.lightModeBackup;
+    if (lightBusy || !backup) return;
+    setLightBusy(true);
+    try {
+      const res = await onUpdateSettings({
+        keepAliveLevel: backup.keepAliveLevel,
+        maxActiveAccounts: backup.maxActiveAccounts,
+        autoHibernateMinutes: backup.autoHibernateMinutes,
+        onlyKeepCurrentAlive: backup.onlyKeepCurrentAlive,
+      });
+      if (!res.ok) { setFeedback(res.error || '恢复原设置失败'); return; }
+      saveShellPrefs({
+        quotaIntervalMinutes: backup.quotaIntervalMinutes,
+        lightModeBackup: null,
+      });
+      void onUpdateSettings({ quotaIntervalMinutes: backup.quotaIntervalMinutes });
+      setFeedback('已恢复开启轻量模式前的保活设置');
+    } finally { setLightBusy(false); }
+  };
+
+  const overview = accountOverview(accounts.map((a) => {
+    const rt = runtime[a.id];
+    const rawLabel = rt?.quotaLabel ?? a.quotaLabel;
+    return {
+      status: rt?.status,
+      needsLogin: rt?.needsLogin,
+      profileSyncState: rt?.profileSyncState,
+      quotaAlert: quotaAlertLevel(isQuotaLabel(rawLabel) ? rawLabel : undefined),
+      unreadCount: rt?.unreadCount,
+    };
+  }));
 
   return (
     <div
@@ -613,6 +804,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
 
+            {/* Account overview panel */}
+            <div className="rounded-xl bg-[var(--wf-well)]/60 px-4 py-3.5" aria-label="账号总览">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 text-center">
+                {([
+                  { value: overview.total, label: '账号总数' },
+                  { value: overview.loggedIn, label: '已登录' },
+                  { value: overview.needsLogin, label: '待登录' },
+                  { value: overview.live, label: '保活中' },
+                  { value: overview.sleeping, label: '待机' },
+                  { value: overview.quotaWarn, label: '额度预警' },
+                ]).map((s) => (
+                  <div key={s.label}>
+                    <div className={`text-[20px] font-semibold leading-tight tabular-nums ${s.label === '额度预警' && s.value > 0 ? 'text-[var(--wf-flag)]' : 'text-[var(--wf-ink)]'}`}>
+                      {s.value}
+                    </div>
+                    <div className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">{s.label}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 mt-3.5">
+                <button type="button"
+                  disabled={Boolean(refreshAll) || accounts.length === 0}
+                  onClick={() => void handleRefreshAllQuota()}
+                  className="wf-press h-10 px-4 rounded-full text-[13px] font-medium text-white bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] inline-flex items-center gap-1.5 disabled:opacity-50">
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshAll ? 'animate-spin' : ''}`} />
+                  {refreshAll
+                    ? `刷新额度中 ${refreshAll.done}/${refreshAll.total}…`
+                    : '一键刷新全部额度'}
+                </button>
+                <button type="button" disabled={lightBusy}
+                  onClick={() => void handleLightMode()}
+                  className="wf-press h-10 px-4 rounded-full text-[13px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)] disabled:opacity-50">
+                  {shellPrefs.lightModeBackup ? '轻量模式已开启' : '一键轻量模式'}
+                </button>
+                <button type="button"
+                  disabled={lightBusy || !shellPrefs.lightModeBackup}
+                  onClick={() => void handleRestoreLightMode()}
+                  title={shellPrefs.lightModeBackup ? '恢复开启轻量模式前的保活设置' : '尚未开启轻量模式，无可恢复的设置'}
+                  className="wf-press h-10 px-4 rounded-full text-[13px] font-medium bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[var(--wf-ink)] disabled:opacity-50">
+                  恢复原设置
+                </button>
+                {overview.unread > 0 && (
+                  <span className="text-[12px] text-[var(--wf-tertiary)] tabular-nums">
+                    未读回复 {overview.unread} 条
+                  </span>
+                )}
+              </div>
+              <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-2.5">
+                轻量模式：保活关、上限 4 个、仅保活当前账号、空闲 5 分钟回收、额度 60 分钟刷新，并立即休眠后台账号；恢复原设置精确还原开启前的数值。
+              </p>
+            </div>
+
             <div className="flex items-center justify-between gap-4 py-2.5">
               <div>
                 <div className="text-[14px] text-[var(--wf-ink)]">后台保活等级</div>
@@ -641,27 +884,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="flex items-center justify-between gap-4 py-2.5">
-              <span className="text-[14px] text-[var(--wf-ink)]">
-                自动休眠闲置账号（已置顶账号除外）
-              </span>
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">
+                  空闲回收（自动休眠闲置账号，置顶除外）
+                </div>
+                {settings.keepAliveLevel === 'strong' && (
+                  <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
+                    保活等级为「强」时不自动回收，此项暂不生效
+                  </div>
+                )}
+              </div>
               <select
-                aria-label="自动休眠闲置账号"
+                aria-label="空闲回收分钟"
                 value={settings.autoHibernateMinutes}
                 onChange={(e) =>
                   void onUpdateSettings({ autoHibernateMinutes: Number(e.target.value) })
                 }
                 className="h-10 px-3.5 shrink-0 rounded-xl bg-[var(--wf-well)] border border-[var(--wf-hairline)] text-[13px] text-[var(--wf-ink)] outline-none"
               >
-                <option value={0}>关闭</option>
-                <option value={15}>15 分钟</option>
-                <option value={30}>30 分钟</option>
-                <option value={60}>60 分钟</option>
+                {IDLE_RECYCLE_MINUTE_PRESETS.map((n) => (
+                  <option key={n} value={n}>{n === 0 ? '关闭' : `${n} 分钟`}</option>
+                ))}
+                {!(IDLE_RECYCLE_MINUTE_PRESETS as readonly number[])
+                  .includes(settings.autoHibernateMinutes) && (
+                  <option value={settings.autoHibernateMinutes}>
+                    {settings.autoHibernateMinutes} 分钟（当前）
+                  </option>
+                )}
               </select>
             </div>
           <div className="flex items-center justify-between gap-4 py-2.5">
             <div>
               <div className="text-[14px] text-[var(--wf-ink)]">后台保活账号上限</div>
-              <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">超过上限按最近使用顺序休眠（可见/置顶账号除外）</div>
+              <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">超过上限按最近使用顺序休眠（可见/置顶账号除外）；账号越多越吃内存</div>
             </div>
             <select
               aria-label="后台保活账号上限"
@@ -669,7 +924,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={(e) => void onUpdateSettings({ maxActiveAccounts: Number(e.target.value) })}
               className="h-10 px-3.5 shrink-0 rounded-xl bg-[var(--wf-well)] border border-[var(--wf-hairline)] text-[13px] text-[var(--wf-ink)] outline-none"
             >
-              {[1, 2, 4, 6, 8, 12].map((n) => <option key={n} value={n}>{n} 个</option>)}
+              {keepAliveLimitOptions(settings.maxActiveAccounts ?? 6).map((n) => (
+                <option key={n} value={n}>
+                  {n} 个{[4, 10, 16, 24].includes(n) ? '' : '（当前）'}
+                </option>
+              ))}
+            </select>
+          </div>
+          <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+            <div>
+              <div className="text-[14px] text-[var(--wf-ink)]">同代理仅保活当前账号</div>
+              <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
+                与当前账号共用同一代理（含都走全局/系统代理）的后台账号自动休眠，避免同出口多账号同时在线；置顶与分屏账号除外，不同代理的账号不受影响
+              </div>
+            </div>
+            <input
+              type="checkbox" aria-label="同代理仅保活当前账号"
+              checked={shellPrefs.sameProxyKeepCurrentOnly}
+              onChange={(e) => saveShellPrefs({ sameProxyKeepCurrentOnly: e.target.checked })}
+              className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+            <div>
+              <div className="text-[14px] text-[var(--wf-ink)]">仅保活当前账号（全部代理）</div>
+              <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
+                切号后其余后台账号全部休眠（置顶除外），最省内存；后台新回复提醒会延迟到下次打开
+              </div>
+            </div>
+            <input
+              type="checkbox" aria-label="仅保活当前账号"
+              checked={settings.onlyKeepCurrentAlive === true}
+              onChange={(e) => void onUpdateSettings({ onlyKeepCurrentAlive: e.target.checked })}
+              className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
+            />
+          </label>
+          <div className="flex items-center justify-between gap-4 py-2.5">
+            <div>
+              <div className="text-[14px] text-[var(--wf-ink)]">额度后台刷新间隔</div>
+              <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
+                {shellPrefs.protocolDirectEnabled
+                  ? '按此间隔用协议直连刷新全部账号额度（未打开的账号也刷）'
+                  : '协议直连已关闭：后台不按间隔刷新，手动一键刷新与打开账号时检测不受影响'}
+              </div>
+            </div>
+            <select
+              aria-label="额度后台刷新间隔分钟"
+              value={shellPrefs.quotaIntervalMinutes}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                saveShellPrefs({ quotaIntervalMinutes: n });
+                void onUpdateSettings({ quotaIntervalMinutes: n });
+              }}
+              className="h-10 px-3.5 shrink-0 rounded-xl bg-[var(--wf-well)] border border-[var(--wf-hairline)] text-[13px] text-[var(--wf-ink)] outline-none"
+            >
+              {QUOTA_INTERVAL_MINUTE_PRESETS.map((n) => (
+                <option key={n} value={n}>{n === 0 ? '关闭' : `${n} 分钟`}</option>
+              ))}
             </select>
           </div>
           <div className="flex items-center justify-between gap-4 py-2.5 border-t border-[var(--wf-hairline)]">
@@ -763,9 +1074,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
               <input
-                type="checkbox"
+                type="checkbox" aria-label="自动审批权限请求"
                 checked={settings.autoApprove === true}
                 onChange={(e) => void onUpdateSettings({ autoApprove: e.target.checked })}
+                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">
+                  协议直连（额度原生直连）
+                </div>
+                <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
+                  开启后按「性能与存储」里的间隔，用账号自己的登录态直连平台用量接口在后台刷新全部额度，未打开的账号也刷；关闭后后台不直连刷新，手动一键刷新与打开账号时的页面检测不受影响。仅本机生效
+                </div>
+              </div>
+              <input
+                type="checkbox" aria-label="协议直连"
+                checked={shellPrefs.protocolDirectEnabled}
+                onChange={(e) => {
+                  saveShellPrefs({ protocolDirectEnabled: e.target.checked });
+                  void onUpdateSettings({ protocolDirectEnabled: e.target.checked });
+                }}
+                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">
+                  笔记本 AI 读写
+                </div>
+                <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
+                  允许 AI 账号经协议通道读取并写入全局笔记本；默认关闭，关闭时笔记本仅供你手动使用，AI 无法读写。仅本机生效
+                </div>
+              </div>
+              <input
+                type="checkbox" aria-label="笔记本 AI 读写"
+                checked={shellPrefs.notebookReadWriteEnabled}
+                onChange={(e) => saveShellPrefs({ notebookReadWriteEnabled: e.target.checked })}
                 className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
               />
             </label>
@@ -977,7 +1325,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="wf-press w-full h-10 rounded-full bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-[13px] font-medium text-white flex items-center justify-center gap-1.5"
             >
               <Lock className="w-3.5 h-3.5" />
-              加密导出配置（推荐）
+              加密导出（含全部账号登录态）
             </button>
             <div className="flex items-center gap-2">
               <button
@@ -1005,8 +1353,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </div>
             <p className="text-[12px] text-[var(--wf-tertiary)] leading-relaxed">
-              导入会自动识别 AI Pro 配置与外部备份（.maam / JSON）：外部备份增量合并账号、
-              代理、Cookie 登录态、群聊记录、笔记与模板，不覆盖现有数据；加密备份先在上方填原同步口令。
+              加密导出含全部账号登录态（Cookie），导入后可跨设备恢复登录；明文导出不含 Cookie。
+              导入会自动识别 AI Pro 加密备份/同步文件、明文配置与外部备份（.maam / JSON）：
+              加密备份合并账号并恢复登录态，外部备份增量合并且不覆盖现有数据；加密文件先在上方填备份密码。
             </p>
             <details className="rounded-xl bg-[var(--wf-well)]/50 px-4 py-3">
               <summary className="text-[13px] font-medium text-[var(--wf-secondary)] cursor-pointer">完整环境迁移（高级）</summary>
@@ -1370,6 +1719,227 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               );
             })()}
+          </section>
+          <section data-section="channels" className={`${section === 'channels' ? '' : 'hidden'} space-y-5 rounded-xl bg-[var(--wf-list)] px-6 py-5 flex-1`}>
+            <div>
+              <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">浏览器扩展桥接</h3>
+              <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                在本机 127.0.0.1 开一个本地服务，Chrome / Edge 扩展凭配对密钥连入。
+                当前支持配对、心跳与账号列表；网页对话与自动操作尚未接入，扩展里不会假装可用。
+              </p>
+              <div className="flex items-center justify-between gap-4 py-3">
+                <div>
+                  <div className="text-[14px] text-[var(--wf-ink)]">开启桥接服务</div>
+                  <p className="text-[12px] text-[var(--wf-tertiary)] mt-0.5">
+                    {bridge === null ? '读取状态中…'
+                      : bridge.running
+                        ? `运行中 · 127.0.0.1:${bridge.port} · 已配对扩展 ${bridge.connectedClients} 个`
+                        : bridge.enabled ? '已开启但未运行' : '未开启'}
+                    {bridge?.lastError ? ` · ${bridge.lastError}` : ''}
+                  </p>
+                </div>
+                <input type="checkbox" aria-label="开启浏览器桥接"
+                  checked={Boolean(bridge?.enabled)} disabled={bridge === null || bridgeBusy !== ''}
+                  onChange={(e) => void handleBridgeUpdate({ enabled: e.target.checked })}
+                  className="w-5 h-5 shrink-0 accent-[var(--wf-accent)]" />
+              </div>
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <label htmlFor="bridge-port" className="wf-label">桥接端口</label>
+                  <input id="bridge-port" type="number" min={1024} max={65535}
+                    value={bridgePort} onChange={(e) => setBridgePort(e.target.value)}
+                    className={channelInputCls} />
+                </div>
+                <button type="button" disabled={bridgeBusy !== '' || !bridgePort.trim()}
+                  onClick={() => void handleBridgeUpdate({ port: Number(bridgePort) })}
+                  className={channelBtnCls}>保存端口</button>
+              </div>
+              <div className="mt-4">
+                <label htmlFor="bridge-key" className="wf-label">配对密钥</label>
+                <div className="flex items-center gap-2">
+                  <input id="bridge-key" readOnly
+                    type={showBridgeKey ? 'text' : 'password'}
+                    value={bridge?.pairingKey ?? ''}
+                    placeholder="尚未生成"
+                    className={`${channelInputCls} flex-1 font-mono`} />
+                  <button type="button" disabled={!bridge?.hasPairingKey}
+                    onClick={() => setShowBridgeKey((v) => !v)} className={channelBtnCls}>
+                    {showBridgeKey ? '隐藏' : '显示'}
+                  </button>
+                  {bridge?.hasPairingKey ? (
+                    <button type="button"
+                      onClick={() => copyChannelText(bridge.pairingKey, '配对密钥')}
+                      className={channelBtnCls}>复制密钥</button>
+                  ) : (
+                    <button type="button" disabled={bridgeBusy !== ''}
+                      onClick={async () => {
+                        setBridgeBusy('key');
+                        try { applyBridge(await window.museDesk.ensureBrowserBridgeKey()); }
+                        finally { setBridgeBusy(''); }
+                      }}
+                      className={channelBtnCls}>生成密钥</button>
+                  )}
+                  <button type="button" disabled={bridgeBusy !== '' || !bridge?.hasPairingKey}
+                    onClick={async () => {
+                      if (!window.confirm('重置后旧密钥立即失效，已配对扩展会被断开，需要重新填入新密钥。继续吗？')) return;
+                      setBridgeBusy('key');
+                      try {
+                        applyBridge(await window.museDesk.regenerateBrowserBridgeKey());
+                        setFeedback('配对密钥已重置，旧密钥已失效');
+                      } finally { setBridgeBusy(''); }
+                    }}
+                    className={channelBtnCls}>重置</button>
+                </div>
+                <p className="text-[12px] text-[var(--wf-tertiary)] mt-1.5">
+                  密钥{bridge?.keyStorage === 'safeStorage' ? '由系统安全存储加密保存' : '保存在本机配置文件（0600）'}，不随同步/导出离开本机。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 mt-4">
+                <button type="button" disabled={bridgeBusy !== ''}
+                  onClick={async () => {
+                    setBridgeBusy('ext');
+                    try {
+                      const res = await window.museDesk.prepareBrowserExtension();
+                      applyBridge(res.status);
+                      setFeedback(res.ok
+                        ? '扩展目录已准备好，按下方步骤加载'
+                        : (res.error || '准备扩展目录失败'));
+                    } finally { setBridgeBusy(''); }
+                  }}
+                  className={channelBtnCls}>准备扩展目录</button>
+                <button type="button" disabled={!bridge?.extensionDir}
+                  onClick={() => bridge?.extensionDir && copyChannelText(bridge.extensionDir, '扩展目录路径')}
+                  className={channelBtnCls}>复制扩展目录</button>
+                <button type="button" disabled={!bridge?.extensionDir}
+                  onClick={async () => {
+                    const res = await window.museDesk.openBrowserExtensionDir();
+                    if (!res.ok) setFeedback(res.error || '打开扩展目录失败');
+                  }}
+                  className={channelBtnCls}>打开目录</button>
+                <button type="button"
+                  onClick={() => copyChannelText('chrome://extensions', ' chrome://extensions')}
+                  className={channelBtnCls}>复制 chrome://extensions</button>
+              </div>
+              {bridge?.extensionDir && (
+                <p className="text-[12px] text-[var(--wf-tertiary)] mt-2 break-all select-text">
+                  扩展目录：{bridge.extensionDir}
+                </p>
+              )}
+              <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-2">
+                安装：地址栏打开 chrome://extensions（Edge 用 edge://extensions）→ 开启开发者模式 →
+                「加载已解压的扩展程序」选上方目录 → 打开扩展选项，填入端口与配对密钥。
+                密钥不写进扩展目录，复制目录不会泄露。
+              </p>
+            </div>
+
+            <div className="border-t border-[var(--wf-hairline)] pt-5">
+              <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">外部消息通道</h3>
+              <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                微信 iLink 与 QQ 机器人配置只保存在本机（密钥加密存储、不随同步/导出）。
+                消息收发协议尚未接入，所有通道当前均为未连接，不会收发消息。
+              </p>
+              {imList.length === 0 ? (
+                <p className="text-[13px] text-[var(--wf-secondary)] py-3">尚未添加通道。</p>
+              ) : imList.map((ch) => (
+                <div key={ch.id} className="flex items-start justify-between gap-3 py-3 border-b border-[var(--wf-hairline)] last:border-b-0">
+                  <div className="min-w-0">
+                    <div className="text-[14px] text-[var(--wf-ink)]">
+                      {ch.name}
+                      <span className="ml-2 text-[12px] text-[var(--wf-tertiary)]">
+                        {ch.kind === 'wechat-ilink' ? '微信 iLink' : 'QQ 机器人'}
+                      </span>
+                      <span className="ml-2 text-[12px] text-[var(--wf-warning)]">{ch.stateLabel}</span>
+                    </div>
+                    <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-0.5">{ch.statusReason}</p>
+                    <p className="text-[12px] text-[var(--wf-tertiary)] mt-0.5 break-all">
+                      {ch.kind === 'wechat-ilink'
+                        ? `${ch.wechatBaseUrl || '未填服务地址'} · Bot Token ${ch.hasWechatBotToken ? '已保存' : '未保存'}`
+                        : `AppID ${ch.qqAppId || '未填'}${ch.qqSandbox ? ' · 沙箱' : ''} · ClientSecret ${ch.hasQqClientSecret ? '已保存' : '未保存'}`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input type="checkbox" aria-label={`启用通道 ${ch.name}`}
+                      checked={ch.enabled} disabled={imBusy !== ''}
+                      onChange={async (e) => {
+                        setImBusy(ch.id);
+                        try {
+                          const res = await window.museDesk.updateImChannel(ch.id, { enabled: e.target.checked });
+                          if (!res.ok) setFeedback(res.error || '更新通道失败');
+                          setImList(await window.museDesk.listImChannels());
+                        } finally { setImBusy(''); }
+                      }}
+                      className="w-5 h-5 accent-[var(--wf-accent)]" />
+                    <button type="button" disabled={imBusy !== ''}
+                      onClick={async () => {
+                        if (!window.confirm(`删除通道「${ch.name}」？本机保存的密钥会一并删除。`)) return;
+                        setImBusy(ch.id);
+                        try {
+                          const res = await window.museDesk.removeImChannel(ch.id);
+                          if (!res.ok) setFeedback(res.error || '删除通道失败');
+                          setImList(await window.museDesk.listImChannels());
+                        } finally { setImBusy(''); }
+                      }}
+                      className={channelBtnCls}>删除</button>
+                  </div>
+                </div>
+              ))}
+
+              <div className="mt-4 space-y-3">
+                <div className="flex gap-2">
+                  <select aria-label="通道类型" value={imDraft.kind}
+                    onChange={(e) => setImDraft((d) => ({ ...d, kind: e.target.value as ImChannelKind }))}
+                    className={`${channelInputCls} w-40 shrink-0`}>
+                    <option value="wechat-ilink">微信 iLink</option>
+                    <option value="qq-bot">QQ 机器人</option>
+                  </select>
+                  <input aria-label="通道名称" placeholder="名称（可选）" value={imDraft.name}
+                    onChange={(e) => setImDraft((d) => ({ ...d, name: e.target.value }))}
+                    className={`${channelInputCls} flex-1`} />
+                </div>
+                {imDraft.kind === 'wechat-ilink' ? (
+                  <>
+                    <input aria-label="微信 iLink 服务地址" placeholder="iLink 服务地址 https://…"
+                      value={imDraft.wechatBaseUrl} spellCheck={false}
+                      onChange={(e) => setImDraft((d) => ({ ...d, wechatBaseUrl: e.target.value }))}
+                      className={channelInputCls} />
+                    <input aria-label="微信 Bot Token" type="password" autoComplete="off"
+                      placeholder="Bot Token（扫码绑定后填入）" value={imDraft.wechatBotToken}
+                      onChange={(e) => setImDraft((d) => ({ ...d, wechatBotToken: e.target.value }))}
+                      className={channelInputCls} />
+                    <div className="flex gap-2">
+                      <input aria-label="微信 Bot ID" placeholder="Bot ID（可选）" value={imDraft.wechatBotId}
+                        onChange={(e) => setImDraft((d) => ({ ...d, wechatBotId: e.target.value }))}
+                        className={`${channelInputCls} flex-1`} />
+                      <input aria-label="微信 User ID" placeholder="User ID（可选）" value={imDraft.wechatUserId}
+                        onChange={(e) => setImDraft((d) => ({ ...d, wechatUserId: e.target.value }))}
+                        className={`${channelInputCls} flex-1`} />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <input aria-label="QQ AppID" placeholder="QQ 机器人 AppID" value={imDraft.qqAppId}
+                      spellCheck={false}
+                      onChange={(e) => setImDraft((d) => ({ ...d, qqAppId: e.target.value }))}
+                      className={channelInputCls} />
+                    <input aria-label="QQ ClientSecret" type="password" autoComplete="off"
+                      placeholder="ClientSecret" value={imDraft.qqClientSecret}
+                      onChange={(e) => setImDraft((d) => ({ ...d, qqClientSecret: e.target.value }))}
+                      className={channelInputCls} />
+                    <label className="flex items-center gap-2 text-[13px] text-[var(--wf-secondary)] cursor-pointer">
+                      <input type="checkbox" checked={imDraft.qqSandbox}
+                        onChange={(e) => setImDraft((d) => ({ ...d, qqSandbox: e.target.checked }))}
+                        className="w-4 h-4 accent-[var(--wf-accent)]" />
+                      沙箱环境
+                    </label>
+                  </>
+                )}
+                <button type="button" disabled={imBusy !== ''}
+                  onClick={() => void handleAddImChannel()}
+                  className="wf-press h-10 px-5 rounded-full bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium disabled:opacity-50">
+                  {imBusy === 'add' ? '保存中…' : '添加通道'}
+                </button>
+              </div>
+            </div>
           </section>
           <details data-section="health" open={section === 'health'} className={`${section === 'update' || section === 'health' ? '' : 'hidden'} space-y-3 rounded-xl bg-[var(--wf-list)] px-6 py-5`}>
             <summary className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1 cursor-pointer">

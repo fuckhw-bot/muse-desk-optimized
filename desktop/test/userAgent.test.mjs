@@ -2,11 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   alignClientHintHeaders,
+  languageOverrideScript,
   QUOTA_REQUEST_HEADER,
   chromeVersionFromUa,
   cleanUserAgent,
   isVerificationUrl,
 } from '../src/lib/userAgent.ts';
+import {
+  buildPresetUserAgent, normalizeAccountLanguage,
+  normalizeCustomUserAgent, resolveAccountFingerprint,
+  accountFingerprintChanged,
+} from '../src/types.ts';
 
 const RAW_WIN =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) AIPro/1.8.8 Chrome/130.0.6723.191 Electron/33.4.11 Safari/537.36';
@@ -84,4 +90,31 @@ test('quota marker: hook strips it and does not rewrite UA/hints', () => {
   assert.equal(out['sec-ch-ua-platform'], '"macOS"');
   assert.match(out['sec-ch-ua'], /136/);
   assert.equal(out.Cookie, 'session=x');
+});
+
+test('fingerprint preset UA swaps platform only, keeps real Chrome version', () => {
+  assert.equal(
+    buildPresetUserAgent('macos-chrome', '130.0.6723.191'),
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.191 Safari/537.36');
+  assert.equal(buildPresetUserAgent('auto', '130.0.6723.191'), null);
+  assert.equal(buildPresetUserAgent('windows-chrome', null), null);
+  assert.equal(buildPresetUserAgent('windows-chrome', 'bogus'), null);
+});
+
+test('fingerprint language/custom-UA validation and resolution', () => {
+  assert.equal(normalizeAccountLanguage('en-US,en;q=0.9'), 'en-US,en');
+  assert.equal(normalizeAccountLanguage('not a lang'), undefined);
+  assert.equal(normalizeAccountLanguage(''), undefined);
+  assert.equal(normalizeCustomUserAgent(
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36') !== undefined, true);
+  assert.equal(normalizeCustomUserAgent(
+    'Mozilla/5.0 (Windows NT 10.0) AIPro/2.3.0 Electron/33 Chrome/130.0.0.0'), undefined);
+  const fp = resolveAccountFingerprint({});
+  assert.equal(fp.userAgentPreset, 'auto');
+  assert.equal(fp.language, 'zh-CN,zh,en-US,en');
+  assert.equal(accountFingerprintChanged({}, { language: 'en-US,en' }), true);
+  assert.equal(accountFingerprintChanged(
+    { userAgentPreset: 'auto' }, {}), false);
+  assert.match(languageOverrideScript('ja-JP,ja'), /ja-JP/);
+  assert.equal(languageOverrideScript('bogus lang!'), '');
 });

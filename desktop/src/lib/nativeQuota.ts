@@ -261,6 +261,73 @@ export function buildEntryCookieHeader(
   };
 }
 
+
+// ------------------------------------------------- Muse 409 auto-repair
+
+/** Diagnostic endpoint marker recorded when the one-shot repair runs. */
+export const MUSE_QUOTA_409_REPAIR_MARKER = 'quota-409-repair';
+
+/** Per-account throttle for the automatic 409 repair (~15 minutes). */
+export const MUSE_QUOTA_409_REPAIR_THROTTLE_MS = 15 * 60_000;
+
+/**
+ * Deployment-affinity cookie names (Vercel skew protection pins a
+ * client to one deployment via e.g. `__vdpl`; a stale pin makes the
+ * subscription server action answer 409 after a redeploy). Auth /
+ * session / token-shaped names are NEVER affinity cookies, even if
+ * they also mention vercel/deployment/skew — clearing one of those
+ * would log the account out, which this repair must not do.
+ */
+export function isDeploymentAffinityCookieName(name: string): boolean {
+  const n = (name ?? '').trim().toLowerCase();
+  if (!n) return false;
+  if (/(auth|session|token|secret|password|passwd|credential|login|oauth|jwt|refresh|access|cookie)/.test(n)) {
+    return false;
+  }
+  return /^__?vdpl(?:$|[_-])/.test(n)
+    || /^__?dpl(?:$|[_-])/.test(n)
+    || /^__?vercel(?:$|[_-])/.test(n)
+    || /(?:^|[_-])deployment(?:$|[_-])/.test(n)
+    || /(?:^|[_-])skew(?:$|[_-])/.test(n);
+}
+
+/**
+ * Affinity cookies scoped to the Muse host (exact host or a
+ * subdomain cookie for it). Cookies for any other domain in the
+ * partition are left alone.
+ */
+export function selectDeploymentAffinityCookies(
+  cookies: CookieLike[],
+  host = 'muse.ai'
+): CookieLike[] {
+  const target = host.trim().toLowerCase().replace(/^\./, '');
+  return (cookies ?? []).filter((c) => {
+    if (!isDeploymentAffinityCookieName(c?.name ?? '')) return false;
+    const domain = (c.domain ?? '').trim().toLowerCase().replace(/^\./, '');
+    return domain === target || domain.endsWith(`.${target}`);
+  });
+}
+
+/**
+ * True when a Muse native-quota result should trigger the one-shot
+ * affinity repair: a 409 was seen, no label was read, the account is
+ * not simply logged out, and the per-account throttle has elapsed.
+ */
+export function shouldAutoRepairMuseQuota409(
+  platform: string,
+  result: Pick<NativeQuotaResult, 'label' | 'endpointsTried' | 'unauthenticated'> | null | undefined,
+  lastRepairAt: number,
+  now: number,
+  throttleMs: number = MUSE_QUOTA_409_REPAIR_THROTTLE_MS
+): boolean {
+  if (platform !== 'muse' || !result || result.label) return false;
+  if (result.unauthenticated) return false;
+  if (!(result.endpointsTried ?? []).some((e) => /(?:^|:)409(?:x\d+)?$/.test(e))) {
+    return false;
+  }
+  return now - (lastRepairAt || 0) >= throttleMs;
+}
+
 // ------------------------------------------------------------ Muse RSC
 
 /** First `limit` /_next/static/*.js chunk URLs from page HTML. */

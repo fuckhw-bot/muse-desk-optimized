@@ -7,6 +7,7 @@ import { checkPersistedConfig } from '../src/lib/parsers';
 import type { PromptTemplate } from '../src/lib/features';
 import {
   normalizeKeepAliveLevel,
+  normalizeQuotaIntervalMinutes,
   sanitizeSession,
   type SessionState,
 } from '../src/lib/keepAlive';
@@ -94,6 +95,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lastSyncError: '',
   syncLoginStateEnabled: true,
   lastSyncNotice: '',
+  quotaIntervalMinutes: 15,
+  protocolDirectEnabled: true,
 };
 
 export const DEFAULT_SPLIT: SplitState = {
@@ -196,6 +199,11 @@ export class ConfigStore {
           keepAliveLevel: normalizeKeepAliveLevel(
             parsed.settings?.keepAliveLevel
           ),
+          quotaIntervalMinutes: normalizeQuotaIntervalMinutes(
+            parsed.settings?.quotaIntervalMinutes
+          ),
+          protocolDirectEnabled:
+            parsed.settings?.protocolDirectEnabled !== false,
         };
         // One-time UX migration: a device that never finished sync
         // setup (no credentials, never synced) still carries the old
@@ -694,6 +702,10 @@ export class ConfigStore {
         pinned: sync.pinned,
         proxyUrl: '',
         timezone: sync.timezone,
+        userAgentPreset: sync.userAgentPreset && sync.userAgentPreset !== 'auto'
+          ? sync.userAgentPreset as Account['userAgentPreset'] : undefined,
+        customUserAgent: sync.customUserAgent || undefined,
+        language: sync.language || undefined,
         zoomFactor: 1,
         muted: false,
         tags: [...sync.tags],

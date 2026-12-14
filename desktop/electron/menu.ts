@@ -83,6 +83,24 @@ export function showAccountContextMenu(
       },
     },
     {
+      label: '修复此账号（清缓存分区）…',
+      click: async () => {
+        const res = await dialog.showMessageBox(mainWindow, {
+          type: 'warning',
+          buttons: ['取消', '确认修复'],
+          defaultId: 0,
+          cancelId: 0,
+          title: '修复此账号',
+          message: `确定要修复「${account.note?.trim() || account.name}」吗？`,
+          detail: '将关闭此账号的页面与独立窗口，清除其独立分区的 Cookie、本地存储与全部缓存。'
+            + '只会退出这一个账号，修复后需要重新登录；其他账号不受影响。',
+        });
+        if (res.response === 1) {
+          await viewManager.clearAccountSession(accountId);
+        }
+      },
+    },
+    {
       label: '额度冷却倒计时',
       submenu: [
         { label: '30 分钟后提醒', click: () => setCooldown(30, '30 分钟冷却') },
@@ -142,23 +160,6 @@ export function showAccountContextMenu(
       click: () => viewManager.openDevTools(accountId),
     },
     { type: 'separator' },
-    {
-      label: '清除此账号登录缓存…',
-      click: async () => {
-        const res = await dialog.showMessageBox(mainWindow, {
-          type: 'warning',
-          buttons: ['取消', '确认清除'],
-          defaultId: 0,
-          cancelId: 0,
-          title: '清除登录缓存',
-          message: `确定要清除「${account.note?.trim() || account.name}」的 Cookie 与本地缓存吗？`,
-          detail: '清除后需要重新登录该账号，不影响其他账号。',
-        });
-        if (res.response === 1) {
-          await viewManager.clearAccountSession(accountId);
-        }
-      },
-    },
     {
       label: '删除账号…',
       click: async () => {

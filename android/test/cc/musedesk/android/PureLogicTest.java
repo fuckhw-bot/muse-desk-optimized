@@ -496,6 +496,39 @@ public class PureLogicTest {
                         .contains("/api/usage"), true);
         check("quota endpoints gemini none",
                 QuotaProbe.endpointsFor("gemini").length, 0);
+        // Social platforms (2.3.0): no quota probe/endpoints, ever.
+        for (String social : new String[]{"tiktok", "whatsapp",
+                "telegram", "instagram", "facebook", "x"}) {
+            check("social platform " + social,
+                    QuotaProbe.isSocialPlatform(social), true);
+            check("social no quota endpoints " + social,
+                    QuotaProbe.endpointsFor(social).length, 0);
+        }
+        check("ai not social",
+                QuotaProbe.isSocialPlatform("muse")
+                        || QuotaProbe.isSocialPlatform("chatgpt")
+                        || QuotaProbe.isSocialPlatform("custom")
+                        || QuotaProbe.isSocialPlatform(null), false);
+        // Social cookie domains: cross-domain login + web.* parents.
+        check("whatsapp parent cookie domain",
+                SessionSync.extraDomains("whatsapp")
+                        .contains(".whatsapp.com"), true);
+        check("telegram parent + t.me cookie domains",
+                SessionSync.extraDomains("telegram")
+                        .contains(".telegram.org")
+                        && SessionSync.extraDomains("telegram")
+                                .contains(".t.me"), true);
+        check("facebook messenger/meta cookie domains",
+                SessionSync.extraDomains("facebook")
+                        .contains(".messenger.com")
+                        && SessionSync.extraDomains("facebook")
+                                .contains(".meta.com"), true);
+        check("instagram meta cookie domain",
+                SessionSync.extraDomains("instagram")
+                        .contains(".meta.com"), true);
+        check("x twitter cookie domain",
+                SessionSync.extraDomains("x")
+                        .contains(".twitter.com"), true);
         check("quota label hark windows accepted",
                 QuotaProbe.isQuotaLabel(
                         "额度池剩余 20%（已用 80/100） · 今日剩余 70%（已用 3/10）"),
@@ -1279,6 +1312,84 @@ public class PureLogicTest {
                         && AutoApprove.script(true).contains("password")
                         && AutoApprove.script(true).contains("MAX_CLICKS=20"),
                 true);
+
+        // ---- 2.2.5 Muse 409 deployment-affinity auto-repair ----
+        check("affinity __vdpl",
+                NativeQuota.isDeploymentAffinityCookie("__vdpl"), true);
+        check("affinity __vdpl suffix",
+                NativeQuota.isDeploymentAffinityCookie("__vdpl_abc123"), true);
+        check("affinity __vercel deployment",
+                NativeQuota.isDeploymentAffinityCookie(
+                        "__vercel_deployment"), true);
+        check("affinity deployment name",
+                NativeQuota.isDeploymentAffinityCookie(
+                        "x-deployment-id"), true);
+        check("affinity skew name",
+                NativeQuota.isDeploymentAffinityCookie(
+                        "skew-protection"), true);
+        check("affinity never vercel auth",
+                NativeQuota.isDeploymentAffinityCookie("__vercel_auth"),
+                false);
+        check("affinity never deployment session",
+                NativeQuota.isDeploymentAffinityCookie(
+                        "deployment_session"), false);
+        check("affinity never session token",
+                NativeQuota.isDeploymentAffinityCookie(
+                        "__Secure-session-token"), false);
+        check("affinity never authjs session",
+                NativeQuota.isDeploymentAffinityCookie(
+                        "authjs.session-token"), false);
+        check("affinity never vercel jwt",
+                NativeQuota.isDeploymentAffinityCookie("_vercel_jwt"),
+                false);
+        check("affinity normal cookie untouched",
+                NativeQuota.isDeploymentAffinityCookie("theme")
+                        || NativeQuota.isDeploymentAffinityCookie(null)
+                        || NativeQuota.isDeploymentAffinityCookie(""),
+                false);
+        check("affinity names from header deduped, no values",
+                NativeQuota.deploymentAffinityCookieNames(
+                        "__vdpl=secret1; session=secret2; "
+                                + "__vdpl=secret3; skew_id=x; theme=dark")
+                        .toString(),
+                "[__vdpl, skew_id]");
+        check("affinity expired value domain variant",
+                NativeQuota.expiredCookieValue("__vdpl", ".muse.ai"),
+                "__vdpl=; Path=/; Max-Age=0; "
+                        + "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; "
+                        + "Domain=.muse.ai");
+        check("affinity expired value host-only",
+                NativeQuota.expiredCookieValue("__vdpl", "")
+                        .contains("Domain="), false);
+        check("affinity expired value refuses auth cookie",
+                NativeQuota.expiredCookieValue("session", ".muse.ai"),
+                "");
+        check("affinity expired value refuses bad domain",
+                NativeQuota.expiredCookieValue("__vdpl", ".muse.ai/x"),
+                "");
+        NativeQuota.Result r409 = new NativeQuota.Result();
+        r409.actionStatus = 409;
+        check("409 no label muse eligible",
+                NativeQuota.isMuseAction409NoLabel("muse", r409), true);
+        check("409 hark not eligible",
+                NativeQuota.isMuseAction409NoLabel("hark", r409), false);
+        r409.label = "剩余 40%";
+        check("409 with label not eligible",
+                NativeQuota.isMuseAction409NoLabel("muse", r409), false);
+        r409.label = "";
+        r409.unauthenticated = true;
+        check("409 unauthenticated not eligible",
+                NativeQuota.isMuseAction409NoLabel("muse", r409), false);
+        r409.unauthenticated = false;
+        r409.proxyFailed = true;
+        check("409 proxy-failed stays fail-closed",
+                NativeQuota.isMuseAction409NoLabel("muse", r409), false);
+        r409.proxyFailed = false;
+        r409.actionStatus = 200;
+        check("200 no label not 409 repair",
+                NativeQuota.isMuseAction409NoLabel("muse", r409), false);
+        check("409 null result safe",
+                NativeQuota.isMuseAction409NoLabel("muse", null), false);
 
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");

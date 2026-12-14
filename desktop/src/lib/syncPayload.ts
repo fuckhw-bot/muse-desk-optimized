@@ -15,8 +15,9 @@
  *     sessions:[{accountId,platform,updatedAt,cookies:[...],localStorage?}] }
  * Android 差异（解析时归一化）：notebook 可能是 notes.md 原文字符串、
  * prompts 可能只有 {title,body} 无 id、tags 可能是逗号字符串、url 可能为 ''。
- * 登录态（Cookie/localStorage）只出现在逐账号 opt-in（syncLoginState）
- * 的 sessions 里，随同一 AES-GCM 信封加密；未开启的账号绝不导出。
+ * 登录态（Cookie/localStorage）随同一 AES-GCM 信封加密。NAS 同步只
+ * 收集逐账号 opt-in（syncLoginState）的 sessions；用户显式加密导出
+ * 则包含全部账号登录态，显式导入也强制恢复（见 force 决策函数）。
  * 不含代理密码 / PIN / WebDAV 密码 / 同步密码。
  * 合并按 id；session 按 updatedAt 新者胜，旧 session 不覆盖本地新登录。
  */
@@ -36,7 +37,12 @@ const PLATFORM_HOME_FALLBACK: Record<string, string> = {
   qianwen: 'https://www.qianwen.com', wenxin: 'https://yiyan.baidu.com',
   chatglm: 'https://chatglm.cn', yuanbao: 'https://yuanbao.tencent.com',
   xinghuo: 'https://xinghuo.xfyun.cn', hailuo: 'https://hailuoai.com',
-  stepfun: 'https://chat.stepfun.com', custom: 'https://example.com',
+  stepfun: 'https://chat.stepfun.com',
+  tiktok: 'https://www.tiktok.com', whatsapp: 'https://web.whatsapp.com',
+  telegram: 'https://web.telegram.org',
+  instagram: 'https://www.instagram.com',
+  facebook: 'https://www.facebook.com', x: 'https://x.com',
+  custom: 'https://example.com',
 };
 import type { PromptTemplate } from './features';
 import {
@@ -63,6 +69,12 @@ export interface SyncAccount {
   quotaLabel?: string;
   quotaCheckedAt?: number;
   quotaUnknownReason?: string;
+  /** Fingerprint prefs; always written by current builds (''/auto =
+   *  cleared) so clearing on one end propagates. Undefined in old
+   *  payloads = keep local (same rule as timezone). */
+  userAgentPreset?: string;
+  customUserAgent?: string;
+  language?: string;
 }
 
 /** One cookie in a synced session. expires = epoch seconds. */
@@ -82,7 +94,7 @@ export interface SyncLocalStorage {
   items: Record<string, string>;
 }
 
-/** Encrypted login state for one opted-in account. */
+/** Encrypted login state for one account. */
 export interface SyncSession {
   accountId: string;
   platform: string;
@@ -128,7 +140,8 @@ export function buildSyncPayload(input: {
   device: SyncDevice;
   deviceName?: string;
   updatedAt?: number;
-  /** Sessions for opted-in accounts only; caller collects + filters. */
+  /** Sessions collected by the caller (NAS sync: opt-in only;
+   *  explicit encrypted export: every account). */
   sessions?: SyncSession[];
 }): SyncPayload {
   const settings: Record<string, unknown> = {};
@@ -158,6 +171,9 @@ export function buildSyncPayload(input: {
       ...(a.quotaCheckedAt ? { quotaCheckedAt: a.quotaCheckedAt } : {}),
       ...(a.quotaUnknownReason
         ? { quotaUnknownReason: a.quotaUnknownReason } : {}),
+      userAgentPreset: a.userAgentPreset ?? 'auto',
+      customUserAgent: a.customUserAgent ?? '',
+      language: a.language ?? '',
     })),
     prompts: input.prompts.map((p) => ({ ...p })),
     notebook: input.notes.map((n) => ({ ...n, tags: [...n.tags] })),
@@ -182,6 +198,30 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 const num = (v: unknown, fallback = 0) =>
   typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+
+/** Mirror of normalizeCustomUserAgent (types.ts), '' = cleared/invalid. */
+function validSyncCustomUa(raw: string): string {
+  const ua = raw.replace(/\s+/g, ' ').trim();
+  if (!ua) return '';
+  if (ua.length < 20 || ua.length > 512) return '';
+  if (!/^Mozilla\/5\.0 \(/.test(ua)) return '';
+  if (/electron|aipro|ai\s?pro|musedesk|webview/i.test(ua)) return '';
+  return ua;
+}
+
+/** Mirror of normalizeAccountLanguage (types.ts), '' = cleared/invalid. */
+function validSyncLanguage(raw: string): string {
+  const tags: string[] = [];
+  for (const part of raw.split(',')) {
+    const tag = part.split(';')[0].trim();
+    if (!tag || tag === '*') continue;
+    if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(tag)) return '';
+    if (!tags.some((t) => t.toLowerCase() === tag.toLowerCase())) tags.push(tag);
+    if (tags.length >= 6) break;
+  }
+  const joined = tags.join(',');
+  return joined.length <= 64 ? joined : '';
+}
 
 /** Validate/normalize a decrypted payload; throws on a foreign shape. */
 export function parseSyncPayload(jsonText: string): SyncPayload {
@@ -228,6 +268,18 @@ export function parseSyncPayload(jsonText: string): SyncPayload {
       ...(str(item.quotaUnknownReason)
         ? { quotaUnknownReason: str(item.quotaUnknownReason).slice(0, 32) }
         : {}),
+      // Fingerprint: validate like types.ts (preset allow-list, UA
+      // shape without embedded-shell tokens, language tag list);
+      // invalid values are dropped, never applied.
+      ...(typeof item.userAgentPreset === 'string'
+        && ['auto', 'windows-chrome', 'macos-chrome', 'linux-chrome']
+          .includes(item.userAgentPreset)
+        ? { userAgentPreset: item.userAgentPreset } : {}),
+      ...(typeof item.customUserAgent === 'string'
+        ? { customUserAgent: validSyncCustomUa(item.customUserAgent) }
+        : {}),
+      ...(typeof item.language === 'string'
+        ? { language: validSyncLanguage(item.language) } : {}),
     });
   }
   const accounts = dedupeById(parsedAccounts, IMPORT_CAPS.accounts);
@@ -482,6 +534,60 @@ export function shouldApplySession(
 }
 
 /**
+ * Collect decision. NAS sync requires the master gate + per-account
+ * opt-in; an explicit encrypted export (force) includes EVERY
+ * account's session regardless of both gates. Domain filtering of
+ * the cookies themselves always applies (caller side).
+ */
+export function shouldCollectSyncSession(input: {
+  force: boolean;
+  masterEnabled: boolean;
+  optedIn: boolean;
+}): boolean {
+  if (input.force) return true;
+  return input.masterEnabled && input.optedIn;
+}
+
+/**
+ * Apply decision. NAS sync requires master gate + opt-in + newer-
+ * wins; an explicit import (force) restores the session regardless
+ * of all three. Domain/expiry filtering always applies (caller).
+ */
+export function shouldApplySyncSession(input: {
+  force: boolean;
+  masterEnabled: boolean;
+  optedIn: boolean;
+  localUpdatedAt: number;
+  remoteUpdatedAt: number;
+}): boolean {
+  if (input.force) return true;
+  if (!input.masterEnabled || !input.optedIn) return false;
+  return shouldApplySession(input.localUpdatedAt, input.remoteUpdatedAt);
+}
+
+/**
+ * Parse text as a plain (unencrypted) sync payload, or null when it
+ * is some other shape (legacy config, .maam, junk). Lets import
+ * auto-detect a decrypted/plain sync payload without throwing.
+ */
+export function tryParseSyncPayload(jsonText: string): SyncPayload | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(jsonText) as unknown;
+  } catch {
+    return null;
+  }
+  if (!isObj(raw) || raw.syncVersion !== 1 || !Array.isArray(raw.accounts)) {
+    return null;
+  }
+  try {
+    return parseSyncPayload(jsonText);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Union of two session sets, per account the newer updatedAt wins.
  * Uploads merge the remote set in so a device that cannot collect a
  * session (master gate off, account asleep) never erases another
@@ -631,6 +737,10 @@ export function legacyConfigToSyncPayload(jsonText: string): SyncPayload {
         quotaLabel: a.quotaLabel,
         quotaCheckedAt: a.quotaCheckedAt,
         quotaUnknownReason: a.quotaUnknownReason,
+        userAgentPreset: a.userAgentPreset,
+        customUserAgent: a.customUserAgent,
+        language: a.language,
+        timezone: a.timezone,
       })),
       prompts: [],
       notebook: Array.isArray(raw.notes) ? raw.notes : [],
@@ -685,6 +795,17 @@ export function mergeSyncPayload(
       tags: [...sync.tags],
       note: sync.note,
       timezone: sync.timezone ?? existing.timezone,
+      // Fingerprint: present-in-payload wins (''/auto clears), absent
+      // (old payload) keeps local.
+      userAgentPreset: sync.userAgentPreset !== undefined
+        ? (sync.userAgentPreset === 'auto'
+          ? undefined
+          : sync.userAgentPreset as Account['userAgentPreset'])
+        : existing.userAgentPreset,
+      customUserAgent: sync.customUserAgent !== undefined
+        ? (sync.customUserAgent || undefined) : existing.customUserAgent,
+      language: sync.language !== undefined
+        ? (sync.language || undefined) : existing.language,
       // Opt-in flag travels with the account (old payloads keep local).
       syncLoginState: sync.syncLoginState ?? existing.syncLoginState,
       avatarUrl: existing.customAvatar

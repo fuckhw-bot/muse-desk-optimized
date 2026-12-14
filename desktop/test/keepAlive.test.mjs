@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clampKeepAliveCap,
   needsPowerSaveBlocker,
+  quotaSweepDue,
   normalizeKeepAliveLevel,
   sanitizeSession,
   shouldAutoHibernate,
@@ -54,4 +56,25 @@ test('sanitizeSession drops unknown accounts and bad urls, clamps index', () => 
   assert.equal(session.savedAt, 123);
   assert.deepEqual(sanitizeSession(null, valid).openAccountIds, []);
   assert.deepEqual(sanitizeSession('junk', valid).tabs, {});
+});
+
+test('keepalive cap clamps at 24 (largest preset takes effect)', () => {
+  assert.equal(clampKeepAliveCap(undefined), 6);
+  assert.equal(clampKeepAliveCap(4), 4);
+  assert.equal(clampKeepAliveCap(16), 16);
+  assert.equal(clampKeepAliveCap(24), 24);
+  assert.equal(clampKeepAliveCap(50), 24);
+  assert.equal(clampKeepAliveCap(0), 1);
+  assert.equal(clampKeepAliveCap(NaN), 6);
+});
+
+test('quota sweep honors interval pref and protocol-direct switch', () => {
+  const base = { now: 100_000_000, lastSweepAt: 0, intervalMinutes: 15, protocolDirectEnabled: true };
+  assert.equal(quotaSweepDue(base), true); // startup kickoff
+  assert.equal(quotaSweepDue({ ...base, intervalMinutes: 0 }), false);
+  assert.equal(quotaSweepDue({ ...base, protocolDirectEnabled: false }), false);
+  assert.equal(quotaSweepDue({ ...base, lastSweepAt: base.now - 14 * 60_000 }), false);
+  assert.equal(quotaSweepDue({ ...base, lastSweepAt: base.now - 15 * 60_000 }), true);
+  assert.equal(quotaSweepDue({ ...base, intervalMinutes: 60, lastSweepAt: base.now - 30 * 60_000 }), false);
+  assert.equal(quotaSweepDue({ ...base, intervalMinutes: 999 }), true); // invalid -> 15
 });

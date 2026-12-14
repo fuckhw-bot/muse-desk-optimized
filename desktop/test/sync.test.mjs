@@ -8,6 +8,7 @@ import {
   filterApplicableCookies, mergeSyncSessions, isRetryableSyncStatus,
   syncRetryDelayMs, planAutoSync, encodeSyncStatus, parseSyncStatus,
   normalizeNasAddress, friendlySyncError,
+  shouldCollectSyncSession, shouldApplySyncSession, tryParseSyncPayload,
 } from '../src/lib/syncPayload.ts';
 import { parseQuotaLabel, parseQuotaPayload, parseQuotaProbe } from '../src/lib/quota.ts';
 import { PLATFORM_HOME_URL } from '../src/types.ts';
@@ -46,7 +47,8 @@ test('sync payload without opt-in carries no cookies/secrets, safe settings only
   assert.equal(payload.syncVersion, 1);
   assert.equal(payload.updatedAt, 123);
   assert.deepEqual(Object.keys(payload.accounts[0]).sort(),
-    ['id', 'name', 'note', 'pinned', 'platform', 'syncLoginState', 'tags', 'url']);
+    ['customUserAgent', 'id', 'language', 'name', 'note', 'pinned',
+     'platform', 'syncLoginState', 'tags', 'url', 'userAgentPreset']);
   assert.equal(payload.accounts[0].syncLoginState, false);
   assert.deepEqual(payload.sessions, []);
   assert.ok(!text.includes('secret') && !text.includes('7890') && !text.includes('cookie'));
@@ -420,4 +422,112 @@ test('friendlySyncError is plain Chinese with a next step, never raw English', (
   for (const status of [401, 404, 409, 412, 413, 429, 500, 418, 0]) {
     assert.match(friendlySyncError({ status }), /怎么办/);
   }
+});
+
+
+test('explicit export/import force: gates + newer-wins bypassed only', () => {
+  // NAS sync: master gate and opt-in both required.
+  assert.equal(shouldCollectSyncSession(
+    { force: false, masterEnabled: true, optedIn: true }), true);
+  assert.equal(shouldCollectSyncSession(
+    { force: false, masterEnabled: false, optedIn: true }), false);
+  assert.equal(shouldCollectSyncSession(
+    { force: false, masterEnabled: true, optedIn: false }), false);
+  // Explicit encrypted export: every account, gates bypassed.
+  assert.equal(shouldCollectSyncSession(
+    { force: true, masterEnabled: false, optedIn: false }), true);
+  // NAS apply: gates + newer-wins.
+  const base = { masterEnabled: true, optedIn: true,
+    localUpdatedAt: 200, remoteUpdatedAt: 100 };
+  assert.equal(shouldApplySyncSession({ ...base, force: false }), false);
+  assert.equal(shouldApplySyncSession(
+    { ...base, force: false, remoteUpdatedAt: 300 }), true);
+  assert.equal(shouldApplySyncSession(
+    { ...base, force: false, optedIn: false, remoteUpdatedAt: 300 }), false);
+  assert.equal(shouldApplySyncSession(
+    { ...base, force: false, masterEnabled: false, remoteUpdatedAt: 300 }),
+    false);
+  // Explicit import: restore even an older session, gates bypassed.
+  assert.equal(shouldApplySyncSession(
+    { ...base, force: true, masterEnabled: false, optedIn: false }), true);
+});
+
+test('encrypted export payload: sessions for ALL accounts roundtrip', () => {
+  // Neither account opted into NAS login sync; explicit export
+  // still carries both sessions inside the sync envelope so the
+  // importing device (Android/desktop) restores login.
+  const accounts = [
+    { ...acct, id: 'a1', syncLoginState: false },
+    { ...acct, id: 'a2', platform: 'muse', name: 'M1',
+      url: 'https://muse.ai', syncLoginState: false },
+  ];
+  const payload = buildSyncPayload({
+    accounts, prompts: [], notes: [], settings,
+    device: 'windows', updatedAt: 999,
+    sessions: [
+      { accountId: 'a1', platform: 'gemini', updatedAt: 900,
+        cookies: [cookie('SID', '.google.com')] },
+      { accountId: 'a2', platform: 'muse', updatedAt: 901,
+        cookies: [cookie('session', '.muse.ai')] },
+    ],
+  });
+  assert.equal(payload.sessions.length, 2);
+  const blob = encryptSyncJson(JSON.stringify(payload), 'backup-pass-123');
+  assert.equal(isSyncEnvelope(blob), true);
+  const parsed = parseSyncPayload(decryptSyncJson(blob, 'backup-pass-123'));
+  assert.deepEqual(parsed.sessions.map((x) => x.accountId), ['a1', 'a2']);
+  assert.equal(parsed.sessions[1].cookies[0].name, 'session');
+  // Plain sync payload auto-detection (import), legacy config is not one.
+  assert.equal(tryParseSyncPayload(JSON.stringify(payload)).sessions.length, 2);
+  assert.equal(tryParseSyncPayload(JSON.stringify({
+    version: 1, accounts: [acct], settings: {},
+  })), null);
+  assert.equal(tryParseSyncPayload('not json'), null);
+  assert.equal(tryParseSyncPayload('{"syncVersion":2,"accounts":[]}'), null);
+});
+
+test('social accounts + fingerprint prefs roundtrip; clearing propagates', () => {
+  const social = {
+    ...acct, id: 's1', platform: 'whatsapp', name: 'WhatsApp 1',
+    url: 'https://web.whatsapp.com', userAgentPreset: 'macos-chrome',
+    language: 'en-US,en',
+    customUserAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+  };
+  const payload = buildSyncPayload({
+    accounts: [social], prompts: [], notes: [], settings,
+    device: 'windows', updatedAt: 456,
+  });
+  const parsed = parseSyncPayload(JSON.stringify(payload));
+  assert.equal(parsed.accounts[0].platform, 'whatsapp');
+  assert.equal(parsed.accounts[0].userAgentPreset, 'macos-chrome');
+  assert.equal(parsed.accounts[0].language, 'en-US,en');
+  assert.match(parsed.accounts[0].customUserAgent, /Macintosh/);
+  const merged = mergeSyncPayload(
+    { accounts: [{ ...social, userAgentPreset: 'windows-chrome' }], prompts: [], notes: [] },
+    parsed, (s) => ({ ...social, ...s }));
+  assert.equal(merged.accounts[0].userAgentPreset, 'macos-chrome');
+  // Cleared on the sending end (auto/'') clears locally too.
+  const cleared = parseSyncPayload(JSON.stringify(buildSyncPayload({
+    accounts: [{ ...social, userAgentPreset: undefined, language: undefined, customUserAgent: undefined }],
+    prompts: [], notes: [], settings, device: 'macos', updatedAt: 789,
+  })));
+  const merged2 = mergeSyncPayload(
+    { accounts: [social], prompts: [], notes: [] }, cleared,
+    (s) => ({ ...social, ...s }));
+  assert.equal(merged2.accounts[0].userAgentPreset, undefined);
+  assert.equal(merged2.accounts[0].language, undefined);
+  assert.equal(merged2.accounts[0].customUserAgent, undefined);
+  // Old payload (no fingerprint keys) keeps local values; junk dropped.
+  const legacy = parseSyncPayload(JSON.stringify({
+    syncVersion: 1, updatedAt: 1, device: 'android',
+    accounts: [{ id: 's1', name: 'W', platform: 'telegram', url: '',
+      userAgentPreset: 'android-webview', language: 'not a lang!',
+      customUserAgent: 'Mozilla/5.0 (X11) Electron/33 AIPro/2.3.0' }],
+    prompts: [], notebook: [], settings: {}, sessions: [],
+  }));
+  assert.equal(legacy.accounts[0].platform, 'telegram');
+  assert.equal(legacy.accounts[0].url, 'https://web.telegram.org');
+  assert.equal(legacy.accounts[0].userAgentPreset, undefined);
+  assert.equal(legacy.accounts[0].language, '');
+  assert.equal(legacy.accounts[0].customUserAgent, '');
 });

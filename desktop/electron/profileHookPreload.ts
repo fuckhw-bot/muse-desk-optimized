@@ -2,6 +2,7 @@ import { ipcRenderer, webFrame } from 'electron';
 import { PASSKEY_GUARD_SCRIPT } from '../src/lib/passkeyGuard';
 import { IDENTITY_HOOK_SCRIPT } from '../src/lib/identityHook';
 import { timezoneOverrideScript } from '../src/lib/timezone';
+import { languageOverrideScript } from '../src/lib/userAgent';
 import { autoApproveScript } from '../src/lib/autoApprove';
 import {
   DESKTOP_QUOTA_BRIDGE_SCRIPT,
@@ -29,6 +30,14 @@ try {
   const tz = arg ? arg.slice('--aipro-timezone='.length) : '';
   const script = tz ? timezoneOverrideScript(tz) : '';
   if (script) void webFrame.executeJavaScript(script);
+  // Per-account fingerprint language: --aipro-language=<list> from
+  // main; align navigator.language(s) with the session header.
+  const langArg = (process.argv || []).find((a) =>
+    a.startsWith('--aipro-language='));
+  const langScript = langArg
+    ? languageOverrideScript(langArg.slice('--aipro-language='.length))
+    : '';
+  if (langScript) void webFrame.executeJavaScript(langScript);
 } catch {
   // Non-fatal: page keeps the system timezone.
 }

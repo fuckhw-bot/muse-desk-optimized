@@ -15,7 +15,7 @@ export type AccentColorKey =
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
-export type AccountPlatform = 'muse' | 'hark' | 'chatgpt' | 'claude' | 'gemini' | 'grok' | 'perplexity' | 'copilot' | 'poe' | 'metaai' | 'deepseek' | 'doubao' | 'kimi' | 'qianwen' | 'wenxin' | 'chatglm' | 'yuanbao' | 'xinghuo' | 'hailuo' | 'stepfun' | 'custom';
+export type AccountPlatform = 'muse' | 'hark' | 'chatgpt' | 'claude' | 'gemini' | 'grok' | 'perplexity' | 'copilot' | 'poe' | 'metaai' | 'deepseek' | 'doubao' | 'kimi' | 'qianwen' | 'wenxin' | 'chatglm' | 'yuanbao' | 'xinghuo' | 'hailuo' | 'stepfun' | 'tiktok' | 'whatsapp' | 'telegram' | 'instagram' | 'facebook' | 'x' | 'custom';
 
 export const PLATFORM_HOME_URL: Record<AccountPlatform, string> = {
   muse: 'https://muse.ai',
@@ -38,6 +38,12 @@ export const PLATFORM_HOME_URL: Record<AccountPlatform, string> = {
   xinghuo: 'https://xinghuo.xfyun.cn',
   hailuo: 'https://hailuoai.com',
   stepfun: 'https://chat.stepfun.com',
+  tiktok: 'https://www.tiktok.com',
+  whatsapp: 'https://web.whatsapp.com',
+  telegram: 'https://web.telegram.org',
+  instagram: 'https://www.instagram.com',
+  facebook: 'https://www.facebook.com',
+  x: 'https://x.com',
   custom: 'https://example.com',
 };
 
@@ -48,34 +54,47 @@ export interface PlatformDefinition {
   cookieDomain: string;
   museSpecificFeatures: boolean;
   region: 'intl' | 'cn' | 'custom';
+  /** 'ai' chat platforms vs 'social' （社交） accounts vs custom site.
+   *  Social entries keep region 'intl' so existing region-grouped
+   *  pickers/filters show them; group by category for a 社交 section. */
+  category: 'ai' | 'social' | 'custom';
+  /** Extra hosts that belong to this platform (legacy/alt domains),
+   *  matched exactly or as a parent domain in accountPlatform(). */
+  hostAliases?: string[];
   color: string;
 }
 
-/** Platform registry: mainstream AI web apps, each an isolated friend.
+/** Platform registry: mainstream AI + social web apps, each an isolated friend.
  *  URLs verified against public listings 2026-12; no copied logos,
  *  Lucide icon + color badges only. Login limits documented in README. */
 export const PLATFORM_REGISTRY: PlatformDefinition[] = [
-  { id: 'muse', label: 'Muse', homeUrl: 'https://muse.ai', cookieDomain: '.muse.ai', museSpecificFeatures: true, region: 'intl', color: '#B85A42' },
-  { id: 'hark', label: 'Hark', homeUrl: 'https://hark.com', cookieDomain: '.hark.com', museSpecificFeatures: false, region: 'intl', color: '#0F766E' },
-  { id: 'chatgpt', label: 'ChatGPT', homeUrl: 'https://chatgpt.com', cookieDomain: '.chatgpt.com', museSpecificFeatures: false, region: 'intl', color: '#10A37F' },
-  { id: 'claude', label: 'Claude', homeUrl: 'https://claude.ai', cookieDomain: '.claude.ai', museSpecificFeatures: false, region: 'intl', color: '#D97757' },
-  { id: 'gemini', label: 'Gemini', homeUrl: 'https://gemini.google.com', cookieDomain: '.gemini.google.com', museSpecificFeatures: false, region: 'intl', color: '#4285F4' },
-  { id: 'grok', label: 'Grok', homeUrl: 'https://grok.com', cookieDomain: '.grok.com', museSpecificFeatures: false, region: 'intl', color: '#111111' },
-  { id: 'perplexity', label: 'Perplexity', homeUrl: 'https://www.perplexity.ai', cookieDomain: '.perplexity.ai', museSpecificFeatures: false, region: 'intl', color: '#20808D' },
-  { id: 'copilot', label: 'Copilot', homeUrl: 'https://copilot.microsoft.com', cookieDomain: '.copilot.microsoft.com', museSpecificFeatures: false, region: 'intl', color: '#7B5EA7' },
-  { id: 'poe', label: 'Poe', homeUrl: 'https://poe.com', cookieDomain: '.poe.com', museSpecificFeatures: false, region: 'intl', color: '#5B5BD6' },
-  { id: 'metaai', label: 'Meta AI', homeUrl: 'https://www.meta.ai', cookieDomain: '.meta.ai', museSpecificFeatures: false, region: 'intl', color: '#0082FB' },
-  { id: 'deepseek', label: 'DeepSeek', homeUrl: 'https://chat.deepseek.com', cookieDomain: '.chat.deepseek.com', museSpecificFeatures: false, region: 'cn', color: '#4D6BFE' },
-  { id: 'doubao', label: '豆包', homeUrl: 'https://www.doubao.com', cookieDomain: '.doubao.com', museSpecificFeatures: false, region: 'cn', color: '#3B6FF6' },
-  { id: 'kimi', label: 'Kimi', homeUrl: 'https://kimi.moonshot.cn', cookieDomain: '.kimi.moonshot.cn', museSpecificFeatures: false, region: 'cn', color: '#16161A' },
-  { id: 'qianwen', label: '通义千问', homeUrl: 'https://www.qianwen.com', cookieDomain: '.qianwen.com', museSpecificFeatures: false, region: 'cn', color: '#615CED' },
-  { id: 'wenxin', label: '文心一言', homeUrl: 'https://yiyan.baidu.com', cookieDomain: '.yiyan.baidu.com', museSpecificFeatures: false, region: 'cn', color: '#315EFB' },
-  { id: 'chatglm', label: '智谱清言', homeUrl: 'https://chatglm.cn', cookieDomain: '.chatglm.cn', museSpecificFeatures: false, region: 'cn', color: '#3859FF' },
-  { id: 'yuanbao', label: '腾讯元宝', homeUrl: 'https://yuanbao.tencent.com', cookieDomain: '.yuanbao.tencent.com', museSpecificFeatures: false, region: 'cn', color: '#00B578' },
-  { id: 'xinghuo', label: '讯飞星火', homeUrl: 'https://xinghuo.xfyun.cn', cookieDomain: '.xinghuo.xfyun.cn', museSpecificFeatures: false, region: 'cn', color: '#E60012' },
-  { id: 'hailuo', label: '海螺 MiniMax', homeUrl: 'https://hailuoai.com', cookieDomain: '.hailuoai.com', museSpecificFeatures: false, region: 'cn', color: '#FF5C38' },
-  { id: 'stepfun', label: '跃问 StepFun', homeUrl: 'https://chat.stepfun.com', cookieDomain: '.chat.stepfun.com', museSpecificFeatures: false, region: 'cn', color: '#6C3CE9' },
-  { id: 'custom', label: '自定义站点', homeUrl: 'https://example.com', cookieDomain: '', museSpecificFeatures: false, region: 'custom', color: '#1677FF' },
+  { id: 'muse', label: 'Muse', homeUrl: 'https://muse.ai', cookieDomain: '.muse.ai', museSpecificFeatures: true, region: 'intl', category: 'ai', color: '#B85A42' },
+  { id: 'hark', label: 'Hark', homeUrl: 'https://hark.com', cookieDomain: '.hark.com', museSpecificFeatures: false, region: 'intl', category: 'ai', color: '#0F766E' },
+  { id: 'chatgpt', label: 'ChatGPT', homeUrl: 'https://chatgpt.com', cookieDomain: '.chatgpt.com', museSpecificFeatures: false, region: 'intl', category: 'ai', color: '#10A37F' },
+  { id: 'claude', label: 'Claude', homeUrl: 'https://claude.ai', cookieDomain: '.claude.ai', museSpecificFeatures: false, region: 'intl', category: 'ai', color: '#D97757' },
+  { id: 'gemini', label: 'Gemini', homeUrl: 'https://gemini.google.com', cookieDomain: '.gemini.google.com', museSpecificFeatures: false, region: 'intl', category: 'ai', color: '#4285F4' },
+  { id: 'grok', label: 'Grok', homeUrl: 'https://grok.com', cookieDomain: '.grok.com', museSpecificFeatures: false, region: 'intl', category: 'ai', color: '#111111' },
+  { id: 'perplexity', label: 'Perplexity', homeUrl: 'https://www.perplexity.ai', cookieDomain: '.perplexity.ai', museSpecificFeatures: false, region: 'intl', category: 'ai', color: '#20808D' },
+  { id: 'copilot', label: 'Copilot', homeUrl: 'https://copilot.microsoft.com', cookieDomain: '.copilot.microsoft.com', museSpecificFeatures: false, region: 'intl', category: 'ai', color: '#7B5EA7' },
+  { id: 'poe', label: 'Poe', homeUrl: 'https://poe.com', cookieDomain: '.poe.com', museSpecificFeatures: false, region: 'intl', category: 'ai', color: '#5B5BD6' },
+  { id: 'metaai', label: 'Meta AI', homeUrl: 'https://www.meta.ai', cookieDomain: '.meta.ai', museSpecificFeatures: false, region: 'intl', category: 'ai', color: '#0082FB' },
+  { id: 'deepseek', label: 'DeepSeek', homeUrl: 'https://chat.deepseek.com', cookieDomain: '.chat.deepseek.com', museSpecificFeatures: false, region: 'cn', category: 'ai', color: '#4D6BFE' },
+  { id: 'doubao', label: '豆包', homeUrl: 'https://www.doubao.com', cookieDomain: '.doubao.com', museSpecificFeatures: false, region: 'cn', category: 'ai', color: '#3B6FF6' },
+  { id: 'kimi', label: 'Kimi', homeUrl: 'https://kimi.moonshot.cn', cookieDomain: '.kimi.moonshot.cn', museSpecificFeatures: false, region: 'cn', category: 'ai', color: '#16161A' },
+  { id: 'qianwen', label: '通义千问', homeUrl: 'https://www.qianwen.com', cookieDomain: '.qianwen.com', museSpecificFeatures: false, region: 'cn', category: 'ai', color: '#615CED' },
+  { id: 'wenxin', label: '文心一言', homeUrl: 'https://yiyan.baidu.com', cookieDomain: '.yiyan.baidu.com', museSpecificFeatures: false, region: 'cn', category: 'ai', color: '#315EFB' },
+  { id: 'chatglm', label: '智谱清言', homeUrl: 'https://chatglm.cn', cookieDomain: '.chatglm.cn', museSpecificFeatures: false, region: 'cn', category: 'ai', color: '#3859FF' },
+  { id: 'yuanbao', label: '腾讯元宝', homeUrl: 'https://yuanbao.tencent.com', cookieDomain: '.yuanbao.tencent.com', museSpecificFeatures: false, region: 'cn', category: 'ai', color: '#00B578' },
+  { id: 'xinghuo', label: '讯飞星火', homeUrl: 'https://xinghuo.xfyun.cn', cookieDomain: '.xinghuo.xfyun.cn', museSpecificFeatures: false, region: 'cn', category: 'ai', color: '#E60012' },
+  { id: 'hailuo', label: '海螺 MiniMax', homeUrl: 'https://hailuoai.com', cookieDomain: '.hailuoai.com', museSpecificFeatures: false, region: 'cn', category: 'ai', color: '#FF5C38' },
+  { id: 'stepfun', label: '跃问 StepFun', homeUrl: 'https://chat.stepfun.com', cookieDomain: '.chat.stepfun.com', museSpecificFeatures: false, region: 'cn', category: 'ai', color: '#6C3CE9' },
+  { id: 'tiktok', label: 'TikTok', homeUrl: 'https://www.tiktok.com', cookieDomain: '.tiktok.com', museSpecificFeatures: false, region: 'intl', category: 'social', color: '#FE2C55' },
+  { id: 'whatsapp', label: 'WhatsApp', homeUrl: 'https://web.whatsapp.com', cookieDomain: '.whatsapp.com', museSpecificFeatures: false, region: 'intl', category: 'social', hostAliases: ['whatsapp.com'], color: '#25D366' },
+  { id: 'telegram', label: 'Telegram', homeUrl: 'https://web.telegram.org', cookieDomain: '.telegram.org', museSpecificFeatures: false, region: 'intl', category: 'social', hostAliases: ['telegram.org', 't.me'], color: '#229ED9' },
+  { id: 'instagram', label: 'Instagram', homeUrl: 'https://www.instagram.com', cookieDomain: '.instagram.com', museSpecificFeatures: false, region: 'intl', category: 'social', color: '#E1306C' },
+  { id: 'facebook', label: 'Facebook', homeUrl: 'https://www.facebook.com', cookieDomain: '.facebook.com', museSpecificFeatures: false, region: 'intl', category: 'social', hostAliases: ['facebook.com', 'fb.com'], color: '#1877F2' },
+  { id: 'x', label: 'X', homeUrl: 'https://x.com', cookieDomain: '.x.com', museSpecificFeatures: false, region: 'intl', category: 'social', hostAliases: ['twitter.com'], color: '#000000' },
+  { id: 'custom', label: '自定义站点', homeUrl: 'https://example.com', cookieDomain: '', museSpecificFeatures: false, region: 'custom', category: 'custom', color: '#1677FF' },
 ];
 
 export const PLATFORM_LABEL: Record<AccountPlatform, string> = {
@@ -99,6 +118,12 @@ export const PLATFORM_LABEL: Record<AccountPlatform, string> = {
   xinghuo: '讯飞星火',
   hailuo: '海螺 MiniMax',
   stepfun: '跃问 StepFun',
+  tiktok: 'TikTok',
+  whatsapp: 'WhatsApp',
+  telegram: 'Telegram',
+  instagram: 'Instagram',
+  facebook: 'Facebook',
+  x: 'X',
   custom: '自定义站点',
 };
 
@@ -114,11 +139,152 @@ export function accountPlatform(account: Pick<Account, 'platform' | 'url'>): Acc
     const host = new URL(account.url).hostname.toLowerCase();
     for (const def of PLATFORM_REGISTRY) {
       if (def.id === 'custom') continue;
-      const home = new URL(def.homeUrl).hostname.toLowerCase().replace(/^www\./, '');
-      if (host === home || host.endsWith('.' + home)) return def.id;
+      // Home host, cookie parent domain and aliases: web.whatsapp.com
+      // accounts also match www.whatsapp.com, x.com accounts match
+      // legacy twitter.com, telegram matches t.me, etc. Suffix match
+      // is dot-anchored, so max.com never matches x.com.
+      const domains = [
+        new URL(def.homeUrl).hostname.toLowerCase().replace(/^www\./, ''),
+        def.cookieDomain.replace(/^\./, '').toLowerCase(),
+        ...(def.hostAliases ?? []),
+      ].filter(Boolean);
+      if (domains.some((d) => host === d || host.endsWith('.' + d))) return def.id;
     }
   } catch { /* default below */ }
   return 'muse';
+}
+
+/** Social platforms （社交）: TikTok/WhatsApp/Telegram/Instagram/Facebook/X.
+ *  Same per-account partition isolation as AI platforms; no quota or
+ *  Muse identity sync (museSpecificFeatures=false, identity sync is
+ *  muse-only), avatar/name stay user-set. */
+export const SOCIAL_PLATFORM_IDS: AccountPlatform[] =
+  PLATFORM_REGISTRY.filter((d) => d.category === 'social').map((d) => d.id);
+
+export function isSocialPlatform(id: AccountPlatform): boolean {
+  return platformDefinition(id).category === 'social';
+}
+
+/**
+ * Per-account fingerprint prefs, layered on the existing per-account
+ * partition (`persist:muse-acct-<id>`: cookies/storage/proxy already
+ * isolated). Each account may pin its own UA platform, language list
+ * and timezone (Account.timezone) so e.g. a US-proxy TikTok account
+ * does not present zh-CN + Asia/Shanghai. All optional: unset keeps
+ * today's behaviour (clean real UA, zh-CN language, system zone).
+ *
+ * Desktop presets only: a mobile UA on the desktop engine disagrees
+ * with navigator.userAgentData/touch/screen and WhatsApp Web rejects
+ * non-desktop clients outright. Presets swap ONLY the platform
+ * segment; the Chrome version must stay the bundled engine's real
+ * version (see lib/userAgent.ts) or UA/Sec-CH-UA/userAgentData split.
+ */
+export type UserAgentPreset =
+  | 'auto'
+  | 'windows-chrome'
+  | 'macos-chrome'
+  | 'linux-chrome';
+
+export const USER_AGENT_PRESET_SEGMENTS: Record<
+  Exclude<UserAgentPreset, 'auto'>, string
+> = {
+  'windows-chrome': 'Windows NT 10.0; Win64; x64',
+  'macos-chrome': 'Macintosh; Intel Mac OS X 10_15_7',
+  'linux-chrome': 'X11; Linux x86_64',
+};
+
+/** Language list applied today when an account sets none. */
+export const DEFAULT_ACCOUNT_LANGUAGE = 'zh-CN,zh,en-US,en';
+
+/** Build a preset UA around the real bundled Chromium version.
+ *  Returns null for 'auto' (keep the cleaned real UA) or a bad version. */
+export function buildPresetUserAgent(
+  preset: UserAgentPreset | undefined,
+  chromeVersion: string | null | undefined
+): string | null {
+  if (!preset || preset === 'auto') return null;
+  if (!chromeVersion || !/^\d+(\.\d+){1,3}$/.test(chromeVersion)) return null;
+  return `Mozilla/5.0 (${USER_AGENT_PRESET_SEGMENTS[preset]}) `
+    + `AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
+}
+
+/** Validate/normalise an Accept-Language style list ('en-US,en;q=0.9'
+ *  -> 'en-US,en'); undefined when empty/invalid. Max 6 tags. */
+export function normalizeAccountLanguage(
+  raw: string | undefined | null
+): string | undefined {
+  const tags: string[] = [];
+  for (const part of (raw ?? '').split(',')) {
+    const tag = part.split(';')[0].trim();
+    if (!tag || tag === '*') continue;
+    if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(tag)) return undefined;
+    let canonical = tag;
+    try {
+      canonical = Intl.getCanonicalLocales(tag)[0] ?? tag;
+    } catch { /* keep as typed */ }
+    if (!tags.some((t) => t.toLowerCase() === canonical.toLowerCase())) {
+      tags.push(canonical);
+    }
+    if (tags.length >= 6) break;
+  }
+  const joined = tags.join(',');
+  return joined && joined.length <= 64 ? joined : undefined;
+}
+
+/** Validate a user-supplied full UA override. Embedded-shell tokens
+ *  (Electron/AIPro/…) are rejected: they are exactly what bot checks
+ *  flag, and lib/userAgent.ts strips them from the real UA. */
+export function normalizeCustomUserAgent(
+  raw: string | undefined | null
+): string | undefined {
+  const ua = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (ua.length < 20 || ua.length > 512) return undefined;
+  if (!/^Mozilla\/5\.0 \(/.test(ua)) return undefined;
+  if (/electron|aipro|ai\s?pro|musedesk|webview/i.test(ua)) return undefined;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(ua)) return undefined;
+  return ua;
+}
+
+export interface ResolvedAccountFingerprint {
+  userAgentPreset: UserAgentPreset;
+  /** Validated full-UA override; wins over the preset when set. */
+  customUserAgent?: string;
+  /** Accept-Language list, never empty (default applied). */
+  language: string;
+  /** Raw IANA zone; validate with parseAccountTimezone (lib/timezone). */
+  timezone?: string;
+}
+
+export function resolveAccountFingerprint(
+  account: Pick<Account, 'userAgentPreset' | 'customUserAgent' | 'language' | 'timezone'>
+): ResolvedAccountFingerprint {
+  const preset = account.userAgentPreset
+    && account.userAgentPreset in USER_AGENT_PRESET_SEGMENTS
+    ? account.userAgentPreset
+    : 'auto';
+  return {
+    userAgentPreset: preset,
+    customUserAgent: normalizeCustomUserAgent(account.customUserAgent),
+    language: normalizeAccountLanguage(account.language)
+      ?? DEFAULT_ACCOUNT_LANGUAGE,
+    timezone: account.timezone?.trim() || undefined,
+  };
+}
+
+/** True when an edit changes any fingerprint pref, i.e. the account's
+ *  live view/session must be recreated for it to take effect (same
+ *  treatment timezone edits already get). */
+export function accountFingerprintChanged(
+  prev: Pick<Account, 'userAgentPreset' | 'customUserAgent' | 'language' | 'timezone'>,
+  next: Pick<Account, 'userAgentPreset' | 'customUserAgent' | 'language' | 'timezone'>
+): boolean {
+  const a = resolveAccountFingerprint(prev);
+  const b = resolveAccountFingerprint(next);
+  return a.userAgentPreset !== b.userAgentPreset
+    || a.customUserAgent !== b.customUserAgent
+    || a.language !== b.language
+    || (a.timezone ?? '') !== (b.timezone ?? '');
 }
 
 export interface ScheduledTask {
@@ -173,6 +339,16 @@ export interface Account {
   /** Per-account IANA timezone (e.g. America/New_York); empty/undefined
    *  = system zone. Injected at document-start （叠号 model). */
   timezone?: string;
+  /** Fingerprint: UA platform preset for this account's partition
+   *  session; undefined/'auto' = cleaned real UA. See UserAgentPreset. */
+  userAgentPreset?: UserAgentPreset;
+  /** Fingerprint: full custom UA override (wins over the preset);
+   *  validated by normalizeCustomUserAgent before use. */
+  customUserAgent?: string;
+  /** Fingerprint: Accept-Language / navigator.language list for this
+   *  account (e.g. 'en-US,en'); undefined = DEFAULT_ACCOUNT_LANGUAGE.
+   *  Keep consistent with timezone + proxy exit region. */
+  language?: string;
   zoomFactor: number;
   muted: boolean;
   cooldownUntil?: number | null;
@@ -317,6 +493,13 @@ export interface AppSettings {
   syncLoginStateEnabled?: boolean;
   /** In-app notice from the last sync (e.g. sessions applied). */
   lastSyncNotice?: string;
+  /** Background native-quota sweep interval minutes (0 = off; presets
+   *  in lib/keepAlive). Mirrored from renderer shell prefs so the
+   *  main-process sweep honors the same setting. Device-local. */
+  quotaIntervalMinutes?: number;
+  /** 协议直连 master gate for the background sweep (mirrored from
+   *  shell prefs; manual refresh unaffected). Device-local. */
+  protocolDirectEnabled?: boolean;
 }
 
 export interface SyncResult {
@@ -459,6 +642,59 @@ export interface UpdateState {
   checkedAt?: number;
 }
 
+/** Chrome/Edge companion-extension bridge (127.0.0.1 only). */
+export interface BrowserBridgeStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  /** Shown in Settings so the user can copy it into the extension. */
+  pairingKey: string;
+  hasPairingKey: boolean;
+  connectedClients: number;
+  extensionDir: string | null;
+  lastError: string | null;
+  keyStorage: 'safeStorage' | 'local-file';
+}
+
+export type ImChannelKind = 'wechat-ilink' | 'qq-bot';
+
+/**
+ * External IM channel entry (public view). Secrets never leave main;
+ * `connected` stays false until the iLink/QQ protocols are wired up.
+ */
+export interface ImChannelConfig {
+  id: string;
+  kind: ImChannelKind;
+  name: string;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+  wechatBaseUrl: string;
+  wechatBotId: string;
+  wechatUserId: string;
+  hasWechatBotToken: boolean;
+  qqAppId: string;
+  qqSandbox: boolean;
+  hasQqClientSecret: boolean;
+  connected: false;
+  stateLabel: string;
+  statusReason: string;
+  missingFields: string[];
+}
+
+export interface ImChannelDraft {
+  kind: ImChannelKind;
+  name?: string;
+  enabled?: boolean;
+  wechatBaseUrl?: string;
+  wechatBotToken?: string;
+  wechatBotId?: string;
+  wechatUserId?: string;
+  qqAppId?: string;
+  qqClientSecret?: string;
+  qqSandbox?: boolean;
+}
+
 export type AcceleratorCommand =
   | { type: 'switch-index'; index: number }
   | { type: 'cycle-account'; delta: 1 | -1 }
@@ -583,11 +819,19 @@ export interface MuseDeskAPI {
   /** Generic import; auto-detects 叠号 .maam/plain files and merges
    *  them (password = 叠号 sync passphrase), result in `maam`. */
   importConfig: (jsonText: string, password?: string) => Promise<{
-    ok: boolean; count?: number; error?: string; maam?: MaamImportResult;
+    ok: boolean; count?: number; added?: number; updated?: number;
+    error?: string; maam?: MaamImportResult;
+    /** Sync-payload import: login sessions force-restored. */
+    sessionsApplied?: number; sessionsSkipped?: number;
+    cookies?: number; sessionNames?: string[];
   }>;
+  /** Encrypted export: sync envelope incl. ALL accounts' login state. */
   exportEncryptedConfig: (password: string) => Promise<string>;
   importEncryptedConfig: (jsonText: string, password: string) => Promise<{
-    ok: boolean; count?: number; error?: string; maam?: MaamImportResult;
+    ok: boolean; count?: number; added?: number; updated?: number;
+    error?: string; maam?: MaamImportResult;
+    sessionsApplied?: number; sessionsSkipped?: number;
+    cookies?: number; sessionNames?: string[];
   }>;
   /** 叠号 .maam encrypted backup (password = sync passphrase) or plain
    *  JSON export; incremental merge incl. cookies/proxy/groups. */
@@ -621,6 +865,27 @@ export interface MuseDeskAPI {
   autoBackupNow: () => Promise<{ ok: boolean; path?: string; error?: string }>;
   listAutoBackups: () => Promise<{ name: string; path: string; at: number; size: number }[]>;
   restoreAutoBackup: (path: string) => Promise<{ ok: boolean; count?: number; error?: string }>;
+
+  // --- extension channel: browser bridge + IM channels ---
+  getBrowserBridgeStatus: () => Promise<BrowserBridgeStatus>;
+  updateBrowserBridge: (patch: { enabled?: boolean; port?: number }) =>
+    Promise<{ ok: boolean; error?: string; status: BrowserBridgeStatus }>;
+  ensureBrowserBridgeKey: () => Promise<BrowserBridgeStatus>;
+  regenerateBrowserBridgeKey: () => Promise<BrowserBridgeStatus>;
+  prepareBrowserExtension: () =>
+    Promise<{ ok: boolean; error?: string; status: BrowserBridgeStatus }>;
+  openBrowserExtensionDir: () => Promise<{ ok: boolean; error?: string }>;
+  listImChannels: () => Promise<ImChannelConfig[]>;
+  addImChannel: (draft: ImChannelDraft) =>
+    Promise<{ ok: boolean; error?: string; channel?: ImChannelConfig }>;
+  updateImChannel: (
+    id: string,
+    patch: Partial<ImChannelDraft> & {
+      clearWechatBotToken?: boolean;
+      clearQqClientSecret?: boolean;
+    }
+  ) => Promise<{ ok: boolean; error?: string; channel?: ImChannelConfig }>;
+  removeImChannel: (id: string) => Promise<{ ok: boolean; error?: string }>;
 
   onSnapshot: (cb: (snapshot: AppSnapshot) => void) => () => void;
   onDownloadUpdated: (cb: (item: DownloadItem) => void) => () => void;

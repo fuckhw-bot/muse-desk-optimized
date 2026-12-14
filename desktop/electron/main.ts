@@ -33,8 +33,6 @@ import type {
 import { buildTrayMenu, showAccountContextMenu } from './menu';
 import {
   backupEnvironment,
-  decryptConfigJson,
-  encryptConfigJson,
   hashPin,
   restoreEnvironment,
   verifyPin,
@@ -58,6 +56,7 @@ import {
   parseSyncStatus,
   planAutoSync,
   syncRetryDelayMs,
+  tryParseSyncPayload,
   type SyncPayload,
   type SyncStatusInfo,
 } from '../src/lib/syncPayload';
@@ -73,6 +72,13 @@ import {
   type MaamImportSummary,
 } from './maamImport';
 import { UpdateService } from './updater';
+import {
+  BrowserBridge,
+  identityCodec,
+  type SecretCodec,
+} from './browserBridge';
+import { ImChannelStore } from './imChannel';
+import type { ImChannelDraft } from '../src/types';
 import { ViewManager } from './viewManager';
 import {
   needsPowerSaveBlocker,
@@ -115,6 +121,8 @@ let tray: Tray | null = null;
 let store: ConfigStore;
 let viewManager: ViewManager;
 let updateService: UpdateService;
+let browserBridge: BrowserBridge;
+let imChannels: ImChannelStore;
 let idleLockTimer: NodeJS.Timeout | null = null;
 let isQuitting = false;
 let isLocked = false;
@@ -253,7 +261,7 @@ function updateTray(): void {
   const unread = viewManager?.totalUnread() ?? 0;
   tray.setToolTip(unread > 0
     ? `AI Pro — ${unread > 99 ? '99+' : unread} 条新回复`
-    : 'AI Pro — 20+ AI 平台多账号工作台');
+    : 'AI Pro — AI 与社交平台多账号工作台');
   tray.setContextMenu(
     buildTrayMenu(
       mainWindow,
@@ -274,8 +282,34 @@ function updateTray(): void {
   );
 }
 
+/** safeStorage-backed codec for bridge/IM secrets (local-file fallback). */
+function channelSecretCodec(): SecretCodec {
+  let available = false;
+  try {
+    available = safeStorage.isEncryptionAvailable();
+  } catch {
+    available = false;
+  }
+  if (!available) return identityCodec;
+  return {
+    available: true,
+    encrypt: (plain) => `enc:${encryptSecret(plain) ?? ''}`,
+    decrypt: (stored) => {
+      if (stored.startsWith('enc:')) return decryptSecret(stored.slice(4)) || null;
+      return identityCodec.decrypt(stored);
+    },
+  };
+}
+
 function createWindow(): void {
   store = new ConfigStore();
+  // Extension channel: local-only stores, outside synced config.
+  const codec = channelSecretCodec();
+  browserBridge = new BrowserBridge(app.getPath('userData'), codec, () =>
+    store.getAccounts().map((a) => ({ id: a.id, name: a.name, platform: a.platform ?? 'custom' }))
+  );
+  imChannels = new ImChannelStore(app.getPath('userData'), codec);
+  void browserBridge.startIfEnabled();
   migrateLegacySecret();
   const savedBounds = store.getWindowBounds();
   const settings = store.getSettings();
@@ -458,31 +492,42 @@ function createWindow(): void {
     if (isMainFrame) showMainOnce();
   });
 
-  // Tray icon
-  // Menu-bar/tray icon at standard size: macOS 22pt (44px @2x asset),
-  // Windows 16px (32px @2x). The old 64px asset rendered oversized.
-  const isMac = process.platform === 'darwin';
-  const trayFile = isMac ? 'tray-icon.png' : 'tray-icon-win.png';
-  const trayPath = resolveAssetPath(trayFile);
-  let trayImg = fs.existsSync(trayPath)
-    ? nativeImage.createFromPath(trayPath)
-    : appIcon ?? nativeImage.createEmpty();
-  const trayPt = isMac ? 22 : 16;
-  if (!trayImg.isEmpty()) {
-    trayImg = trayImg.resize({ width: trayPt, height: trayPt, quality: 'best' });
-  }
-  tray = new Tray(trayImg);
-  tray.setToolTip('AI Pro — 20+ AI 平台多账号工作台');
-  tray.on('click', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isVisible() && !mainWindow.isMinimized()
-        && mainWindow.isFocused()) {
-      mainWindow.hide();
-      viewManager?.onWindowHidden();
-    } else {
-      showMainWindow();
+  // Tray icon (blue bubble, assets/icon.svg geometry rendered at
+  // exact tray sizes: macOS 22pt + 44px @2x, Windows 16px + 32px @2x).
+  // createFromPath picks up the @2x sibling as a retina
+  // representation — do NOT resize() the loaded image, that drops
+  // the @2x representation and the tray renders blurry/upscaled.
+  // Only the 1024px app-icon fallback is resized down.
+  // Guard against a second createWindow() (macOS activate) leaking
+  // a duplicate tray icon.
+  if (!tray || tray.isDestroyed()) {
+    const isMac = process.platform === 'darwin';
+    const trayFile = isMac ? 'tray-icon.png' : 'tray-icon-win.png';
+    const trayPath = resolveAssetPath(trayFile);
+    let trayImg = fs.existsSync(trayPath)
+      ? nativeImage.createFromPath(trayPath)
+      : nativeImage.createEmpty();
+    if (trayImg.isEmpty() && appIcon && !appIcon.isEmpty()) {
+      const trayPt = isMac ? 22 : 16;
+      trayImg = appIcon.resize({ width: trayPt, height: trayPt, quality: 'best' });
     }
-  });
+    if (isMac) {
+      // Colored brand icon, never a monochrome template image.
+      trayImg.setTemplateImage(false);
+    }
+    tray = new Tray(trayImg);
+    tray.setToolTip('AI Pro — AI 与社交平台多账号工作台');
+    tray.on('click', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isVisible() && !mainWindow.isMinimized()
+          && mainWindow.isFocused()) {
+        mainWindow.hide();
+        viewManager?.onWindowHidden();
+      } else {
+        showMainWindow();
+      }
+    });
+  }
   updateTray();
 
   if (process.platform === 'darwin') {
@@ -1708,10 +1753,55 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
+  // Plain export stays cookie-free; only the encrypted export
+  // carries login state.
   ipcMain.handle('config:export', () => store.exportConfig());
-  ipcMain.handle('config:export-encrypted', (_e, password: string) =>
-    encryptConfigJson(store.exportConfig(), password)
+  // Encrypted export = the cross-device sync envelope
+  // (mh-encrypted-backup, PBKDF2) over a buildSyncPayload whose
+  // sessions cover ALL accounts (collectExportSessions bypasses
+  // the NAS-sync opt-in/master gates), so Android/desktop import
+  // restores login state. No proxy/PIN/WebDAV secrets (safe
+  // settings only, as in sync).
+  ipcMain.handle(
+    'config:export-encrypted',
+    async (_e, password: string) => {
+      const sessions = viewManager
+        ? await viewManager.collectExportSessions() : [];
+      const payload = buildSyncPayload({
+        accounts: store.getAccounts(),
+        prompts: store.getPrompts(),
+        notes: store.getNotes(),
+        settings: store.getSettings(),
+        device: thisDevice(),
+        deviceName: thisDeviceName(),
+        updatedAt: Date.now(),
+        sessions,
+      });
+      return encryptSyncJsonAsync(JSON.stringify(payload), password);
+    }
   );
+  // Explicit backup import of a sync payload (decrypted envelope or
+  // plain): merge accounts by id, then force-apply every session
+  // (opt-in/master/newer-wins bypassed; domain filter still on).
+  const applyImportedSyncPayload = async (payload: SyncPayload) => {
+    const merged = store.applySyncPayload(payload);
+    const sessionResult = viewManager
+      ? await viewManager.applyImportedSessions(payload.sessions)
+      : { applied: [] as string[], skipped: payload.sessions.length, cookies: 0 };
+    const nextActive = store.getAll().activeAccountId;
+    if (nextActive) void viewManager.activateAccount(nextActive);
+    else viewManager.emitSnapshot();
+    return {
+      ok: true,
+      count: merged.count,
+      added: merged.added,
+      updated: merged.updated,
+      sessionsApplied: sessionResult.applied.length,
+      sessionsSkipped: sessionResult.skipped,
+      cookies: sessionResult.cookies,
+      sessionNames: sessionResult.applied,
+    };
+  };
   // 叠号 (.maam) import: encrypted backup (sync passphrase) or plain
   // JSON export. Incremental merge — never deletes local data; cookies
   // go only into each mapped account's isolated partition.
@@ -1774,10 +1864,26 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'config:import-encrypted',
     async (_e, jsonText: string, password: string) => {
+      const text = jsonText ?? '';
+      // Current encrypted export / NAS sync file: mh-encrypted-
+      // backup envelope -> sync payload, merge + force-restore
+      // every session (含登录态).
+      if (isSyncEnvelope(text)) {
+        try {
+          const payload = parseSyncPayload(
+            await decryptSyncJsonAsync(text, password ?? ''));
+          return await applyImportedSyncPayload(payload);
+        } catch {
+          return { ok: false, error: '解密失败：密码错误或文件已损坏' };
+        }
+      }
+      // Plain sync payload picked here: same merge + force restore.
+      const plainSync = tryParseSyncPayload(text);
+      if (plainSync) return applyImportedSyncPayload(plainSync);
       // A .maam file picked here is 叠号's, not AI Pro encrypted config:
       // route to the maam merge (password = 叠号 sync passphrase).
-      if (classifyMaamInput(jsonText ?? '')) {
-        const maam = await runMaamImport(jsonText, password ?? '');
+      if (classifyMaamInput(text)) {
+        const maam = await runMaamImport(text, password ?? '');
         return {
           ok: maam.ok,
           count: maam.addedAccounts + maam.updatedAccounts,
@@ -1786,14 +1892,19 @@ function registerIpcHandlers(): void {
         };
       }
       try {
-        const plain = decryptConfigJson(jsonText, password);
+        // Legacy scrypt envelope. Its plaintext is normally the old
+        // plain config; if it wraps a sync payload, restore
+        // sessions too instead of dropping them.
+        const plain = await decryptConfigJsonAsync(text, password);
+        const legacySync = tryParseSyncPayload(plain);
+        if (legacySync) return applyImportedSyncPayload(legacySync);
         const res = store.importConfig(plain);
         if (res.ok) {
           const nextActive = store.getAll().activeAccountId;
           if (nextActive) void viewManager.activateAccount(nextActive);
           else viewManager.emitSnapshot();
         }
-        return res;
+        return { ...res, sessionsApplied: 0, cookies: 0 };
       } catch {
         return { ok: false, error: '解密失败：密码错误或文件已损坏' };
       }
@@ -1804,15 +1915,28 @@ function registerIpcHandlers(): void {
     (_e, fileText: string, password: string) =>
       runMaamImport(fileText, password ?? '')
   );
-  // Generic config import auto-detects 叠号 files (.maam envelope or
-  // plain payload, possibly nested/snake_case) and routes them to the
-  // incremental maam merge instead of failing with "缺少 accounts".
-  // The password field doubles as the 叠号 sync passphrase.
+  // Generic config import auto-detects: sync envelope / plain sync
+  // payload (merge + force-restore sessions), 叠号 files (.maam
+  // envelope or plain payload, possibly nested/snake_case ->
+  // incremental maam merge), and legacy plain config. The password
+  // field doubles as the backup / 叠号 sync passphrase.
   ipcMain.handle(
     'config:import',
     async (_e, jsonText: string, password?: string) => {
-      if (classifyMaamInput(jsonText ?? '')) {
-        const maam = await runMaamImport(jsonText, password ?? '');
+      const text = jsonText ?? '';
+      if (isSyncEnvelope(text)) {
+        try {
+          const payload = parseSyncPayload(
+            await decryptSyncJsonAsync(text, password ?? ''));
+          return await applyImportedSyncPayload(payload);
+        } catch {
+          return { ok: false, error: '解密失败：密码错误或文件已损坏' };
+        }
+      }
+      const plainSync = tryParseSyncPayload(text);
+      if (plainSync) return applyImportedSyncPayload(plainSync);
+      if (classifyMaamInput(text)) {
+        const maam = await runMaamImport(text, password ?? '');
         return {
           ok: maam.ok,
           count: maam.addedAccounts + maam.updatedAccounts,
@@ -1820,7 +1944,7 @@ function registerIpcHandlers(): void {
           maam,
         };
       }
-      const res = store.importConfig(jsonText);
+      const res = store.importConfig(text);
       if (res.ok) {
         const nextActive = store.getAll().activeAccountId;
         if (nextActive) {
@@ -1829,7 +1953,7 @@ function registerIpcHandlers(): void {
           viewManager.emitSnapshot();
         }
       }
-      return res;
+      return { ...res, sessionsApplied: 0, cookies: 0 };
     }
   );
 
@@ -1947,6 +2071,35 @@ function registerIpcHandlers(): void {
     if (isSafeExternalUrl(url)) void shell.openExternal(url);
   });
   ipcMain.on('toolbox:clipboard-write', (_e, text: string) => clipboard.writeText(text ?? ''));
+
+  // Extension channel: browser bridge + IM channel config (local only).
+  ipcMain.handle('bridge:status', () => browserBridge.status());
+  ipcMain.handle('bridge:update', (_e, patch: { enabled?: boolean; port?: number }) =>
+    browserBridge.update(patch ?? {})
+  );
+  ipcMain.handle('bridge:ensure-key', () => browserBridge.ensurePairingKey());
+  ipcMain.handle('bridge:regenerate-key', () => browserBridge.regeneratePairingKey());
+  ipcMain.handle('bridge:prepare-extension', () => browserBridge.prepareExtensionDir());
+  ipcMain.handle('bridge:open-extension-dir', async () => {
+    const dir = browserBridge.status().extensionDir;
+    if (!dir) return { ok: false, error: '尚未准备扩展目录' };
+    const error = await shell.openPath(dir);
+    return error ? { ok: false, error } : { ok: true };
+  });
+  ipcMain.handle('im:list', () => imChannels.list());
+  ipcMain.handle('im:add', (_e, draft: ImChannelDraft) => imChannels.add(draft));
+  ipcMain.handle(
+    'im:update',
+    (
+      _e,
+      id: string,
+      patch: Partial<ImChannelDraft> & {
+        clearWechatBotToken?: boolean;
+        clearQqClientSecret?: boolean;
+      }
+    ) => imChannels.update(id, patch ?? {})
+  );
+  ipcMain.handle('im:remove', (_e, id: string) => imChannels.remove(id));
   const autoBackupDir = () => path.join(app.getPath('userData'), 'auto-backups');
   ipcMain.handle('toolbox:auto-backup-now', () => {
     try {
@@ -2054,6 +2207,7 @@ if (!gotSingleInstanceLock) {
     }
     if (autoSyncTimer) clearInterval(autoSyncTimer);
     updateService?.dispose();
+    void browserBridge?.dispose();
     viewManager?.dispose();
   });
 

@@ -28,7 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { PlatformIcon } from './PlatformIcon';
-import { accountPlatform, PLATFORM_LABEL, PLATFORM_REGISTRY, platformDefinition } from '../types';
+import { accountPlatform, isSocialPlatform, PLATFORM_LABEL, PLATFORM_REGISTRY, platformDefinition, SOCIAL_PLATFORM_IDS } from '../types';
 import type {
   Account,
   AccountPlatform,
@@ -116,7 +116,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenBroadcast, onOpenToolbox, onExpandSidebar,
 }) => {
   const [query, setQuery] = useState('');
-  const [platformFilter, setPlatformFilter] = useState<'all' | 'intl' | 'cn' | 'custom'>('all');
+  const [platformFilter, setPlatformFilter] = useState<'all' | 'intl' | 'cn' | 'social' | 'custom'>('all');
   const [view, setView] = useState<ListView>('messages');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [dragId, setDragId] = useState<string | null>(null);
@@ -148,7 +148,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const visibleAccounts = useMemo(() => {
     const q = query.trim().toLowerCase();
     return accounts.filter((a) => {
-      if (platformFilter !== 'all' && platformDefinition(accountPlatform(a)).region !== platformFilter) return false;
+      if (platformFilter === 'social') {
+        if (!isSocialPlatform(accountPlatform(a))) return false;
+      } else if (platformFilter !== 'all'
+          && (platformDefinition(accountPlatform(a)).region !== platformFilter
+            || isSocialPlatform(accountPlatform(a)))) return false;
       if (!q) return true;
       return [a.name, a.note, extractHost(a.url), PLATFORM_LABEL[accountPlatform(a)],
         a.group ?? '', a.memo ?? '', ...(a.tags ?? [])]
@@ -229,7 +233,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       : quotaStale ? '额度未知·上次检测已过期，后台更新中'
       : quotaReason && quotaReason !== 'ok' ? quotaUnknownText(quotaReason)
       : quotaUnknownText(undefined);
-    const subtitle = quotaText;
+    // Social accounts have no quota: subtitle is the platform name
+    // (never 额度未知， never chat content).
+    const subtitle = isSocialPlatform(platform)
+      ? PLATFORM_LABEL[platform] : quotaText;
     const quotaTooltip = quotaDiag
       ? `额度探针：${quotaLabel && !quotaStale ? quotaLabel : quotaReasonLabel(quotaDiag.reason)}` +
         (quotaDiag.at ? ` · ${new Date(quotaDiag.at).toLocaleString('zh-CN')}` : '') +
@@ -594,7 +601,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {accounts.length === 0 ? '还没有朋友' : '没有匹配的朋友'}
                 </p>
                 <p className="mt-1 text-[13px] leading-relaxed text-[var(--wf-secondary)]">
-                  {accounts.length === 0 ? '添加 20+ AI 平台账号，像加好友一样开始聊天。' : '换个关键词试试。'}
+                  {accounts.length === 0 ? '添加 AI / 社交平台账号，像加好友一样开始聊天。' : '换个关键词试试。'}
                 </p>
                 {accounts.length === 0 && (
                   <button type="button" onClick={onAddAccount}
@@ -610,11 +617,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {onOpenBroadcast && entryRow('群聊', MessagesSquare, '#1677FF', onOpenBroadcast,
                   accounts.length < 2 ? '需 2 个账号' : `${accounts.length} 个账号可选`, accounts.length < 2)}
                 {entryRow('标签 · 平台筛选', Tag, '#4C8DFF', () => {
-                  const order: ('all' | 'intl' | 'cn' | 'custom')[] = ['all', 'intl', 'cn', 'custom'];
+                  const order: ('all' | 'intl' | 'cn' | 'social' | 'custom')[] = ['all', 'intl', 'cn', 'social', 'custom'];
                   setPlatformFilter(order[(order.indexOf(platformFilter) + 1) % order.length]);
-                }, platformFilter === 'all' ? '全部' : platformFilter === 'intl' ? '国际 AI' : platformFilter === 'cn' ? '国内 AI' : '自定义')}
+                }, platformFilter === 'all' ? '全部' : platformFilter === 'intl' ? '国际 AI' : platformFilter === 'cn' ? '国内 AI' : platformFilter === 'social' ? '社交' : '自定义')}
                 {renderGroup('pinned', '星标朋友', pinned)}
-                {GROUP_ORDER.map((p) =>
+                {GROUP_ORDER.filter((p) => !isSocialPlatform(p)).map((p) =>
+                  renderGroup(p, GROUP_LABEL[p], unpinned.filter((a) => accountPlatform(a) === p)))}
+                {/* 社交 section: one group per social platform, after AI */}
+                {SOCIAL_PLATFORM_IDS.some((p) =>
+                  unpinned.some((a) => accountPlatform(a) === p)) && (
+                  <p className="px-4 pt-3 pb-1 text-[12px] font-medium text-[var(--wf-tertiary)]">社交</p>
+                )}
+                {SOCIAL_PLATFORM_IDS.map((p) =>
                   renderGroup(p, GROUP_LABEL[p], unpinned.filter((a) => accountPlatform(a) === p)))}
               </>
             ) : (

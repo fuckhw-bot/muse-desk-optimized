@@ -38,6 +38,12 @@ const EXTRA_COOKIE_DOMAINS: Record<string, string[]> = {
   wenxin: ['.baidu.com'],
   yuanbao: ['.tencent.com', '.qq.com'],
   doubao: ['.bytedance.com'],
+  // Social login flows cross these domains (FB<->IG/Messenger,
+  // X legacy twitter.com, Telegram t.me links).
+  facebook: ['.messenger.com', '.meta.com'],
+  instagram: ['.meta.com'],
+  x: ['.twitter.com'],
+  telegram: ['.t.me'],
 };
 
 export function platformCookieDomains(

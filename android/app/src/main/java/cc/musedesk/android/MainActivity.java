@@ -114,13 +114,14 @@ public class MainActivity extends Activity {
     private int maxLiveWebViews = 2;
     private float fontScale = 1f;
     private android.content.SharedPreferences prefs;
-    // Platform registry (extensible): muse / hark / custom.
-    private static final String[] PLATFORM_IDS = {"muse", "hark", "chatgpt", "claude", "gemini", "grok", "perplexity", "copilot", "poe", "metaai", "deepseek", "doubao", "kimi", "qianwen", "wenxin", "chatglm", "yuanbao", "xinghuo", "hailuo", "stepfun", "custom"};
-    private static final String[] PLATFORM_LABELS = {"Muse", "Hark", "ChatGPT", "Claude", "Gemini", "Grok", "Perplexity", "Copilot", "Poe", "Meta AI", "DeepSeek", "豆包", "Kimi", "通义千问", "文心一言", "智谱清言", "腾讯元宝", "讯飞星火", "海螺 MiniMax", "跃问 StepFun", "自定义站点"};
-    private static final String[] PLATFORM_URLS = {"https://muse.ai", "https://hark.com", "https://chatgpt.com", "https://claude.ai", "https://gemini.google.com/app", "https://grok.com", "https://www.perplexity.ai", "https://copilot.microsoft.com", "https://poe.com", "https://www.meta.ai", "https://chat.deepseek.com", "https://www.doubao.com", "https://kimi.moonshot.cn", "https://www.qianwen.com", "https://yiyan.baidu.com", "https://chatglm.cn", "https://yuanbao.tencent.com", "https://xinghuo.xfyun.cn", "https://hailuoai.com", "https://chat.stepfun.com", "https://example.com"};
-    private static final String[] PLATFORM_REGIONS = {"intl", "intl", "intl", "intl", "intl", "intl", "intl", "intl", "intl", "intl", "cn", "cn", "cn", "cn", "cn", "cn", "cn", "cn", "cn", "cn", "custom"};
-    private static final String[] PLATFORM_GLYPHS = {"M", "H", "G", "C", "✦", "X", "P", "Co", "Po", "∞", "D", "豆", "K", "千", "文", "智", "元", "星", "海", "跃", "自"};
-    private static final int[] PLATFORM_COLORS = {Color.parseColor("#B85A42"), Color.parseColor("#0F766E"), Color.parseColor("#10A37F"), Color.parseColor("#D97757"), Color.parseColor("#4285F4"), Color.parseColor("#111111"), Color.parseColor("#20808D"), Color.parseColor("#7B5EA7"), Color.parseColor("#5B5BD6"), Color.parseColor("#0082FB"), Color.parseColor("#4D6BFE"), Color.parseColor("#3B6FF6"), Color.parseColor("#16161A"), Color.parseColor("#615CED"), Color.parseColor("#315EFB"), Color.parseColor("#3859FF"), Color.parseColor("#00B578"), Color.parseColor("#E60012"), Color.parseColor("#FF5C38"), Color.parseColor("#6C3CE9"), Color.parseColor("#1677FF")};
+    // Platform registry (extensible): 20 AI + 6 social + custom,
+    // mirroring desktop/src/types.ts ids/labels/homeUrls/colors.
+    private static final String[] PLATFORM_IDS = {"muse", "hark", "chatgpt", "claude", "gemini", "grok", "perplexity", "copilot", "poe", "metaai", "deepseek", "doubao", "kimi", "qianwen", "wenxin", "chatglm", "yuanbao", "xinghuo", "hailuo", "stepfun", "tiktok", "whatsapp", "telegram", "instagram", "facebook", "x", "custom"};
+    private static final String[] PLATFORM_LABELS = {"Muse", "Hark", "ChatGPT", "Claude", "Gemini", "Grok", "Perplexity", "Copilot", "Poe", "Meta AI", "DeepSeek", "豆包", "Kimi", "通义千问", "文心一言", "智谱清言", "腾讯元宝", "讯飞星火", "海螺 MiniMax", "跃问 StepFun", "TikTok", "WhatsApp", "Telegram", "Instagram", "Facebook", "X", "自定义站点"};
+    private static final String[] PLATFORM_URLS = {"https://muse.ai", "https://hark.com", "https://chatgpt.com", "https://claude.ai", "https://gemini.google.com/app", "https://grok.com", "https://www.perplexity.ai", "https://copilot.microsoft.com", "https://poe.com", "https://www.meta.ai", "https://chat.deepseek.com", "https://www.doubao.com", "https://kimi.moonshot.cn", "https://www.qianwen.com", "https://yiyan.baidu.com", "https://chatglm.cn", "https://yuanbao.tencent.com", "https://xinghuo.xfyun.cn", "https://hailuoai.com", "https://chat.stepfun.com", "https://www.tiktok.com", "https://web.whatsapp.com", "https://web.telegram.org", "https://www.instagram.com", "https://www.facebook.com", "https://x.com", "https://example.com"};
+    private static final String[] PLATFORM_REGIONS = {"intl", "intl", "intl", "intl", "intl", "intl", "intl", "intl", "intl", "intl", "cn", "cn", "cn", "cn", "cn", "cn", "cn", "cn", "cn", "cn", "social", "social", "social", "social", "social", "social", "custom"};
+    private static final String[] PLATFORM_GLYPHS = {"M", "H", "G", "C", "✦", "X", "P", "Co", "Po", "∞", "D", "豆", "K", "千", "文", "智", "元", "星", "海", "跃", "T", "W", "Tg", "Ig", "f", "X", "自"};
+    private static final int[] PLATFORM_COLORS = {Color.parseColor("#B85A42"), Color.parseColor("#0F766E"), Color.parseColor("#10A37F"), Color.parseColor("#D97757"), Color.parseColor("#4285F4"), Color.parseColor("#111111"), Color.parseColor("#20808D"), Color.parseColor("#7B5EA7"), Color.parseColor("#5B5BD6"), Color.parseColor("#0082FB"), Color.parseColor("#4D6BFE"), Color.parseColor("#3B6FF6"), Color.parseColor("#16161A"), Color.parseColor("#615CED"), Color.parseColor("#315EFB"), Color.parseColor("#3859FF"), Color.parseColor("#00B578"), Color.parseColor("#E60012"), Color.parseColor("#FF5C38"), Color.parseColor("#6C3CE9"), Color.parseColor("#FE2C55"), Color.parseColor("#25D366"), Color.parseColor("#229ED9"), Color.parseColor("#E1306C"), Color.parseColor("#1877F2"), Color.parseColor("#000000"), Color.parseColor("#1677FF")};
     static int platformIndex(String id) {
         for (int i = 0; i < PLATFORM_IDS.length; i++)
             if (PLATFORM_IDS[i].equals(id)) return i;
@@ -158,7 +159,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.2.3";
+    private static final String APP_VERSION = "2.3.0";
 
     static final class Account {
         String id;
@@ -323,6 +324,11 @@ public class MainActivity extends Activity {
             java.util.Collections.newSetFromMap(
                     new java.util.concurrent.ConcurrentHashMap<>());
     private final Map<String, String> quotaNativeDetail = new HashMap<>();
+    // Muse native 409 auto-repair (clear stale deployment-affinity
+    // cookies + live-view cache, retry native once): last attempt per
+    // account, throttled so a persistent 409 cannot loop clearing.
+    private final Map<String, Long> lastQuota409RepairAt = new HashMap<>();
+    private static final long QUOTA_409_REPAIR_THROTTLE_MS = 15 * 60_000L;
     // Google block dialog cooldown per account (page reloads / SPA
     // history updates must not stack the same dialog).
     private final Map<String, Long> lastGoogleBlockAt = new HashMap<>();
@@ -1548,9 +1554,43 @@ public class MainActivity extends Activity {
      */
     private void applyNativeQuotaResult(Account a,
                                         NativeQuota.Result res) {
+        applyNativeQuotaResult(a, res, "");
+    }
+
+    /**
+     * {@code repairNote} non-empty = this result IS the one native
+     * retry after a 409 deployment-affinity repair; it is prepended
+     * to the diagnostic detail and the repair never re-triggers on
+     * it (the per-account throttle below is the second guard).
+     */
+    private void applyNativeQuotaResult(Account a,
+                                        NativeQuota.Result res,
+                                        String repairNote) {
         String detail = res.detail
                 + (res.endpoints.isEmpty() ? ""
                         : " · 已试 " + String.join(" ", res.endpoints));
+        if (repairNote != null && !repairNote.isEmpty()) {
+            detail = repairNote + "；重试结果：" + detail;
+        } else if (NativeQuota.isMuseAction409NoLabel(a.platform, res)
+                && (multiProfile || a.id.equals(activeId))
+                && !nativeQuotaInFlight.contains(a.id)) {
+            // Stale-deployment 409: clear ONLY deployment-affinity
+            // cookies (__vdpl/__vercel/deployment/skew, never
+            // auth/session — NativeQuota guard) + the live view's
+            // cache, then retry native ONCE. The failure verdict is
+            // deferred to the retry result; login state is untouched.
+            long now = System.currentTimeMillis();
+            Long lastRepair = lastQuota409RepairAt.get(a.id);
+            if (lastRepair == null
+                    || now - lastRepair >= QUOTA_409_REPAIR_THROTTLE_MS) {
+                lastQuota409RepairAt.put(a.id, now);
+                String note = repairMuse409Affinity(a, detail);
+                extractQuotaNative(a, note);
+                return;
+            }
+            detail += " · 409 自动修复 15 分钟内已执行过，本次不重复"
+                    + "清 Cookie（可长按账号「修复此账号（清缓存分区）」）";
+        }
         if (!res.label.isEmpty()) {
             quotaNativeDetail.remove(a.id);
             applyQuotaResult(a, res.label, QuotaProbe.OK,
@@ -1578,6 +1618,88 @@ public class MainActivity extends Activity {
         } else {
             applyQuotaResult(a, "", QuotaProbe.NO_SIGNAL, "", detail);
         }
+    }
+
+    /**
+     * 409 auto-repair step (UI thread): expire only this profile's
+     * deployment-affinity cookies and clear the live view's cache
+     * (history/login untouched, view NOT destroyed). Returns the
+     * diagnostic note carried into the one native retry's detail.
+     * Cookie NAMES only in the note, never values.
+     */
+    private String repairMuse409Affinity(Account a, String firstDetail) {
+        java.util.List<String> cleared =
+                clearDeploymentAffinityCookies(a);
+        WebView live = liveViews.get(a.id);
+        boolean cacheCleared = false;
+        if (live != null && (multiProfile || a.id.equals(activeId))) {
+            try {
+                live.clearCache(true);
+                cacheCleared = true;
+            } catch (Throwable ignored) { }
+        }
+        return "原生额度 409 自动修复：已清部署亲和 Cookie "
+                + cleared.size() + " 个"
+                + (cleared.isEmpty() ? "（未发现 __vdpl 等）"
+                        : " [" + String.join(", ", cleared) + "]")
+                + (cacheCleared ? " + 页面缓存" : "")
+                + "，未动登录 Cookie；首次：" + firstDetail;
+    }
+
+    /**
+     * Expire deployment-affinity cookies visible to this account's
+     * profile on the Muse cookie hosts. getCookie() exposes names
+     * only (no domain/path attributes), so each name is expired as
+     * host-only, as .host, and (for www hosts) as the parent domain,
+     * all Path=/ — the shape Vercel sets __vdpl with. Auth/session
+     * names can never reach setCookie: NativeQuota's guard filters
+     * the names and expiredCookieValue re-checks each one.
+     */
+    private java.util.List<String> clearDeploymentAffinityCookies(
+            Account a) {
+        java.util.LinkedHashSet<String> cleared =
+                new java.util.LinkedHashSet<>();
+        try {
+            CookieManager cm = cookieManagerFor(a);
+            cm.flush();
+            java.util.LinkedHashSet<String> urls =
+                    new java.util.LinkedHashSet<>();
+            urls.add(NativeQuota.originFor(a.platform) + "/");
+            for (String host : NativeQuota.cookieHosts(a.platform)) {
+                urls.add("https://" + host + "/");
+                urls.add("https://www." + host + "/");
+            }
+            for (String url : urls) {
+                String header;
+                try {
+                    header = cm.getCookie(url);
+                } catch (Exception e) {
+                    continue;
+                }
+                java.util.List<String> names = NativeQuota
+                        .deploymentAffinityCookieNames(header);
+                if (names.isEmpty()) continue;
+                String host = Uri.parse(url).getHost();
+                if (host == null || host.isEmpty()) continue;
+                java.util.LinkedHashSet<String> domains =
+                        new java.util.LinkedHashSet<>();
+                domains.add(""); // host-only variant
+                domains.add("." + host);
+                if (host.startsWith("www.")) {
+                    domains.add("." + host.substring(4));
+                }
+                for (String name : names) {
+                    for (String domain : domains) {
+                        String value = NativeQuota
+                                .expiredCookieValue(name, domain);
+                        if (!value.isEmpty()) cm.setCookie(url, value);
+                    }
+                    cleared.add(name);
+                }
+            }
+            cm.flush();
+        } catch (Exception ignored) { }
+        return new ArrayList<>(cleared);
     }
 
     /** Background native quota for ALL muse/hark accounts (opened or
@@ -2230,7 +2352,9 @@ public class MainActivity extends Activity {
         texts.addView(nameRow);
         String subtitle = quotaSubtitle(a);
         TextView sub = label(subtitle, 13,
-                QuotaProbe.isWarning(a.quotaText) ? WARN_INK : SECONDARY,
+                !QuotaProbe.isSocialPlatform(a.platform)
+                        && QuotaProbe.isWarning(a.quotaText)
+                        ? WARN_INK : SECONDARY,
                 false);
         sub.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         sub.setSingleLine(true);
@@ -2546,7 +2670,8 @@ public class MainActivity extends Activity {
                     || QuotaProbe.NOT_LOGGED_IN.equals(a.quotaReason)) {
                 notLoggedIn++;
             }
-            if (QuotaProbe.isWarning(a.quotaText)) quotaWarn++;
+            if (!QuotaProbe.isSocialPlatform(a.platform)
+                    && QuotaProbe.isWarning(a.quotaText)) quotaWarn++;
         }
         StringBuilder plat = new StringBuilder();
         for (Map.Entry<String, Integer> e : perPlatform.entrySet()) {
@@ -3082,8 +3207,25 @@ public class MainActivity extends Activity {
         AlertDialog backupDialog = dialog()
                 .setTitle(export ? "导出加密备份" : "导入加密备份")
                 .setMessage(export
-                        ? "备份只含账号列表与备注（不含登录 Cookie）。密码丢失无法恢复。"
-                        : "导入会合并备份中的账号（同 id 跳过），登录状态需重新登录。")
+                        ? "备份含全部账号及其登录状态（Cookie/session，"
+                                + "已打开账号的 localStorage 一并包含，"
+                                + "另含模板/笔记/设置），"
+                                + "用备份密码加密；导入到另一台设备可恢复登录，"
+                                + "无需逐个重新登录。Cookie 等同密码："
+                                + "备份文件与密码勿泄露，密码丢失无法恢复。"
+                                + (multiProfile ? ""
+                                        : "\n本机不支持多配置隔离（共享配置）："
+                                                + "各账号登录状态无法完全隔离，"
+                                                + "备份中的登录态可能互相覆盖。")
+                        : "导入会合并备份中的账号（已存在的账号也会更新，"
+                                + "不会跳过），并恢复备份里的登录状态"
+                                + "（Cookie/session，覆盖本机同账号的旧登录态）；"
+                                + "旧版仅账号列表的备份仍可导入，"
+                                + "那类备份没有登录态，需重新登录。"
+                                + (multiProfile ? ""
+                                        : "\n本机不支持多配置隔离（共享配置）："
+                                                + "多个账号的登录态会写入同一共享配置，"
+                                                + "可能互相覆盖。"))
                 .setView(dialogForm(input))
                 .setPositiveButton("继续", null)
                 .setNegativeButton("取消", null)
@@ -3168,69 +3310,106 @@ public class MainActivity extends Activity {
         String password = pendingBackupPassword;
         pendingBackupPassword = null;
         if (password == null) return;
-        flushSaveAccounts(); // export reads accounts.json from disk
+        flushSaveAccounts();
+        if (requestCode == REQ_BACKUP_EXPORT) {
+            // Explicit export: the sync plaintext (accounts + quotas
+            // + templates/notebook/settings) with sessions for ALL
+            // accounts — force-all bypasses the per-account opt-in
+            // and the master gate, which only govern background sync.
+            // localStorage comes from live views (async, UI thread);
+            // cookies are collected on the UI thread too, encryption
+            // + file write on a worker thread.
+            collectLocalStorage(lsByAccount -> {
+                JSONArray sessions = collectSessions(lsByAccount, true);
+                int sessionCount = sessions.length();
+                new Thread(() -> {
+                    try {
+                        String plain = buildSyncPlaintext(sessions);
+                        String env = encryptBackup(plain, password);
+                        try (OutputStream out = getContentResolver()
+                                .openOutputStream(uri)) {
+                            if (out == null) {
+                                throw new java.io.IOException("无法写入");
+                            }
+                            out.write(env.getBytes(StandardCharsets.UTF_8));
+                        }
+                        uiHandler.post(() -> {
+                            prefs.edit().putLong("lastBackupAt",
+                                    System.currentTimeMillis()).apply();
+                            toast("加密备份已导出（" + accounts.size()
+                                    + " 个账号，含 " + sessionCount
+                                    + " 个登录状态）");
+                        });
+                    } catch (Exception e) {
+                        uiHandler.post(() -> toast("备份导出失败："
+                                + "无法写入所选文件"));
+                    }
+                }).start();
+            }, true);
+            return;
+        }
         new Thread(() -> {
             try {
-                if (requestCode == REQ_BACKUP_EXPORT) {
-                    File f = new File(getFilesDir(), "accounts.json");
-                    String plain = f.exists()
-                            ? readAll(new FileInputStream(f)) : "{\"accounts\":[]}";
-                    String env = encryptBackup(plain, password);
-                    try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                        if (out == null) throw new java.io.IOException("无法写入");
-                        out.write(env.getBytes(StandardCharsets.UTF_8));
-                    }
-                    uiHandler.post(() -> {
-                        prefs.edit().putLong("lastBackupAt", System.currentTimeMillis()).apply();
-                        toast("加密备份已导出");
-                    });
-                } else {
-                    String env = readAll(
-                            getContentResolver().openInputStream(uri),
-                            MaamImport.MAX_TEXT_CHARS);
-                    // A 叠号 file picked in the generic backup picker
-                    // merges as a maam import (password = 叠号 sync
-                    // passphrase) instead of failing as a bad backup.
-                    if (MaamImport.looksLikeMaam(env)) {
-                        JSONObject payload = new JSONObject(
-                                MaamImport.resolvePayloadJson(env, password));
-                        uiHandler.post(() -> applyMaamPayload(payload));
-                        return;
-                    }
-                    String plain = decryptBackup(env, password);
-                    JSONObject root = new JSONObject(plain);
-                    JSONArray arr = root.optJSONArray("accounts");
-                    // Apply on the UI thread: accounts is UI-owned state.
-                    uiHandler.post(() -> {
-                        int added = 0;
-                        if (arr != null) {
-                            for (int i = 0; i < arr.length(); i++) {
-                                JSONObject o = arr.optJSONObject(i);
-                                if (o == null) continue;
-                                String id = o.optString("id", "").trim();
-                                if (id.isEmpty() || id.length() > 128
-                                        || findAccount(id) != null) continue;
-                                String platform = o.optString("platform", "muse");
-                                if (!isKnownPlatform(platform)) platform = "muse";
-                                String name = o.optString("name", "账号").trim();
-                                if (name.isEmpty()) name = "账号";
-                                if (name.length() > 64) name = name.substring(0, 64);
-                                Account a = new Account(id, name, platform,
-                                        "custom".equals(platform)
-                                                ? sanitizeCustomUrl(
-                                                        o.optString("url", ""))
-                                                : "");
-                                a.pinned = o.optBoolean("pinned", false);
-                                readAccountExtras(a, o);
-                                accounts.add(a);
-                                added++;
-                            }
-                        }
-                        saveAccounts();
-                        refreshAll();
-                        toast("已导入 " + added + " 个账号，需重新登录");
-                    });
+                String env = readAll(
+                        getContentResolver().openInputStream(uri),
+                        MaamImport.MAX_TEXT_CHARS);
+                // A 叠号 file picked in the generic backup picker
+                // merges as a maam import (password = 叠号 sync
+                // passphrase) instead of failing as a bad backup.
+                if (MaamImport.looksLikeMaam(env)) {
+                    JSONObject payload = new JSONObject(
+                            MaamImport.resolvePayloadJson(env, password));
+                    uiHandler.post(() -> applyMaamPayload(payload));
+                    return;
                 }
+                String plain = decryptBackup(env, password);
+                JSONObject root = new JSONObject(plain);
+                // Current backups carry the sync payload
+                // (syncVersion + sessions): merge accounts via
+                // the applySync path (existing accounts update,
+                // never skipped) and force-apply sessions so
+                // login restores cross-device regardless of
+                // opt-in/master/newer gates. Legacy accounts-only
+                // backups keep the merge below.
+                if (root.has("syncVersion")
+                        || root.optJSONArray("sessions") != null) {
+                    uiHandler.post(() -> applySync(root,
+                            root.optLong("updatedAt", 0),
+                            false, true));
+                    return;
+                }
+                JSONArray arr = root.optJSONArray("accounts");
+                // Apply on the UI thread: accounts is UI-owned state.
+                uiHandler.post(() -> {
+                    int added = 0;
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.optJSONObject(i);
+                            if (o == null) continue;
+                            String id = o.optString("id", "").trim();
+                            if (id.isEmpty() || id.length() > 128
+                                    || findAccount(id) != null) continue;
+                            String platform = o.optString("platform", "muse");
+                            if (!isKnownPlatform(platform)) platform = "muse";
+                            String name = o.optString("name", "账号").trim();
+                            if (name.isEmpty()) name = "账号";
+                            if (name.length() > 64) name = name.substring(0, 64);
+                            Account a = new Account(id, name, platform,
+                                    "custom".equals(platform)
+                                            ? sanitizeCustomUrl(
+                                                    o.optString("url", ""))
+                                            : "");
+                            a.pinned = o.optBoolean("pinned", false);
+                            readAccountExtras(a, o);
+                            accounts.add(a);
+                            added++;
+                        }
+                    }
+                    saveAccounts();
+                    refreshAll();
+                    toast("已导入 " + added + " 个账号"
+                            + "（旧版备份不含登录态，需重新登录）");
+                });
             } catch (Exception e) {
                 uiHandler.post(() -> toast(e instanceof IllegalArgumentException
                         && e.getMessage() != null
@@ -5319,6 +5498,12 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ quota
 
     private String quotaSubtitle(Account a) {
+        // Social platforms have no quota: subtitle is the platform
+        // name (desktop parity), never 额度未知 / a stale quota label
+        // synced from elsewhere, and no chat content.
+        if (QuotaProbe.isSocialPlatform(a.platform)) {
+            return a.platformLabel();
+        }
         return QuotaProbe.subtitle(a.quotaText, a.quotaResetText,
                 a.quotaReason, a.quotaCheckedAt, System.currentTimeMillis());
     }
@@ -5330,6 +5515,7 @@ public class MainActivity extends Activity {
      */
     private void maybeQuotaAlert(Account a) {
         if (a == null || prefs == null
+                || QuotaProbe.isSocialPlatform(a.platform)
                 || !QuotaProbe.isWarning(a.quotaText)) return;
         String day = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
                 .format(new Date());
@@ -5387,7 +5573,8 @@ public class MainActivity extends Activity {
         int issues = 0;
         for (Account a : accounts) {
             if (accountNeedsLoginRepair(a)) issues++;
-            if (QuotaProbe.isWarning(a.quotaText)) issues++;
+            if (!QuotaProbe.isSocialPlatform(a.platform)
+                    && QuotaProbe.isWarning(a.quotaText)) issues++;
         }
         if (!nasConfigured()
                 || !prefs.getString("syncLastError", "").isEmpty()) issues++;
@@ -5414,7 +5601,8 @@ public class MainActivity extends Activity {
             }
         }
         for (Account a : accounts) {
-            if (QuotaProbe.isWarning(a.quotaText)) {
+            if (!QuotaProbe.isSocialPlatform(a.platform)
+                    && QuotaProbe.isWarning(a.quotaText)) {
                 items.add("额度预警：" + displayName(a) + " · "
                         + quotaSubtitle(a));
                 actions.add(() -> showAccount(a.id));
@@ -5422,7 +5610,8 @@ public class MainActivity extends Activity {
         }
         int quotaStale = 0;
         for (Account a : accounts) {
-            if (!accountNeedsLoginRepair(a)
+            if (!QuotaProbe.isSocialPlatform(a.platform)
+                    && !accountNeedsLoginRepair(a)
                     && (a.quotaCheckedAt <= 0
                             || now - a.quotaCheckedAt
                                     > QuotaProbe.STALE_MS)) {
@@ -5602,6 +5791,9 @@ public class MainActivity extends Activity {
      * record their precise reason instead of probing.
      */
     private void extractQuotaAttempt(Account a, int attempt, boolean force) {
+        // Social platforms have no quota signal to probe; probing
+        // their pages would only risk stamping a bogus label.
+        if (QuotaProbe.isSocialPlatform(a.platform)) return;
         WebView w = liveViews.get(a.id);
         if (w == null || !inWebView || !a.id.equals(activeId)) return;
         boolean loginPage = isLoginUrl(a, w.getUrl());
@@ -5662,11 +5854,18 @@ public class MainActivity extends Activity {
      * Cookie values stay in the request header — never stored/logged.
      */
     private void extractQuotaNative(Account a) {
+        extractQuotaNative(a, "");
+    }
+
+    /** {@code repairNote} non-empty marks the single 409-repair retry. */
+    private void extractQuotaNative(Account a, String repairNote) {
         // Shared profile: the cookie header belongs to whichever
         // account logged in last; only the active account may be
         // checked/applied with it.
         if (!multiProfile && !a.id.equals(activeId)) return;
         if (!nativeQuotaInFlight.add(a.id)) return;
+        // Header read AFTER any 409 affinity-cookie expiry, on the
+        // UI thread, so the retry cannot replay the stale __vdpl.
         final String header = nativeCookieHeader(a);
         new Thread(() -> {
             NativeQuota.Result res = NativeQuota.fetch(
@@ -5677,7 +5876,7 @@ public class MainActivity extends Activity {
                 // Native failure -> in-page same-origin fetch
                 // fallback when a live view exists (see
                 // applyNativeQuotaResult).
-                applyNativeQuotaResult(a, res);
+                applyNativeQuotaResult(a, res, repairNote);
             });
         }, "aipro-native-quota").start();
     }
@@ -5690,6 +5889,10 @@ public class MainActivity extends Activity {
      */
     private void manualRefreshQuota(Account a) {
         if (a == null) return;
+        if (QuotaProbe.isSocialPlatform(a.platform)) {
+            toast(a.platformLabel() + " 是社交平台，不显示额度");
+            return;
+        }
         if (nativeQuotaInFlight.contains(a.id)) {
             toast("「" + displayName(a) + "」额度检测中…");
             return;
@@ -5896,17 +6099,21 @@ public class MainActivity extends Activity {
     private String quotaDiagnosticsSummary() {
         if (accounts.isEmpty()) return "暂无账号";
         int found = 0;
+        int total = 0;
         long latest = 0;
         for (Account a : accounts) {
+            if (QuotaProbe.isSocialPlatform(a.platform)) continue;
+            total++;
             if (QuotaProbe.isQuotaLabel(a.quotaText)
                     && QuotaProbe.OK.equals(a.quotaReason)) found++;
             latest = Math.max(latest, a.quotaCheckedAt);
         }
+        if (total == 0) return "社交账号不检测额度";
         String when = latest > 0
                 ? " · 最近 " + new SimpleDateFormat("MM-dd HH:mm",
                         Locale.ROOT).format(new Date(latest))
                 : " · 尚未检测";
-        return found + "/" + accounts.size() + " 已检出" + when;
+        return found + "/" + total + " 已检出" + when;
     }
 
     /**
@@ -7387,12 +7594,25 @@ public class MainActivity extends Activity {
      */
     private JSONArray collectSessions(
             Map<String, JSONArray> localStorageByAccount) {
+        return collectSessions(localStorageByAccount, false);
+    }
+
+    /**
+     * {@code forceAll} (explicit encrypted-backup export only):
+     * collect EVERY account's session, bypassing the per-account
+     * opt-in and the master gate — those govern background sync,
+     * not a backup the user explicitly asked for. The platform
+     * domain filter on the queries below still applies.
+     */
+    private JSONArray collectSessions(
+            Map<String, JSONArray> localStorageByAccount,
+            boolean forceAll) {
         JSONArray sessions = new JSONArray();
-        if (!sessionSyncGlobal()) return sessions;
+        if (!forceAll && !sessionSyncGlobal()) return sessions;
         JSONObject meta = sessionMeta();
         boolean metaChanged = false;
         for (Account a : accounts) {
-            if (!a.syncLoginState) continue;
+            if (!forceAll && !a.syncLoginState) continue;
             CookieManager cm = cookieManagerFor(a);
             cm.setAcceptCookie(true);
             // query URL -> assumed cookie domain
@@ -7501,11 +7721,25 @@ public class MainActivity extends Activity {
      * Returns applied account names; skipped count in outSkipped[0].
      */
     private List<String> applySessions(JSONObject root, int[] outSkipped) {
+        return applySessions(root, outSkipped, false);
+    }
+
+    /**
+     * {@code forceAll} (explicit encrypted-backup import only):
+     * apply every session for a known account — including accounts
+     * that already existed locally — bypassing the per-account
+     * opt-in, the master gate and the newer-wins check, so a backup
+     * restores login cross-device even over a fresher local stamp.
+     * The platform-domain filter, expiry and size caps below still
+     * apply to every cookie.
+     */
+    private List<String> applySessions(JSONObject root, int[] outSkipped,
+                                       boolean forceAll) {
         List<String> applied = new ArrayList<>();
         List<Account> appliedAccounts = new ArrayList<>();
         JSONArray sessions = root.optJSONArray("sessions");
         if (sessions == null) return applied;
-        if (!sessionSyncGlobal()) {
+        if (!forceAll && !sessionSyncGlobal()) {
             outSkipped[0] += sessions.length();
             return applied;
         }
@@ -7516,14 +7750,15 @@ public class MainActivity extends Activity {
             JSONObject session = sessions.optJSONObject(i);
             if (session == null) continue;
             Account a = findAccount(session.optString("accountId", ""));
-            if (a == null || !a.syncLoginState) {
+            if (a == null || (!forceAll && !a.syncLoginState)) {
                 outSkipped[0]++;
                 continue;
             }
             long remoteAt = session.optLong("updatedAt", 0);
             JSONObject m = meta.optJSONObject(a.id);
             long localAt = m == null ? 0 : m.optLong("updatedAt", 0);
-            if (!SessionSync.shouldApply(localAt, remoteAt)) {
+            if (!forceAll
+                    && !SessionSync.shouldApply(localAt, remoteAt)) {
                 outSkipped[0]++;
                 continue;
             }
@@ -7574,8 +7809,14 @@ public class MainActivity extends Activity {
             try {
                 String hash = SessionSync.sha256Hex(
                         SessionSync.canonical(canonical));
+                // Explicit backup import wins now: stamp at least
+                // the import time so an older sync payload cannot
+                // immediately overwrite the restored login.
+                long stampAt = forceAll
+                        ? Math.max(remoteAt, System.currentTimeMillis())
+                        : remoteAt;
                 meta.put(a.id, new JSONObject()
-                        .put("updatedAt", remoteAt).put("hash", hash)
+                        .put("updatedAt", stampAt).put("hash", hash)
                         .put("uploadedHash", hash));
                 metaChanged = true;
             } catch (Exception ignored) { }
@@ -7639,11 +7880,20 @@ public class MainActivity extends Activity {
      */
     private void collectLocalStorage(
             java.util.function.Consumer<Map<String, JSONArray>> done) {
+        collectLocalStorage(done, false);
+    }
+
+    /** {@code forceAll}: explicit backup export — live views of ALL
+     *  accounts, bypassing opt-in/master (domain check below stays). */
+    private void collectLocalStorage(
+            java.util.function.Consumer<Map<String, JSONArray>> done,
+            boolean forceAll) {
         Map<String, JSONArray> out = new HashMap<>();
         List<Account> targets = new ArrayList<>();
-        if (sessionSyncGlobal()) {
+        if (forceAll || sessionSyncGlobal()) {
             for (Account a : accounts) {
-                if (a.syncLoginState && liveViews.containsKey(a.id)) {
+                if ((forceAll || a.syncLoginState)
+                        && liveViews.containsKey(a.id)) {
                     targets.add(a);
                 }
             }
@@ -8016,6 +8266,18 @@ public class MainActivity extends Activity {
      */
     private void applySync(JSONObject root, long remoteAt,
                            boolean preserveLocal) {
+        applySync(root, remoteAt, preserveLocal, false);
+    }
+
+    /**
+     * {@code backupImport} (explicit encrypted-backup import): same
+     * account/settings merge, but sessions force-apply (login
+     * restore for new AND existing accounts), the NAS sync
+     * signature/watermark is NOT stamped (a file import is not a
+     * sync round), and the toast reports the restored-login count.
+     */
+    private void applySync(JSONObject root, long remoteAt,
+                           boolean preserveLocal, boolean backupImport) {
         applyingSync = true;
         try {
             int added = 0, updated = 0;
@@ -8210,25 +8472,29 @@ public class MainActivity extends Activity {
                 }
             }
             int[] sessionSkipped = {0};
-            List<String> sessionsApplied = applySessions(root, sessionSkipped);
+            List<String> sessionsApplied = applySessions(
+                    root, sessionSkipped, backupImport);
             saveAccounts();
-            // On a merge (preserveLocal) the union still has to be
-            // uploaded: keep the old signature/watermark so a failed
-            // upload is retried instead of looking already-synced.
-            android.content.SharedPreferences.Editor syncEd = prefs.edit();
-            if (!preserveLocal) {
-                syncEd.putString("syncSignature", syncSignature())
-                        .putLong("syncLocalUpdatedAt",
-                                Math.max(remoteAt,
-                                        System.currentTimeMillis()));
+            if (!backupImport) {
+                // On a merge (preserveLocal) the union still has to be
+                // uploaded: keep the old signature/watermark so a failed
+                // upload is retried instead of looking already-synced.
+                // A backup import stamps neither: it is not a sync.
+                android.content.SharedPreferences.Editor syncEd = prefs.edit();
+                if (!preserveLocal) {
+                    syncEd.putString("syncSignature", syncSignature())
+                            .putLong("syncLocalUpdatedAt",
+                                    Math.max(remoteAt,
+                                            System.currentTimeMillis()));
+                }
+                syncEd.putString("syncLastDevice",
+                                root.optString("deviceName",
+                                        root.optString("device", "")))
+                        .putString("syncLastError", "")
+                        .putLong("syncNextRetryAt", 0)
+                        .apply();
+                autoSyncFailures = 0;
             }
-            syncEd.putString("syncLastDevice",
-                            root.optString("deviceName",
-                                    root.optString("device", "")))
-                    .putString("syncLastError", "")
-                    .putLong("syncNextRetryAt", 0)
-                    .apply();
-            autoSyncFailures = 0;
             refreshAll();
             if (recreateForSettings && activityAlive()) {
                 // Theme/font from another device: rebuild surfaces
@@ -8236,18 +8502,34 @@ public class MainActivity extends Activity {
                 uiHandler.postDelayed(this::recreate, 600);
             }
             syncFeedbackPending = false;
-            toast("已同步 " + new java.text.SimpleDateFormat("HH:mm",
-                    Locale.getDefault()).format(new java.util.Date())
-                    + "：新增 " + added + " 个账号，更新 " + updated + " 个"
-                    + (sessionsApplied.isEmpty() ? ""
-                            : "，已同步登录状态：" + String.join("、",
-                                    sessionsApplied) + "（打开即已登录）")
-                    + (sessionSkipped[0] > 0
-                            ? "（" + sessionSkipped[0]
-                                    + " 个登录状态未应用：本机更新或未开启）"
-                            : ""));
+            if (backupImport) {
+                toast("备份已导入：新增 " + added + " 个账号，更新 "
+                        + updated + " 个，登录态恢复 "
+                        + sessionsApplied.size() + " 个"
+                        + (sessionsApplied.isEmpty() ? ""
+                                : "（" + String.join("、",
+                                        sessionsApplied)
+                                        + "，打开即已登录）")
+                        + (sessionSkipped[0] > 0
+                                ? "（" + sessionSkipped[0]
+                                        + " 个登录态未恢复：账号不存在"
+                                        + "或 Cookie 已失效/域名不符）"
+                                : ""));
+            } else {
+                toast("已同步 " + new java.text.SimpleDateFormat("HH:mm",
+                        Locale.getDefault()).format(new java.util.Date())
+                        + "：新增 " + added + " 个账号，更新 " + updated + " 个"
+                        + (sessionsApplied.isEmpty() ? ""
+                                : "，已同步登录状态：" + String.join("、",
+                                        sessionsApplied) + "（打开即已登录）")
+                        + (sessionSkipped[0] > 0
+                                ? "（" + sessionSkipped[0]
+                                        + " 个登录状态未应用：本机更新或未开启）"
+                                        : ""));
+            }
         } catch (Exception e) {
-            toast("同步失败：" + SYNC_PASSWORD_ERROR);
+            toast(backupImport ? "备份导入失败：文件损坏或格式不对"
+                    : "同步失败：" + SYNC_PASSWORD_ERROR);
         } finally {
             applyingSync = false;
         }
@@ -8369,7 +8651,7 @@ public class MainActivity extends Activity {
 
     /** Platform picker: no search box; compact 4-column grid of bundled
      *  platform app icons (branded letter tile only if an icon asset is
-     *  ever missing), grouped 国际/国内/其他. Custom Dialog with its own
+     *  ever missing), grouped 国际 AI/国内 AI/社交/其他. Custom Dialog with its own
      *  rounded PAGE container, title and cancel rows: the previous
      *  AlertDialog setTitle/setNegativeButton rendered as system gray
      *  square bars above/below the grid in both themes. */
@@ -8401,13 +8683,21 @@ public class MainActivity extends Activity {
                 Math.min(dp(540),
                         getResources().getDisplayMetrics().heightPixels * 62 / 100)));
         dialog.setOnDismissListener(d -> platformIconTargets.clear());
-        String[][] regions = {{"intl", "国际 AI"}, {"cn", "国内 AI"}, {"custom", "其他"}};
+        String[][] regions = {{"intl", "国际 AI"}, {"cn", "国内 AI"},
+                {"social", "社交"}, {"custom", "其他"}};
         boolean firstRegion = true;
         for (String[] region : regions) {
             TextView h = label(region[1], 13, SECONDARY, true);
             h.setPadding(dp(8), dp(firstRegion ? 8 : 16), dp(8), dp(6));
             firstRegion = false;
             list.addView(h);
+            if ("social".equals(region[0])) {
+                TextView hint = label(
+                        "WhatsApp / Telegram 扫码配对，其余登录后使用；不显示额度",
+                        12, TERTIARY, false);
+                hint.setPadding(dp(8), 0, dp(8), dp(6));
+                list.addView(hint);
+            }
             LinearLayout row = null;
             int inRow = 0;
             for (int i = 0; i < PLATFORM_IDS.length; i++) {
@@ -9745,14 +10035,16 @@ public class MainActivity extends Activity {
                 + "\n提醒：" + (a.reminderAt > System.currentTimeMillis()
                         ? new SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
                                 .format(new Date(a.reminderAt)) : "无");
-        msg += "\n额度：" + QuotaProbe.diagnosticsLine(a.quotaText,
+        msg += "\n额度：" + (QuotaProbe.isSocialPlatform(a.platform)
+                ? "不显示（社交平台）"
+                : QuotaProbe.diagnosticsLine(a.quotaText,
                         a.quotaResetText, a.quotaReason, a.quotaSource,
                         a.quotaDetail,
                         a.quotaCheckedAt > 0
                                 ? new SimpleDateFormat("MM-dd HH:mm",
                                         Locale.ROOT).format(
                                                 new Date(a.quotaCheckedAt))
-                                : "")
+                                : ""))
                 + "\n自定义形象："
                 + ((a.customName != null && !a.customName.isEmpty())
                         || (a.customAvatarFile != null
@@ -9807,7 +10099,7 @@ public class MainActivity extends Activity {
                         "自定义形象", "账号详情",
                         "立即刷新额度", "复制额度诊断",
                         "同步登录状态：" + (a.syncLoginState ? "开" : "关"),
-                        "登录修复", "清除登录状态", "删除账号"},
+                        "登录修复", "修复此账号（清缓存分区）", "删除账号"},
                 new int[]{13, 14},
                 isCurrent ? new int[]{0} : new int[0],
                 new Runnable[]{
@@ -9835,10 +10127,20 @@ public class MainActivity extends Activity {
                         () -> toggleSyncLoginState(a),
                         () -> loginRepair(a),
                         () -> dialog()
-                                .setTitle("清除登录状态？")
-                                .setMessage("将退出「" + a.name
-                                        + "」并清除其 Cookie 与站点存储，账号本身保留。")
-                                .setPositiveButton("清除", (d2, w2) ->
+                                .setTitle("修复此账号（清缓存分区）？")
+                                .setMessage(multiProfile
+                                        ? "将只退出「" + a.name + "」这一个账号："
+                                                + "清除其独立分区的 Cookie、站点存储、"
+                                                + "页面缓存与历史记录，额度状态一并重置；"
+                                                + "账号本身保留，其他账号的登录状态"
+                                                + "不受影响。重新打开后需重新登录。"
+                                        : "本机不支持多配置隔离（共享配置）："
+                                                + "清除「" + a.name + "」的 Cookie、"
+                                                + "站点存储、页面缓存与历史记录会退出"
+                                                + "共享登录状态，可能同时影响其他账号，"
+                                                + "不只是这一个账号。账号本身保留，"
+                                                + "重新打开后需重新登录。")
+                                .setPositiveButton("修复并退出", (d2, w2) ->
                                         clearAccountData(a, false))
                                 .setNegativeButton("取消", null)
                                 .show(),
@@ -9850,6 +10152,15 @@ public class MainActivity extends Activity {
                 });
     }
 
+    /**
+     * 「修复此账号（清缓存分区）」/ delete: destroy this account's live
+     * view (after clearing its cache + history), wipe its profile
+     * cookies + web storage, and reset every quota field + throttle
+     * so no stale label/diagnostic survives the repair. With
+     * MULTI_PROFILE this logs out only this account; on a
+     * shared-profile device the cookie/storage wipe is the shared
+     * store (the confirm dialog warns about exactly that).
+     */
     @SuppressLint("RequiresFeature")
     private void clearAccountData(Account a, boolean deleting) {
         clearAvatarCache(a);
@@ -9857,10 +10168,30 @@ public class MainActivity extends Activity {
         meta.remove(a.id);
         saveSessionMeta(meta);
         a.sessionLastSyncedAt = 0;
+        // Quota reset: label, reset tail, success/attempt clocks,
+        // verdict, source and diagnostic detail all go, plus the
+        // in-memory throttles/retries that could resurrect them.
+        a.quotaText = "";
+        a.quotaResetText = "";
+        a.quotaCheckedAt = 0;
+        a.quotaAttemptAt = 0;
+        a.quotaReason = QuotaProbe.NEVER;
+        a.quotaSource = "";
+        a.quotaDetail = "";
+        lastQuotaCheckAt.remove(a.id);
+        quotaAttempts.remove(a.id);
+        quotaNativeDetail.remove(a.id);
+        lastQuota409RepairAt.remove(a.id);
+        Runnable quotaRetry = quotaRetryTasks.remove(a.id);
+        if (quotaRetry != null) uiHandler.removeCallbacks(quotaRetry);
         saveAccounts();
         WebView w = liveViews.remove(a.id);
         if (w != null) {
             if (stage != null) stage.removeView(w);
+            try { w.stopLoading(); } catch (Throwable ignored) { }
+            try { w.clearCache(true); } catch (Throwable ignored) { }
+            try { w.clearHistory(); } catch (Throwable ignored) { }
+            try { w.clearFormData(); } catch (Throwable ignored) { }
             destroyWebViewSafely(w);
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
@@ -9869,17 +10200,21 @@ public class MainActivity extends Activity {
                 Profile p = store.getProfile(profileName(a));
                 if (p != null) {
                     p.getCookieManager().removeAllCookies(null);
+                    p.getCookieManager().flush();
                     p.getWebStorage().deleteAllData();
                     if (deleting) store.deleteProfile(profileName(a));
                 }
             } catch (Exception ignored) { }
         } else {
             CookieManager.getInstance().removeAllCookies(null);
+            CookieManager.getInstance().flush();
             android.webkit.WebStorage.getInstance().deleteAllData();
         }
         if (!deleting && inWebView && a.id.equals(activeId)) showAccount(a.id);
         else if (!deleting) refreshAll();
-        toast("已清除「" + a.name + "」的登录状态");
+        if (!deleting) {
+            toast("已修复「" + a.name + "」：缓存分区已清除，请重新登录");
+        }
     }
 
     private void deleteAccount(Account a) {

@@ -8,10 +8,14 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { ACCENT_LIST, URL_PRESETS } from '../constants';
+import { ACCOUNT_LANGUAGE_PRESETS, ACCENT_LIST, URL_PRESETS, USER_AGENT_PRESET_OPTIONS } from '../constants';
 import { EDITORIAL_SWATCHES } from '../theme/tokens';
-import { accountPlatform, PLATFORM_HOME_URL, PLATFORM_LABEL, PLATFORM_REGISTRY } from '../types';
-import type { AccentColorKey, Account, AccountDraft, AccountPlatform, ProxyTestResult } from '../types';
+import {
+  accountPlatform, isSocialPlatform, normalizeAccountLanguage,
+  normalizeCustomUserAgent, PLATFORM_HOME_URL, PLATFORM_LABEL,
+  PLATFORM_REGISTRY,
+} from '../types';
+import type { AccentColorKey, Account, AccountDraft, AccountPlatform, ProxyTestResult, UserAgentPreset } from '../types';
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
 import { PlatformIcon } from './PlatformIcon';
 import { useModalA11y } from '../lib/useModalA11y';
@@ -87,6 +91,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [note, setNote] = useState('');
   const [proxyUrl, setProxyUrl] = useState('');
   const [timezone, setTimezone] = useState('');
+  const [uaPreset, setUaPreset] = useState<UserAgentPreset>('auto');
+  const [customUa, setCustomUa] = useState('');
+  const [language, setLanguage] = useState('');
   const [pinned, setPinned] = useState(false);
   const [syncLoginState, setSyncLoginState] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -127,6 +134,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setNote(editingAccount.note);
       setProxyUrl(editingAccount.proxyUrl);
       setTimezone(editingAccount.timezone ?? '');
+      setUaPreset(editingAccount.userAgentPreset ?? 'auto');
+      setCustomUa(editingAccount.customUserAgent ?? '');
+      setLanguage(editingAccount.language ?? '');
       setPinned(editingAccount.pinned);
       setSyncLoginState(Boolean(editingAccount.syncLoginState));
     } else {
@@ -141,6 +151,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setNote('');
       setProxyUrl('');
       setTimezone('');
+      setUaPreset('auto');
+      setCustomUa('');
+      setLanguage('');
       setPinned(false);
       setSyncLoginState(false);
     }
@@ -205,6 +218,18 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setFormError('时区格式无效，请使用 IANA 时区名称（例如 America/New_York、Asia/Tokyo）');
       return;
     }
+    const parsedLanguage = language.trim()
+      ? normalizeAccountLanguage(language) : undefined;
+    if (language.trim() && !parsedLanguage) {
+      setFormError('语言格式无效，请使用语言标签列表（例如 en-US,en / ja-JP,ja）');
+      return;
+    }
+    const parsedCustomUa = customUa.trim()
+      ? normalizeCustomUserAgent(customUa) : undefined;
+    if (customUa.trim() && !parsedCustomUa) {
+      setFormError('自定义 UA 无效：需为 Mozilla/5.0 开头的完整桌面 UA，且不能含 Electron/AIPro 等内嵌标识');
+      return;
+    }
     const isAutoPlaceholder = PLACEHOLDER_NAME_RE.test(finalName);
     setSaving(true);
     try {
@@ -223,6 +248,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           note: note.trim(),
           proxyUrl: proxyUrl.trim(),
           timezone: parsedTimezone ?? undefined,
+          userAgentPreset: uaPreset === 'auto' ? undefined : uaPreset,
+          customUserAgent: parsedCustomUa,
+          language: parsedLanguage,
           pinned,
           zoomFactor: editingAccount?.zoomFactor ?? 1,
           muted: editingAccount?.muted ?? false,
@@ -275,7 +303,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               {editingAccount ? `编辑朋友「${editingAccount.note?.trim() || editingAccount.name}」` : '添加朋友'}
             </h2>
             <p className="wf-dialog-subtitle max-w-[440px]">
-              选择 AI 平台后登录（国际/国内 20+）；每位朋友独立分区，Cookie 完全隔离、不串号
+              选择平台后登录（国际/国内 AI + 社交）；每位朋友独立分区，Cookie 完全隔离、不串号
             </p>
           </div>
           <button
@@ -294,15 +322,20 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               placeholder="搜索平台（ChatGPT / 豆包 / Kimi…）" aria-label="搜索平台"
               className="wf-field mb-3" style={{height:36,fontSize:13}} />
             <div className="max-h-[220px] overflow-y-auto pr-1 space-y-2">
-              {(['intl', 'cn', 'custom'] as const).map((region) => {
-                const defs = PLATFORM_REGISTRY.filter((d) => d.region === region
+              {([
+                { key: 'intl', label: '国际 AI', match: (d: typeof PLATFORM_REGISTRY[number]) => d.region === 'intl' && d.category === 'ai' },
+                { key: 'cn', label: '国内 AI', match: (d: typeof PLATFORM_REGISTRY[number]) => d.region === 'cn' && d.category === 'ai' },
+                { key: 'social', label: '社交', match: (d: typeof PLATFORM_REGISTRY[number]) => d.category === 'social' },
+                { key: 'custom', label: '其他', match: (d: typeof PLATFORM_REGISTRY[number]) => d.category === 'custom' },
+              ] as const).map((group) => {
+                const defs = PLATFORM_REGISTRY.filter((d) => group.match(d)
                   && (d.label.toLowerCase().includes(platformQuery.toLowerCase())
                     || d.id.includes(platformQuery.toLowerCase())));
                 if (defs.length === 0) return null;
                 return (
-                  <div key={region}>
+                  <div key={group.key}>
                     <p className="text-[12px] font-medium text-[var(--wf-tertiary)] mb-1.5">
-                      {region === 'intl' ? '国际 AI' : region === 'cn' ? '国内 AI' : '其他'}
+                      {group.label}
                     </p>
                     <div className="grid grid-cols-4 gap-1.5">
                       {defs.map((def) => (
@@ -334,6 +367,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 用 Cookie 导出扩展（或开发者工具→网络→任一请求）复制 Cookie，
                 粘贴到下方「Cookie 登录」。Google 登录在内嵌窗口中会被 Google
                 拦截（「此浏览器或应用可能不安全」），不要反复尝试。
+              </p>
+            ) : isSocialPlatform(platform) ? (
+              <p className="wf-helper mt-2.5">
+                社交账号与 AI 账号一样独立分区隔离。WhatsApp / Telegram 为网页版（扫码配对登录）；
+                TikTok / Instagram / Facebook / X 可先游客浏览，登录后使用完整功能。
+                部分平台可能对内嵌窗口做验证拦截，邮箱/手机号登录更可靠，也可粘贴 Cookie 登录。
+                社交账号不显示额度，名称/头像为手动设置。建议在下方指纹里把语言、时区与代理出口地区对齐。
               </p>
             ) : platform !== 'muse' && (
               <p className="wf-helper mt-2.5">
@@ -374,7 +414,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               <div className="wf-field-label-row">
                 <label htmlFor="acct-name" title="留默认则登录后自动同步，可自定义">
                   {platform === 'muse' ? 'Muse 名称' : '账号名称'}
-                  <span className="ml-2 text-[12px] font-normal text-[var(--wf-tertiary)]">留默认则登录后自动同步，可自定义</span>
+                  <span className="ml-2 text-[12px] font-normal text-[var(--wf-tertiary)]">{platform === 'muse' ? '留默认则登录后自动同步，可自定义' : '手动设置，可随时修改'}</span>
                 </label>
                 {editingAccount && platform !== 'custom' && !(customName || customAvatar) && (
                   <button
@@ -547,6 +587,57 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <datalist id="acct-timezone-list">
               {COMMON_TIMEZONES.map((tz) => <option key={tz} value={tz} />)}
             </datalist>
+          </div>
+
+          {/* Fingerprint: UA preset + language (+ custom UA override).
+              Desktop presets only; Chrome version stays real. */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-5 items-start">
+            <div className="min-w-0">
+              <label className="wf-label" htmlFor="acct-ua-preset">浏览器指纹 UA <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选</span></label>
+              <select
+                id="acct-ua-preset" aria-label="浏览器指纹 UA"
+                value={uaPreset}
+                onChange={(e) => setUaPreset(e.target.value as UserAgentPreset)}
+                className="wf-field"
+              >
+                {USER_AGENT_PRESET_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+              <p className="wf-helper mt-1.5">
+                {USER_AGENT_PRESET_OPTIONS.find((o) => o.value === uaPreset)?.hint}
+                ；仅换系统段，Chrome 版本保持真实，避免与引擎不一致被风控识别。
+              </p>
+            </div>
+            <div className="min-w-0">
+              <label className="wf-label" htmlFor="acct-language">账号语言 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选，留空简体中文</span></label>
+              <input
+                id="acct-language" type="text" aria-label="账号语言"
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+                placeholder="例如 en-US,en"
+                list="acct-language-list"
+                autoComplete="off" spellCheck={false}
+                className="wf-field"
+              />
+              <datalist id="acct-language-list">
+                {ACCOUNT_LANGUAGE_PRESETS.map((l) => (
+                  <option key={l.value} value={l.value} label={l.label} />
+                ))}
+              </datalist>
+              <p className="wf-helper mt-1.5">建议与账号时区、代理出口地区一致，不一致本身就是指纹。</p>
+            </div>
+          </div>
+          <div className="min-w-0">
+            <label className="wf-label" htmlFor="acct-custom-ua">自定义 UA <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选，填了覆盖上方预设</span></label>
+            <input
+              id="acct-custom-ua" type="text" aria-label="自定义 UA"
+              value={customUa}
+              onChange={(e) => setCustomUa(e.target.value)}
+              placeholder="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 …"
+              autoComplete="off" spellCheck={false}
+              className="wf-field font-mono" style={{fontSize:12.5}}
+            />
           </div>
 
           <div>

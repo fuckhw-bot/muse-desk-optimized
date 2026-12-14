@@ -18,8 +18,8 @@ const sig = (patch) => ({ ...EMPTY_LOGIN_SIGNALS, ...patch });
 const verdict = (platform, url, patch) =>
   classifyLogin(platform, url, sig(patch)).verdict;
 
-test('login specs cover all 20 named platforms + custom', () => {
-  assert.equal(PLATFORM_REGISTRY.length, 21);
+test('login specs cover 20 AI + 6 social + custom (registry 27)', () => {
+  assert.equal(PLATFORM_REGISTRY.length, 27);
   for (const def of PLATFORM_REGISTRY) {
     assert.ok(PLATFORM_LOGIN_SPECS[def.id], def.id);
   }
@@ -213,4 +213,33 @@ test('auto identity sync is Muse-only, once', () => {
   assert.equal(shouldAutoSyncIdentity('muse', {
     name: '小明', avatarUrl: 'data:x', profileSyncedAt: 1,
   }), false);
+});
+
+test('social platforms: guest feed + login CTA is not logged in', () => {
+  for (const [platform, url] of [
+    ['tiktok', 'https://www.tiktok.com/'],
+    ['instagram', 'https://www.instagram.com/'],
+    ['facebook', 'https://www.facebook.com/'],
+    ['x', 'https://x.com/explore'],
+  ]) {
+    assert.equal(
+      verdict(platform, url, { hasComposer: true, hasLoginCta: true }),
+      'not_logged_in', platform);
+  }
+});
+
+test('social platforms: login URLs and logged-in signals', () => {
+  assert.equal(isLoginUrl('instagram', 'https://www.instagram.com/accounts/login/'), true);
+  assert.equal(isLoginUrl('x', 'https://x.com/i/flow/login'), true);
+  assert.equal(isLoginUrl('facebook', 'https://www.facebook.com/login'), true);
+  assert.equal(isLoginUrl('tiktok', 'https://www.tiktok.com/login'), true);
+  assert.equal(verdict('whatsapp', 'https://web.whatsapp.com/',
+    { hasPlatformSignal: true, hasComposer: true }), 'logged_in');
+  assert.equal(verdict('telegram', 'https://web.telegram.org/a/',
+    { hasPlatformSignal: true }), 'logged_in');
+  assert.equal(verdict('x', 'https://x.com/home',
+    { hasPlatformSignal: true, hasComposer: true }), 'logged_in');
+  // QR-pairing pages: no signals yet -> unknown, never logged_in
+  assert.equal(verdict('whatsapp', 'https://web.whatsapp.com/', {}), 'unknown');
+  assert.equal(verdict('telegram', 'https://web.telegram.org/k/', {}), 'unknown');
 });

@@ -40,6 +40,22 @@ final class QuotaProbe {
     static final int MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
     static final long STALE_MS = 24L * 3600 * 1000;
 
+    /**
+     * Social platforms (desktop category 'social') have no quota:
+     * list subtitle shows the platform name, no probe runs, no
+     * warning/stale accounting. Keep in sync with desktop types.ts.
+     */
+    static boolean isSocialPlatform(String platform) {
+        if (platform == null) return false;
+        switch (platform) {
+            case "tiktok": case "whatsapp": case "telegram":
+            case "instagram": case "facebook": case "x":
+                return true;
+            default:
+                return false;
+        }
+    }
+
     static String sanitizeReason(String reason) {
         if (reason == null || reason.trim().isEmpty()) return NEVER;
         switch (reason.trim().toLowerCase(Locale.ROOT)) {
@@ -318,7 +334,7 @@ final class QuotaProbe {
     static String[] endpointsFor(String platform) {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         String p = platform == null ? "" : platform;
-        if ("gemini".equals(p)) return new String[0];
+        if ("gemini".equals(p) || isSocialPlatform(p)) return new String[0];
         switch (p) {
             case "chatgpt":
                 out.add("/backend-api/me");

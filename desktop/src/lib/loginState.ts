@@ -85,7 +85,7 @@ function spec(partial: Partial<PlatformLoginSpec>): PlatformLoginSpec {
 }
 
 /**
- * Per-platform login signals for the 20 named platforms + custom.
+ * Per-platform login signals for the 20 AI + 6 social platforms + custom.
  * Selectors are best-effort public-DOM observations; the generic
  * heuristics (login CTA / password / user menu / composer-on-app-URL)
  * carry the decision when a selector rots. Keep in sync with the
@@ -198,6 +198,45 @@ export const PLATFORM_LOGIN_SPECS: Record<AccountPlatform, PlatformLoginSpec> = 
   stepfun: spec({
     appPaths: ['/chats', '/chat', '/'],
     loggedInSelectors: ['[class*="avatar" i] img', '[aria-label*="个人中心"]'],
+  }),
+  // Social: guest feeds are the norm (TikTok/Facebook/X browse logged
+  // out), so appPaths alone prove nothing — classifyLogin still needs
+  // a user-menu/platform signal, and a visible login CTA vetoes.
+  // WhatsApp/Telegram web are QR-login clients: no composer/chat list
+  // until paired, so their chat-list selectors are strong signals.
+  tiktok: spec({
+    loginPaths: ['/login', '/signup'],
+    appPaths: ['/', '/foryou', '/following', '/explore'],
+    loggedInSelectors: ['[data-e2e="profile-icon"]', 'a[href^="/@"]'],
+  }),
+  whatsapp: spec({
+    appPaths: ['/'],
+    loggedInSelectors: ['#pane-side', '[data-testid="chat-list"]'],
+    composerSelectors: ['footer div[contenteditable="true"]'],
+  }),
+  telegram: spec({
+    appPaths: ['/', '/a/', '/k/'],
+    loggedInSelectors: ['.chat-list', '#column-left', '.ChatList'],
+    composerSelectors: ['.input-message-input', '#editable-message-text'],
+  }),
+  instagram: spec({
+    loginPaths: ['/accounts/login', '/accounts/emailsignup'],
+    appPaths: ['/', '/direct/inbox/', '/explore/'],
+    loggedInSelectors: ['a[href="/direct/inbox/"]', '[aria-label="Home"]'],
+  }),
+  facebook: spec({
+    loginPaths: ['/login', '/r.php'],
+    appPaths: ['/', '/messages', '/watch'],
+    loggedInSelectors: ['[aria-label="Your profile"]', 'a[href="/me/"]'],
+  }),
+  x: spec({
+    loginPaths: ['/i/flow/login', '/i/flow/signup'],
+    appPaths: ['/home', '/explore', '/notifications', '/messages'],
+    loggedInSelectors: [
+      '[data-testid="SideNav_AccountSwitcher_Button"]',
+      '[data-testid="AppTabBar_Profile_Link"]',
+    ],
+    composerSelectors: ['[data-testid="tweetTextarea_0"]'],
   }),
   custom: spec({ appPaths: ['/'] }),
 };
@@ -384,7 +423,7 @@ export function isPlaceholderAccountName(name: string): boolean {
   const t = (name ?? '').trim();
   if (!t) return true;
   return (
-    /^(muse|hark|chatgpt|claude|gemini|grok|deepseek|kimi|doubao|豆包|通义千问|千问|文心一言|智谱清言|腾讯元宝|元宝|讯飞星火|星火|海螺|阶跃星辰|自定义)(\s*账号?)?\s*\d*$/i.test(t) ||
+    /^(muse|hark|chatgpt|claude|gemini|grok|deepseek|kimi|doubao|豆包|通义千问|千问|文心一言|智谱清言|腾讯元宝|元宝|讯飞星火|星火|海螺|阶跃星辰|tiktok|whatsapp|telegram|instagram|facebook|x|自定义)(\s*账号?)?\s*\d*$/i.test(t) ||
     /^(主力号|备用号|新\s*muse\s*账号|整理邮件|新账号|账号\s*\d+)$/i.test(t) ||
     /^muse[，,\-\s]/i.test(t) ||
     /助你办妥/i.test(t)

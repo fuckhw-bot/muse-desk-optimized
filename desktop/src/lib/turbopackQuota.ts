@@ -423,6 +423,133 @@ export const TURBOPACK_QUOTA_SCRIPT = `
       }
       return called;
     };
+
+    // Subscription action in an unloaded lazy chunk (diag
+    // invoke-empty-3170m1p-csr7-preY-updateUserPreferencesAction,...:
+    // preload ran, only hatch actions registered). Fetch the Next
+    // chunk manifests, scan unloaded chunk JS for the subscription
+    // binding, inject matching chunks so their factories register
+    // in ctx.M, then rescan. Also extract the action id from chunk
+    // text for the callServer fallback.
+    let manifestDiag = '';
+    let manifestAid = '';
+    const loadManifestChunks = async () => {
+      manifestDiag = '-mf0';
+      if (typeof fetch !== 'function' || typeof document === 'undefined'
+          || !document.scripts) return 0;
+      const scriptSrcs = Array.from(document.scripts)
+        .map((el) => el.src || '').filter(Boolean);
+      const loaded = new Set(scriptSrcs);
+      let buildId = window.__NEXT_DATA__ && window.__NEXT_DATA__.buildId;
+      if (!buildId) {
+        for (const src of scriptSrcs) {
+          const m = src.match(/\\/_next\\/static\\/([^/]+)\\/(?:_buildManifest|_ssgManifest)/);
+          if (m) { buildId = m[1]; break; }
+        }
+      }
+      if (!buildId) { manifestDiag = '-mf-nobuild'; return 0; }
+      const base = '/_next/static/' + buildId + '/';
+      const urls = [];
+      const seen = new Set();
+      const collectUrls = (v) => {
+        if (typeof v === 'string') {
+          if (/\\.js(\\?|$)/.test(v) && !seen.has(v)) {
+            seen.add(v); urls.push(v);
+          }
+        } else if (Array.isArray(v)) v.forEach(collectUrls);
+        else if (v && typeof v === 'object') {
+          Object.values(v).forEach(collectUrls);
+        }
+      };
+      for (const name of ['app-build-manifest.json', 'build-manifest.json']) {
+        try {
+          const r = await withTimeout(fetch(base + name,
+            { credentials: 'include' }), TP_TIMEOUT);
+          if (r && r.ok) collectUrls(await r.json().catch(() => null));
+        } catch (e) {}
+        if (urls.length) break;
+      }
+      const abs = (u) => u.startsWith('http') ? u
+        : u.startsWith('/') ? u : '/_next/' + u.replace(/^\\.?\\//, '');
+      const candidates = urls.map(abs)
+        .filter((u) => !loaded.has(u)
+          && !/polyfill|framework|main-app|webpack/.test(u))
+        .sort((a, b) => {
+          const score = (u) => /settings|usage|subscription|billing|hatch|account/i
+            .test(u) ? 0 : 1;
+          return score(a) - score(b);
+        }).slice(0, 96);
+      let injected = 0;
+      const binding = /createServerReference\\s*\\)?\\s*\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
+      for (let i = 0; i < candidates.length && injected < 3; i += 8) {
+        const batch = candidates.slice(i, i + 8);
+        const texts = await Promise.all(batch.map(async (u) => {
+          try {
+            const r = await withTimeout(fetch(u,
+              { credentials: 'include' }), TP_TIMEOUT);
+            return r && r.ok ? await r.text() : '';
+          } catch (e) { return ''; }
+        }));
+        for (let j = 0; j < batch.length; j += 1) {
+          const text = texts[j] || '';
+          const hit = text.includes('fetchSubscriptionAction')
+            || (text.includes('percentUsed')
+              && text.includes('createServerReference'));
+          if (!hit) continue;
+          const m = text.match(binding);
+          if (m && !/^(.)\\1+$/.test(m[1])) manifestAid = m[1];
+          await new Promise((resolve) => {
+            try {
+              const el = document.createElement('script');
+              el.src = batch[j];
+              el.async = true;
+              el.onload = el.onerror = () => { el.remove(); resolve(); };
+              setTimeout(resolve, 4000);
+              (document.head || document.documentElement).appendChild(el);
+            } catch (e) { resolve(); }
+          });
+          injected += 1;
+        }
+      }
+      manifestDiag = '-mf' + candidates.length + '-inj' + injected
+        + (manifestAid ? '-aid' : '');
+      return injected;
+    };
+    // Last resort: nudge the settings UI so Next lazy-loads its
+    // chunk. Prefer link prefetch (hover/focus, no navigation);
+    // only click a settings/usage button if no link exists, then
+    // Escape to close whatever opened.
+    let uiDiag = '';
+    const triggerSettingsUi = async () => {
+      uiDiag = '-ui0';
+      if (typeof document === 'undefined'
+          || typeof document.querySelectorAll !== 'function') return false;
+      try {
+        const links = Array.from(document.querySelectorAll(
+          'a[href*="settings" i],a[href*="usage" i],a[href*="billing" i]'));
+        if (links.length) {
+          for (const a of links.slice(0, 3)) {
+            a.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            if (typeof a.focus === 'function') a.focus();
+          }
+          uiDiag = '-ui-prefetch';
+          await new Promise((r) => setTimeout(r, 800));
+          return true;
+        }
+        const els = Array.from(document.querySelectorAll(
+          'button,[role="button"],[aria-label]'));
+        const target = els.find((el) => /settings|设置|usage|用量|subscription|订阅/i
+          .test((el.getAttribute && (el.getAttribute('aria-label') || ''))
+            + ' ' + (el.textContent || '')));
+        if (!target || typeof target.click !== 'function') return false;
+        target.click();
+        uiDiag = '-ui-click';
+        await new Promise((r) => setTimeout(r, 1000));
+        document.dispatchEvent(new KeyboardEvent('keydown',
+          { key: 'Escape', bubbles: true }));
+        return true;
+      } catch (e) { return false; }
+    };
     // Last in-page resort: Next's own callServer from the module
     // cache (tp.c), which attaches the router state a raw POST lacks.
     const tryCallServer = async (tp, aid, mods) => {
@@ -534,7 +661,39 @@ export const TURBOPACK_QUOTA_SCRIPT = `
             via: 'turbopack-preload' };
         }
       }
-      text = await tryCallServer(tp, found.aid || knownActionId, mods);
+      // Still nothing: subscription chunk never loaded. Pull it
+      // via the build manifest, then via settings UI prefetch.
+      if (!text) {
+        await loadManifestChunks().catch(() => 0);
+        mods = collect(tp);
+        const rescanned = scan(mods);
+        if (rescanned.aid) found.aid = rescanned.aid;
+        found.subs = rescanned.subs;
+        found.csr = rescanned.csr;
+        found.names = rescanned.names;
+        text = await attemptSubs();
+        if (text) {
+          return { text: text,
+            actionId: found.aid || manifestAid || knownActionId || '',
+            via: 'turbopack-manifest' };
+        }
+      }
+      if (!text && await triggerSettingsUi().catch(() => false)) {
+        mods = collect(tp);
+        const rescanned = scan(mods);
+        if (rescanned.aid) found.aid = rescanned.aid;
+        found.subs = rescanned.subs;
+        found.csr = rescanned.csr;
+        found.names = rescanned.names;
+        text = await attemptSubs();
+        if (text) {
+          return { text: text,
+            actionId: found.aid || manifestAid || knownActionId || '',
+            via: 'turbopack-settings-ui' };
+        }
+      }
+      text = await tryCallServer(tp,
+        found.aid || manifestAid || knownActionId, mods);
       if (text) {
         return { text: text, actionId: found.aid || knownActionId || '',
           via: 'callServer' };
@@ -547,6 +706,7 @@ export const TURBOPACK_QUOTA_SCRIPT = `
         + '-' + mods.size + 'm' + found.preload.length + 'p'
         + '-csr' + (found.csr || 0)
         + '-pre' + (preloadCalled ? 'Y' : 'N')
+        + manifestDiag + uiDiag
         + (found.names && found.names.length
           ? '-' + found.names.slice(0, 4).join(',') : ''));
     } catch (e) {

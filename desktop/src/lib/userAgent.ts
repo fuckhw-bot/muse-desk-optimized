@@ -21,6 +21,8 @@
  */
 
 const CHROME_TOKEN = /Chrome\/(\d+(?:\.\d+){0,3})/;
+import { normalizeAccountLanguage } from '../types.ts';
+
 const PLATFORM_SEGMENT = /^Mozilla\/5\.0 \(([^)]*)\)/;
 
 /** Full bundled-Chromium version from a raw UA, e.g. "130.0.6723.191". */
@@ -162,6 +164,23 @@ export function alignClientHintHeaders(
     out['User-Agent'] = cleanUa;
   }
   return out;
+}
+
+/**
+ * Document-start navigator.language(s) override matching the
+ * session Accept-Language, so JS and header never disagree (the
+ * session language alone does not move navigator.language in
+ * Electron). Invalid/empty list -> '' (page keeps its default).
+ */
+export function languageOverrideScript(raw: string | undefined | null): string {
+  const language = normalizeAccountLanguage(raw);
+  if (!language) return '';
+  const tags = language.split(',');
+  return `(function(){try{` +
+    `var tags=${JSON.stringify(tags)};` +
+    `Object.defineProperty(navigator,'language',{get:function(){return tags[0];},configurable:true});` +
+    `Object.defineProperty(navigator,'languages',{get:function(){return tags.slice();},configurable:true});` +
+    `}catch(e){}})();`;
 }
 
 /**

@@ -54,6 +54,18 @@ final class SessionSync {
             case "wenxin": out.add(".baidu.com"); break;
             case "yuanbao": out.add(".tencent.com"); out.add(".qq.com"); break;
             case "doubao": out.add(".bytedance.com"); break;
+            // Social login flows cross these domains (FB<->Messenger/
+            // Meta, IG<->Meta, X legacy twitter.com, Telegram t.me);
+            // WhatsApp/Telegram home hosts are web.* subdomains, so
+            // the parent domain must be allowed explicitly or cookie
+            // import/sync drops the session cookies.
+            case "whatsapp": out.add(".whatsapp.com"); break;
+            case "telegram":
+                out.add(".telegram.org"); out.add(".t.me"); break;
+            case "instagram": out.add(".meta.com"); break;
+            case "facebook":
+                out.add(".messenger.com"); out.add(".meta.com"); break;
+            case "x": out.add(".twitter.com"); break;
             default: break;
         }
         return out;

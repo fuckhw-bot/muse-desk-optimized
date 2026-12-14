@@ -34,7 +34,8 @@ const OnboardingModal = React.lazy(() =>
 import {
   backupDue, conversationToMarkdown, safeFileName,
 } from './lib/features';
-import { loadPrompts, loadShellPrefs, saveShellPrefs } from './lib/prefs';
+import { loadPrompts, loadShellPrefs, saveShellPrefs, PREFS_EVENT } from './lib/prefs';
+import { sameProxyHibernateCandidates } from './lib/keepAlive';
 import { TitleBar } from './components/TitleBar';
 import { Loader2 } from 'lucide-react';
 import { ACCENT_PALETTES } from './constants';
@@ -324,6 +325,63 @@ export const App: React.FC = () => {
       });
     }
   }, [snapshot]);
+
+  // Smart keepalive (Settings → 性能与存储）, renderer side:
+  // - 协议直连 + 额度刷新间隔 live in shell prefs (UI source of
+  //   truth); mirror them into AppSettings so the main-process
+  //   quota sweep honors the same interval/switch. The sweep itself
+  //   runs in main (viewManager) — no duplicate renderer timer.
+  // - 同代理仅保活当前： on account switch / toggle-on, hibernate live
+  //   accounts sharing the active account's proxy bucket.
+  const [shellPrefs, setShellPrefs] = useState(loadShellPrefs);
+  useEffect(() => {
+    const onPrefs = () => setShellPrefs(loadShellPrefs());
+    window.addEventListener(PREFS_EVENT, onPrefs);
+    return () => window.removeEventListener(PREFS_EVENT, onPrefs);
+  }, []);
+  useEffect(() => {
+    const settings = snapshot?.settings;
+    if (!settings) return;
+    if (settings.quotaIntervalMinutes !== shellPrefs.quotaIntervalMinutes
+        || (settings.protocolDirectEnabled !== false)
+          !== shellPrefs.protocolDirectEnabled) {
+      void window.museDesk.updateSettings({
+        quotaIntervalMinutes: shellPrefs.quotaIntervalMinutes,
+        protocolDirectEnabled: shellPrefs.protocolDirectEnabled,
+      });
+    }
+  }, [snapshot?.settings, shellPrefs.quotaIntervalMinutes,
+    shellPrefs.protocolDirectEnabled]);
+  const sameProxyKeyRef = useRef('');
+  useEffect(() => {
+    if (!snapshot || !shellPrefs.sameProxyKeepCurrentOnly || snapshot.isLocked) return;
+    const visible = new Set<string>();
+    if (snapshot.activeAccountId) visible.add(snapshot.activeAccountId);
+    if (snapshot.split.enabled) {
+      if (snapshot.split.primaryId) visible.add(snapshot.split.primaryId);
+      if (snapshot.split.secondaryId) visible.add(snapshot.split.secondaryId);
+    }
+    const live = new Set(
+      snapshot.accounts
+        .filter((a) => {
+          const st = snapshot.runtime[a.id]?.status;
+          return st === 'active' || st === 'loading';
+        })
+        .map((a) => a.id)
+    );
+    const candidates = sameProxyHibernateCandidates(
+      snapshot.accounts, snapshot.activeAccountId, visible, live,
+      snapshot.settings.globalProxyUrl
+    );
+    // Hibernating emits a fresh snapshot; the key guard stops the
+    // effect re-firing for the same candidate set before it settles.
+    const key = `${snapshot.activeAccountId}:${candidates.join(',')}`;
+    if (candidates.length === 0 || sameProxyKeyRef.current === key) return;
+    sameProxyKeyRef.current = key;
+    for (const id of candidates) {
+      void window.museDesk.hibernateAccount(id).catch(() => undefined);
+    }
+  }, [snapshot, shellPrefs.sameProxyKeepCurrentOnly]);
 
   // Renderer-level keyboard shortcuts (for when focus is inside the shell UI)
   useEffect(() => {

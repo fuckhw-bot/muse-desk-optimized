@@ -2,8 +2,10 @@ import React from 'react';
 import {
   Bean,
   BookOpen,
+  AtSign,
   Bot,
   Brain,
+  Camera,
   Cloud,
   Compass,
   Feather,
@@ -13,13 +15,17 @@ import {
   Gem,
   Globe,
   Infinity as InfinityIcon,
+  MessageCircle,
   MessageSquare,
   MessagesSquare,
+  Music2,
   MoonStar,
   Search,
+  Send,
   Shell,
   Sparkles,
   Star,
+  ThumbsUp,
   Waves,
   Zap,
 } from 'lucide-react';
@@ -51,6 +57,13 @@ const PLATFORM_ICONS: Record<AccountPlatform, typeof Bot> = {
   xinghuo: Flame,
   hailuo: Shell,
   stepfun: Footprints,
+  // Social （社交）: generic Lucide glyphs, no copied brand logos.
+  tiktok: Music2,
+  whatsapp: MessageCircle,
+  telegram: Send,
+  instagram: Camera,
+  facebook: ThumbsUp,
+  x: AtSign,
   custom: Globe,
 };
 

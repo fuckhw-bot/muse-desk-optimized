@@ -12,7 +12,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { accountPlatform, PLATFORM_REGISTRY } from '../src/types';
+import {
+  accountFingerprintChanged,
+  accountPlatform,
+  buildPresetUserAgent,
+  PLATFORM_REGISTRY,
+  resolveAccountFingerprint,
+} from '../src/types';
 import { normalizeAccountUrl } from '../src/lib/urlNormalize.ts';
 import type {
   AcceleratorCommand,
@@ -39,7 +45,8 @@ import {
 } from '../src/lib/parsers';
 import {
   canonicalSessionCookies,
-  shouldApplySession,
+  shouldApplySyncSession,
+  shouldCollectSyncSession,
   SYNC_SESSION_LIMITS,
   type SyncCookie,
   type SyncLocalStorage,
@@ -84,7 +91,10 @@ import {
   buildEntryCookieHeader,
   fetchNativeQuota,
   isNativeQuotaPlatform,
+  MUSE_QUOTA_409_REPAIR_MARKER,
   NATIVE_QUOTA_ORIGIN,
+  selectDeploymentAffinityCookies,
+  shouldAutoRepairMuseQuota409,
   type NativeQuotaResult,
 } from '../src/lib/nativeQuota.ts';
 import {
@@ -96,7 +106,10 @@ import {
   preferredInitialUrl,
 } from '../src/lib/googleBlock';
 import {
+  clampKeepAliveCap,
   normalizeKeepAliveLevel,
+  normalizeQuotaIntervalMinutes,
+  quotaSweepDue,
   shouldAutoHibernate,
   shouldThrottleBackground,
   type KeepAliveLevel,
@@ -104,6 +117,7 @@ import {
 } from '../src/lib/keepAlive';
 import {
   alignClientHintHeaders,
+  chromeVersionFromUa,
   cleanUserAgent,
   isVerificationUrl,
 } from '../src/lib/userAgent';
@@ -165,6 +179,12 @@ export class ViewManager {
   private accountTabs = new Map<string, AccountTabGroup>();
   private runtime = new Map<string, AccountRuntimeState>();
   private registeredSessions = new Set<string>();
+  /** Fingerprint state per partition: the ORIGINAL raw Electron UA
+   *  (captured before any preset is applied, so switching back to
+   *  'auto' restores the real platform) + currently applied UA. */
+  private sessionRawUa = new Map<string, string>();
+  private sessionAppliedUa = new Map<string, string>();
+  private lastQuotaSweepAt = 0;
   private appliedProxies = new Map<string, string>();
   /** Proxy-auth credentials per partition (memory only, from the
    *  account/global proxy URL userinfo; answered on `login` events). */
@@ -193,6 +213,8 @@ export class ViewManager {
   private quotaPendingForce = new Set<string>();
   private quotaRetryTimers = new Map<string, NodeJS.Timeout>();
   private quotaSweepInFlight = false;
+  /** Last automatic Muse 409 affinity repair per account (~15m throttle). */
+  private lastQuota409RepairAt = new Map<string, number>();
   /** Last Google-block URL probed per webContents (dedupe text probes). */
   private googleBlockProbed = new Map<number, string>();
   private lastCacheClearAt = new Map<string, number>();
@@ -289,10 +311,27 @@ export class ViewManager {
     // 叠号 model: native quota for every account in the background
     // (cookie-direct, works for sleeping accounts), not only the
     // visible one — list subtitles were 额度未知 until opened.
-    const quotaAll = () => { void this.refreshAllNativeQuota(); };
+    // Sweep cadence honors the user's 额度刷新间隔 + 协议直连 prefs
+    // (mirrored into AppSettings by the renderer): tick every minute
+    // and run only when due, so changing the interval (incl. off)
+    // takes effect without a restart. Startup kickoff still fills
+    // subtitles promptly when the sweep is enabled.
+    const quotaAll = () => {
+      const settings = this.store.getSettings();
+      const interval = normalizeQuotaIntervalMinutes(
+        settings.quotaIntervalMinutes);
+      if (!quotaSweepDue({
+        now: Date.now(),
+        lastSweepAt: this.lastQuotaSweepAt,
+        intervalMinutes: interval,
+        protocolDirectEnabled: settings.protocolDirectEnabled !== false,
+      })) return;
+      this.lastQuotaSweepAt = Date.now();
+      void this.refreshAllNativeQuota(interval);
+    };
     const quotaKickoff = setTimeout(quotaAll, 5_000);
     quotaKickoff.unref?.();
-    this.quotaAllTimer = setInterval(quotaAll, 15 * 60_000);
+    this.quotaAllTimer = setInterval(quotaAll, 60_000);
     this.quotaAllTimer.unref?.();
     // Embedded pages follow the app theme from the first load: themeSource
     // drives prefers-color-scheme inside every WebContentsView.
@@ -603,7 +642,7 @@ export class ViewManager {
     const visible = new Set(this.getVisibleIds());
     const cap = settings.onlyKeepCurrentAlive
       ? visible.size
-      : Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
+      : clampKeepAliveCap(settings.maxActiveAccounts);
     const candidates = session.openAccountIds
       .filter((id) => !visible.has(id) && !this.accountTabs.has(id))
       .map((id) => this.store.getAccount(id))
@@ -902,6 +941,34 @@ export class ViewManager {
   }
 
   /**
+   * Muse 409 auto-repair clearing: deployment-affinity cookies for
+   * muse.ai only (auth/session cookies are never selected — see
+   * selectDeploymentAffinityCookies) plus the partition's HTTP
+   * cache, code caches, service workers and Cache Storage for the
+   * Muse origin. Login cookies/localStorage are preserved.
+   */
+  private async clearMuseDeploymentAffinity(
+    ses: Electron.Session
+  ): Promise<void> {
+    const cookies = await ses.cookies.get({}).catch(() => []);
+    const stale = selectDeploymentAffinityCookies(cookies, 'muse.ai');
+    await Promise.allSettled(stale.map((cookie) => {
+      const host = (cookie.domain ?? 'muse.ai').replace(/^\./, '');
+      const path = cookie.path && cookie.path.startsWith('/')
+        ? cookie.path : '/';
+      return ses.cookies.remove(`https://${host}${path}`, cookie.name);
+    }));
+    await Promise.allSettled([
+      ses.clearCache(),
+      ses.clearCodeCaches({}),
+      ses.clearStorageData({
+        origin: NATIVE_QUOTA_ORIGIN.muse,
+        storages: ['serviceworkers', 'cachestorage'],
+      }),
+    ]);
+  }
+
+  /**
    * Native quota: protocol HTTP from the main process with this
    * account partition's own cookies (session.fromPartition(...)
    * cookies across every provider cookie host) via net.request on
@@ -942,79 +1009,112 @@ export class ViewManager {
       }
     }
     const ses = session.fromPartition(this.getPartition(account.id));
-    // 叠号-desktop cookie source: the cookies a browser would send
-    // to the entry URL, duplicate names kept, longer paths first
-    // (buildEntryCookieHeader). Read the whole partition jar and
-    // match locally — cookies.get({url}) pre-filtering hid the
-    // deep-path duplicates whose order matters.
-    const cookies = await ses.cookies.get({}).catch(() => []);
-    const { header, count } = buildEntryCookieHeader(
-      cookies, `${origin}/`, Math.floor(Date.now() / 1000)
-    );
-    return fetchNativeQuota({
-      platform,
-      cookieHeader: header,
-      cookieCount: count,
-      userAgent: cleanUserAgent(ses.getUserAgent()),
-      fetchFn: (url, init) => new Promise((resolve, reject) => {
-        // net.request on the account session (per-account proxy
-        // applies) with credentials omitted: ONLY the manual Cookie
-        // header above is sent, exactly like 叠号's reqwest client
-        // (no cookie jar). ses.fetch additionally attached the
-        // partition's own cookies, so the server saw a merged/
-        // duplicated Cookie header that could shadow the session.
-        let finalUrl = url;
-        const req = net.request({
-          method: init?.method ?? 'GET',
-          url,
-          session: ses,
-          credentials: 'omit',
-          redirect: 'follow',
-        });
-        for (const [k, v] of Object.entries(init?.headers ?? {})) {
-          try { req.setHeader(k, v); } catch { /* bad header */ }
-        }
-        const timer = setTimeout(() => {
-          req.abort();
-          reject(new Error('quota request timeout'));
-        }, 15_000); // 叠号 protocol client timeout (connect 10s)
-        req.on('login', (authInfo, callback) => {
-          const cred = this.proxyCredentials.get(
-            this.getPartition(account.id));
-          if (authInfo.isProxy && cred) {
-            callback(cred.username, cred.password);
-          } else {
-            callback();
+    const attempt = async (): Promise<NativeQuotaResult> => {
+      // 叠号-desktop cookie source: the cookies a browser would send
+      // to the entry URL, duplicate names kept, longer paths first
+      // (buildEntryCookieHeader). Read the whole partition jar and
+      // match locally — cookies.get({url}) pre-filtering hid the
+      // deep-path duplicates whose order matters.
+      const cookies = await ses.cookies.get({}).catch(() => []);
+      const { header, count } = buildEntryCookieHeader(
+        cookies, `${origin}/`, Math.floor(Date.now() / 1000)
+      );
+      return fetchNativeQuota({
+        platform,
+        cookieHeader: header,
+        cookieCount: count,
+        userAgent: this.sessionAppliedUa.get(this.getPartition(account.id))
+          ?? this.accountUserAgent(account, ses.getUserAgent()),
+        fetchFn: (url, init) => new Promise((resolve, reject) => {
+          // net.request on the account session (per-account proxy
+          // applies) with credentials omitted: ONLY the manual Cookie
+          // header above is sent, exactly like 叠号's reqwest client
+          // (no cookie jar). ses.fetch additionally attached the
+          // partition's own cookies, so the server saw a merged/
+          // duplicated Cookie header that could shadow the session.
+          let finalUrl = url;
+          const req = net.request({
+            method: init?.method ?? 'GET',
+            url,
+            session: ses,
+            credentials: 'omit',
+            redirect: 'follow',
+          });
+          for (const [k, v] of Object.entries(init?.headers ?? {})) {
+            try { req.setHeader(k, v); } catch { /* bad header */ }
           }
-        });
-        req.on('redirect', (_status, _method, redirectUrl) => {
-          finalUrl = redirectUrl;
-        });
-        req.on('response', (res) => {
-          const chunks: Buffer[] = [];
-          res.on('data', (chunk: Buffer) => chunks.push(chunk));
-          res.on('end', () => {
-            clearTimeout(timer);
-            const body = Buffer.concat(chunks).toString('utf8');
-            resolve({
-              status: res.statusCode ?? 0,
-              url: finalUrl,
-              text: async () => body,
+          const timer = setTimeout(() => {
+            req.abort();
+            reject(new Error('quota request timeout'));
+          }, 15_000); // 叠号 protocol client timeout (connect 10s)
+          req.on('login', (authInfo, callback) => {
+            const cred = this.proxyCredentials.get(
+              this.getPartition(account.id));
+            if (authInfo.isProxy && cred) {
+              callback(cred.username, cred.password);
+            } else {
+              callback();
+            }
+          });
+          req.on('redirect', (_status, _method, redirectUrl) => {
+            finalUrl = redirectUrl;
+          });
+          req.on('response', (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (chunk: Buffer) => chunks.push(chunk));
+            res.on('end', () => {
+              clearTimeout(timer);
+              const body = Buffer.concat(chunks).toString('utf8');
+              resolve({
+                status: res.statusCode ?? 0,
+                url: finalUrl,
+                text: async () => body,
+              });
+            });
+            res.on('error', (err: Error) => {
+              clearTimeout(timer);
+              reject(err);
             });
           });
-          res.on('error', (err: Error) => {
+          req.on('error', (err) => {
             clearTimeout(timer);
             reject(err);
           });
-        });
-        req.on('error', (err) => {
-          clearTimeout(timer);
-          reject(err);
-        });
-        if (init?.body) req.write(init.body);
-        req.end();
-      }),
-    });
+          if (init?.body) req.write(init.body);
+          req.end();
+        }),
+      });
+    };
+    const first = await attempt();
+    // Muse 409 with no label: a stale Vercel deployment-affinity
+    // pin (__vdpl/skew) can keep the subscription action bound to a
+    // dead deployment. Clear ONLY affinity cookies (never auth/
+    // session) plus HTTP/code/service-worker/cache-storage, then
+    // retry native exactly once. Throttled per account (~15m) so a
+    // persistent 409 cannot clear caches on every sweep; the login
+    // itself is untouched.
+    if (!shouldAutoRepairMuseQuota409(
+      platform, first, this.lastQuota409RepairAt.get(account.id) ?? 0,
+      Date.now()
+    )) {
+      return first;
+    }
+    this.lastQuota409RepairAt.set(account.id, Date.now());
+    await this.clearMuseDeploymentAffinity(ses).catch(() => undefined);
+    const retry = await attempt();
+    return {
+      ...retry,
+      actionFound: retry.actionFound ?? first.actionFound,
+      endpointsTried: [
+        ...first.endpointsTried,
+        MUSE_QUOTA_409_REPAIR_MARKER,
+        ...retry.endpointsTried,
+      ].slice(0, 32),
+      detail: [
+        '已自动清理部署亲和 Cookie/缓存并重试一次（409 修复）',
+        retry.detail,
+      ].filter(Boolean).join('；'),
+    };
   }
 
   /**
@@ -1372,7 +1472,7 @@ export class ViewManager {
    * must not suppress probing for 15 minutes: force one fresh probe.
    */
   /** Background native quota sweep over all native-platform accounts. */
-  private async refreshAllNativeQuota(): Promise<void> {
+  private async refreshAllNativeQuota(intervalMinutes = 15): Promise<void> {
     if (this.mainWindow.isDestroyed()) return;
     // Sweep in-flight guard: a slow sweep (many accounts x timeouts)
     // must not stack with the next 15-minute tick.
@@ -1383,7 +1483,8 @@ export class ViewManager {
         if (!isNativeQuotaPlatform(accountPlatform(acct))) return false;
         // Freshness = last success; a recent attempt (manual/retry)
         // also defers the sweep briefly instead of double-probing.
-        if (Date.now() - (this.lastQuotaAt.get(acct.id) ?? 0) < 900_000) {
+        const freshMs = Math.min(900_000, Math.max(60_000, intervalMinutes * 60_000));
+        if (Date.now() - (this.lastQuotaAt.get(acct.id) ?? 0) < freshMs) {
           return false;
         }
         if (Date.now() - (this.lastQuotaAttemptAt.get(acct.id) ?? 0) < 60_000) {
@@ -1578,21 +1679,52 @@ export class ViewManager {
     });
   }
 
+  /** UA for an account: custom override > preset (real Chrome
+   *  version) > cleaned real UA. rawUa must be the pre-fingerprint
+   *  Electron UA so 'auto' restores the true platform segment. */
+  private accountUserAgent(
+    account: Partial<Account> | undefined, rawUa: string
+  ): string {
+    const fp = resolveAccountFingerprint(account ?? {});
+    return fp.customUserAgent
+      ?? buildPresetUserAgent(fp.userAgentPreset, chromeVersionFromUa(rawUa))
+      ?? cleanUserAgent(rawUa);
+  }
+
+  /** Apply the account's fingerprint UA + Accept-Language to its
+   *  partition session (idempotent; safe before registration). */
+  private applySessionFingerprint(accountId: string): void {
+    const partition = this.getPartition(accountId);
+    const ses = session.fromPartition(partition);
+    if (!this.sessionRawUa.has(partition)) {
+      this.sessionRawUa.set(partition, ses.getUserAgent());
+    }
+    const account = this.store.getAccount(accountId);
+    const fp = resolveAccountFingerprint(account ?? {});
+    const ua = this.accountUserAgent(account, this.sessionRawUa.get(partition)!);
+    this.sessionAppliedUa.set(partition, ua);
+    try {
+      ses.setUserAgent(ua, fp.language);
+    } catch { /* keep previous UA */ }
+  }
+
   private ensureDownloadListener(accountId: string): void {
     const partition = this.getPartition(accountId);
     if (this.registeredSessions.has(partition)) return;
     this.registeredSessions.add(partition);
 
     const ses = session.fromPartition(partition);
-    // Clean Chrome UA session-wide, BEFORE any view in this partition
-    // loads (callers register the session first): the raw Electron UA
-    // carries an "AIPro/<version>" app token that verification checks
-    // (Hark/Cloudflare, Google sign-in) reject as an embedded client.
-    // Popups in this partition inherit the session UA.
-    const cleanUa = cleanUserAgent(ses.getUserAgent());
-    try {
-      ses.setUserAgent(cleanUa, 'zh-CN,zh,en-US,en');
-    } catch { /* keep default UA */ }
+    // Fingerprint UA + language session-wide, BEFORE any view in this
+    // partition loads (callers register the session first): the raw
+    // Electron UA carries an "AIPro/<version>" app token that
+    // verification checks (Hark/Cloudflare, Google sign-in) reject as
+    // an embedded client, so the default is the cleaned real UA; a
+    // per-account preset/custom UA + language overrides it (preset
+    // keeps the real Chromium version). Popups inherit the session UA.
+    if (!this.sessionRawUa.has(partition)) {
+      this.sessionRawUa.set(partition, ses.getUserAgent());
+    }
+    this.applySessionFingerprint(accountId);
     // Pin User-Agent + align Sec-CH-UA* with it on every request in
     // this account's partition (main frame, subresources, verification
     // iframes, popups), so no request can leak the raw Electron UA or
@@ -1600,8 +1732,12 @@ export class ViewManager {
     // Referer and all other headers pass through untouched.
     try {
       ses.webRequest.onBeforeSendHeaders((details, callback) => {
+        // Read the CURRENT applied UA so a fingerprint edit takes
+        // effect without re-registering the session hook.
+        const ua = this.sessionAppliedUa.get(partition)
+          ?? cleanUserAgent(this.sessionRawUa.get(partition) ?? '');
         callback({
-          requestHeaders: alignClientHintHeaders(details.requestHeaders, cleanUa),
+          requestHeaders: alignClientHintHeaders(details.requestHeaders, ua),
         });
       });
     } catch { /* session UA above still applies */ }
@@ -1804,10 +1940,19 @@ export class ViewManager {
       popupWindow.setMenuBarVisibility(false);
       popupWindow.setBackgroundColor(this.webBackground());
       const popWc = popupWindow.webContents;
-      popWc.setUserAgent(cleanUserAgent(popWc.getUserAgent()));
+      popWc.setUserAgent(this.accountUserAgent(
+        this.store.getAccount(accountId),
+        this.sessionRawUa.get(partition) ?? popWc.getUserAgent()));
       this.registerThemedContents(popWc);
       this.popoutWindows.add(popupWindow);
-      popupWindow.on('closed', () => this.popoutWindows.delete(popupWindow));
+      // Map auth/OAuth popups to the account too: they share its
+      // partition, so 修复此账号 / 删除账号 must close them before
+      // clearing that partition.
+      this.popoutAccountByWindow.set(popupWindow, accountId);
+      popupWindow.on('closed', () => {
+        this.popoutWindows.delete(popupWindow);
+        this.popoutAccountByWindow.delete(popupWindow);
+      });
       this.configurePopupRouting(popWc, partition, popupWindow, accountId);
       this.attachProxyAuth(popWc, accountId);
       // Google OAuth often runs in this popup; when Google blocks the
@@ -1833,8 +1978,14 @@ export class ViewManager {
   /** Per-account timezone passed to the preload via argv so the
    *  override installs at document-start （叠号 initialization script). */
   private timezoneArgs(account: Account): string[] {
+    const args: string[] = [];
     const tz = parseAccountTimezone(account.timezone);
-    return tz ? [`--aipro-timezone=${tz}`] : [];
+    if (tz) args.push(`--aipro-timezone=${tz}`);
+    // Fingerprint language for the preload's navigator override;
+    // always passed (resolved default included) so JS matches the
+    // session Accept-Language header.
+    args.push(`--aipro-language=${resolveAccountFingerprint(account).language}`);
+    return args;
   }
 
   /** Account-view preload args: timezone + auto-approve opt-in.
@@ -1884,7 +2035,8 @@ export class ViewManager {
     // dark app never flashes a white page area while the site loads.
     view.setBackgroundColor(this.webBackground());
     this.registerThemedContents(wc);
-    wc.setUserAgent(cleanUserAgent(wc.getUserAgent()));
+    wc.setUserAgent(this.accountUserAgent(
+      account, this.sessionRawUa.get(partition) ?? wc.getUserAgent()));
     wc.setAudioMuted(account.muted);
     wc.setZoomFactor(account.zoomFactor || 1);
     // Visible views load unthrottled; hidden restore/prewarm views
@@ -2073,19 +2225,25 @@ export class ViewManager {
     return tab;
   }
 
-  private async ensureAccountHasTab(account: Account): Promise<TabInstance> {
+  private async ensureAccountHasTab(
+    account: Account,
+    freshUrl?: string
+  ): Promise<TabInstance> {
     // Concurrent callers (activate + prewarm + split) must share one
     // spawn; two spawns leak the first group's views in contentView.
     const inFlight = this.tabSpawnInFlight.get(account.id);
     if (inFlight) return inFlight;
-    const promise = this.spawnAccountTabs(account).finally(() => {
+    const promise = this.spawnAccountTabs(account, freshUrl).finally(() => {
       this.tabSpawnInFlight.delete(account.id);
     });
     this.tabSpawnInFlight.set(account.id, promise);
     return promise;
   }
 
-  private async spawnAccountTabs(account: Account): Promise<TabInstance> {
+  private async spawnAccountTabs(
+    account: Account,
+    freshUrl?: string
+  ): Promise<TabInstance> {
     const existingGroup = this.accountTabs.get(account.id);
     if (existingGroup && existingGroup.tabs.length > 0) {
       return (
@@ -2102,15 +2260,19 @@ export class ViewManager {
 
     // Session restore: reopen this account's saved tabs (login URLs
     // fall back to the account home; identity/login gating unchanged).
-    const saved = this.store.getSettings().restoreSession === false
+    // freshUrl (修复此账号 reopen): start at the account home, never
+    // restore the cleared login's saved tab URLs.
+    const saved = freshUrl || this.store.getSettings().restoreSession === false
       ? undefined
       : this.store.getSession().tabs[account.id];
     const savedUrls = (saved?.urls ?? []).filter(
       (u) => !isLoginUrl(accountPlatform(account), u)
     );
-    const urls = savedUrls.length > 0
-      ? savedUrls
-      : [preferredInitialUrl(accountPlatform(account), account.url, {
+    const urls = freshUrl
+      ? [freshUrl]
+      : savedUrls.length > 0
+        ? savedUrls
+        : [preferredInitialUrl(accountPlatform(account), account.url, {
           // Initial-URL choice only needs "looks logged in" (name+
           // avatar present); the stricter identityComplete would
           // send established Hark accounts back to the login page.
@@ -3044,7 +3206,8 @@ export class ViewManager {
 
     const wc = win.webContents;
     this.registerThemedContents(wc);
-    wc.setUserAgent(cleanUserAgent(wc.getUserAgent()));
+    wc.setUserAgent(this.accountUserAgent(
+      account, this.sessionRawUa.get(partition) ?? wc.getUserAgent()));
     wc.setAudioMuted(account.muted);
     wc.setZoomFactor(account.zoomFactor || 1);
     this.configurePopupRouting(wc, partition, win, account.id);
@@ -3327,18 +3490,118 @@ export class ViewManager {
     this.emitSnapshot();
   }
 
+  /**
+   * Destroy every live surface bound to one account's partition:
+   * embedded tab views plus popout/auth-popup windows. Awaits the
+   * actual destroyed/closed events (bounded) so no old page can
+   * write cookies/storage back while the partition is cleared.
+   * Split/active state is NOT touched here (unlike hibernate).
+   */
+  private async destroyAccountViewsAndPopouts(id: string): Promise<void> {
+    // A spawn already in flight would otherwise land a fresh old-
+    // session view after the clear; let it finish, then destroy it.
+    const spawning = this.tabSpawnInFlight.get(id);
+    if (spawning) await spawning.catch(() => undefined);
+    const waits: Promise<void>[] = [];
+    const group = this.accountTabs.get(id);
+    this.accountTabs.delete(id);
+    for (const tab of group?.tabs ?? []) {
+      try {
+        this.mainWindow.contentView.removeChildView(tab.view);
+      } catch { /* view already detached */ }
+      const wc = tab.view.webContents;
+      if (wc.isDestroyed()) continue;
+      waits.push(new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 3_000);
+        timer.unref?.();
+        wc.once('destroyed', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      }));
+      try {
+        wc.close({ waitForBeforeUnload: false });
+      } catch { /* already closing */ }
+    }
+    for (const [win, acctId] of [...this.popoutAccountByWindow.entries()]) {
+      if (acctId !== id) continue;
+      this.popoutAccountByWindow.delete(win);
+      this.popoutWindows.delete(win);
+      if (win.isDestroyed()) continue;
+      waits.push(new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 3_000);
+        timer.unref?.();
+        win.once('closed', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      }));
+      try {
+        win.destroy();
+      } catch { /* already closing */ }
+    }
+    await Promise.all(waits);
+  }
+
+  /**
+   * 修复此账号（清缓存分区）: destroy the account's old views/
+   * popouts first, then clear its FULL partition (all storage
+   * types incl. cookies/localStorage/IndexedDB/service workers/
+   * Cache Storage, HTTP cache, code caches, auth cache). Only this
+   * account is logged out. Split/active are preserved exactly; a
+   * visible account reopens fresh at its home URL, a background
+   * account stays sleeping.
+   */
   public async clearAccountSession(id: string): Promise<void> {
     const account = this.store.getAccount(id);
     if (!account) return;
+    const splitBefore = { ...this.store.getSplit() };
+    const activeBefore = this.store.getAll().activeAccountId;
+    const wasVisible = this.getVisibleIds().includes(id);
+    // Stop pending quota/profile/session work for the old login so
+    // nothing re-probes or re-syncs it mid-clear.
+    this.quotaPendingForce.delete(id);
+    const quotaTimer = this.quotaRetryTimers.get(id);
+    if (quotaTimer) {
+      clearTimeout(quotaTimer);
+      this.quotaRetryTimers.delete(id);
+    }
+    this.clearProfileSyncTimers(id);
+    const sessionTimer = this.sessionCheckTimers.get(id);
+    if (sessionTimer) {
+      clearTimeout(sessionTimer);
+      this.sessionCheckTimers.delete(id);
+    }
+    this.applyingSessions.delete(id);
+
+    await this.destroyAccountViewsAndPopouts(id);
+
     const ses = session.fromPartition(this.getPartition(id));
-    await ses.clearStorageData();
-    await ses.clearCache();
+    // Sequential + individually guarded: every store is attempted
+    // even if one clear rejects.
+    await ses.clearStorageData().catch(() => undefined);
+    await ses.clearCache().catch(() => undefined);
+    await ses.clearCodeCaches({}).catch(() => undefined);
+    await ses.clearAuthCache().catch(() => undefined);
+    await ses.cookies.flushStore().catch(() => undefined);
+    this.lastCacheClearAt.set(id, Date.now());
+    this.lastQuota409RepairAt.delete(id);
+
     this.store.setSessionMeta(id, null);
     if (account.sessionLastSyncedAt) {
       this.store.updateAccount(id, { sessionLastSyncedAt: undefined });
     }
     const rt = this.runtime.get(id);
     if (rt) {
+      rt.status = 'sleeping';
+      rt.currentUrl = account.url;
+      rt.pageTitle = account.name;
+      rt.canGoBack = false;
+      rt.canGoForward = false;
+      rt.tabs = [];
+      rt.activeTabId = null;
+      rt.memoryMB = undefined;
+      rt.errorMessage = undefined;
       rt.authExpired = false;
       rt.needsLogin = true;
       rt.profileSyncState = 'not_logged_in';
@@ -3357,18 +3620,11 @@ export class ViewManager {
     }
     this.lastQuotaAt.delete(id);
     this.lastQuotaAttemptAt.delete(id);
-    this.quotaPendingForce.delete(id);
-    const quotaTimer = this.quotaRetryTimers.get(id);
-    if (quotaTimer) {
-      clearTimeout(quotaTimer);
-      this.quotaRetryTimers.delete(id);
-    }
     this.store.updateAccount(id, {
       quotaLabel: undefined,
       quotaCheckedAt: undefined,
       quotaUnknownReason: 'not_logged_in',
     }, { touch: false });
-    this.clearProfileSyncTimers(id);
     this.profileSyncAttempts.delete(id);
     this.lastNotLoggedInAt.set(id, Date.now());
     // Explicit user clear: avatar/name were synced from the old login;
@@ -3392,21 +3648,48 @@ export class ViewManager {
       );
     }
     this.store.updateAccount(id, { profileSyncedAt: undefined }, { touch: false });
-    // Reload every tab, not just the active one: background tabs would
-    // otherwise keep showing the old logged-in page.
-    const group = this.accountTabs.get(id);
-    for (const tab of group?.tabs ?? []) {
-      if (tab.view.webContents.isDestroyed()) continue;
-      tab.hadAuthenticatedPage = false;
-      void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => {});
+    // Drop the cleared login's saved tab URLs so a later restore
+    // cannot resurrect its routes; keep the open-account list only
+    // for a visible account (it reopens below).
+    const savedSession = this.store.getSession();
+    if (savedSession.tabs[id] || !wasVisible) {
+      const tabs = { ...savedSession.tabs };
+      delete tabs[id];
+      this.store.setSession({
+        ...savedSession,
+        tabs,
+        openAccountIds: wasVisible
+          ? savedSession.openAccountIds
+          : savedSession.openAccountIds.filter((x) => x !== id),
+      });
     }
+    // Preserve split/active exactly (destroying views must not
+    // collapse a split or switch the active account).
+    if (JSON.stringify(this.store.getSplit()) !== JSON.stringify(splitBefore)) {
+      this.store.updateSplit(splitBefore);
+    }
+    if (this.store.getAll().activeAccountId !== activeBefore) {
+      this.store.setActiveAccountId(activeBefore);
+    }
+    this.syncLayout();
     this.emitSnapshot();
+    if (wasVisible) {
+      const fresh = this.store.getAccount(id) ?? account;
+      await this.ensureAccountHasTab(
+        fresh, normalizeUrl(fresh.url)
+      ).catch(() => undefined);
+      this.syncLayout();
+      this.wakeVisible(true);
+      this.emitSnapshot();
+    }
   }
 
   // ------------------------------------------------ login-state sync
-  // Opt-in per account (Account.syncLoginState) + per-device master
-  // gate (settings.syncLoginStateEnabled). Sessions ride the encrypted
-  // NAS sync envelope; cookie values are never written to config/logs.
+  // NAS sync: opt-in per account (Account.syncLoginState) + master
+  // gate (settings.syncLoginStateEnabled). Explicit encrypted
+  // export/import bypasses both (all accounts, force restore).
+  // Sessions ride the encrypted sync envelope; cookie values are
+  // never written to plain config/logs.
 
   private sessionSyncEnabled(account: Account): boolean {
     return Boolean(account.syncLoginState)
@@ -3495,15 +3778,33 @@ export class ViewManager {
   }
 
   /**
-   * Collect sessions for opted-in accounts. updatedAt only advances
-   * when cookie content changed, so re-uploading never makes a stale
-   * session look fresh on other devices.
+   * Collect sessions. NAS sync (force=false): master gate +
+   * per-account opt-in. Explicit encrypted export (force=true, via
+   * collectExportSessions): EVERY account, gates bypassed — the
+   * user asked for a full login-state backup. Cookie domain
+   * filtering (readAccountCookies) always applies. updatedAt only
+   * advances when cookie content changed, so re-uploading never
+   * makes a stale session look fresh on other devices.
    */
   public async collectSyncedSessions(): Promise<SyncSession[]> {
-    if (this.store.getSettings().syncLoginStateEnabled === false) return [];
+    return this.collectSessions(false);
+  }
+
+  /** All accounts' sessions for explicit encrypted export. */
+  public async collectExportSessions(): Promise<SyncSession[]> {
+    return this.collectSessions(true);
+  }
+
+  private async collectSessions(force: boolean): Promise<SyncSession[]> {
+    const masterEnabled =
+      this.store.getSettings().syncLoginStateEnabled !== false;
     const sessions: SyncSession[] = [];
     for (const account of this.store.getAccounts()) {
-      if (!account.syncLoginState) continue;
+      if (!shouldCollectSyncSession({
+        force,
+        masterEnabled,
+        optedIn: Boolean(account.syncLoginState),
+      })) continue;
       const cookies = await this.readAccountCookies(account);
       if (cookies.length === 0) continue;
       const hash = this.sessionHash(cookies);
@@ -3536,25 +3837,48 @@ export class ViewManager {
   }
 
   /**
-   * Apply remote sessions: opt-in + master gate + platform-domain
-   * filter + newer-wins. A fresher local login is never overwritten
-   * by an older remote session. Applied accounts reload if live.
+   * Apply remote sessions. NAS sync (force=false): opt-in + master
+   * gate + newer-wins, so a fresher local login is never
+   * overwritten by an older remote session. Explicit import
+   * (force=true, via applyImportedSessions): gates and newer-wins
+   * are bypassed so the backup restores login cross-device.
+   * Platform-domain + expiry filtering always applies. Applied
+   * accounts reload if live.
    */
   public async applySyncedSessions(
     sessions: SyncSession[]
+  ): Promise<{ applied: string[]; skipped: number; cookies: number }> {
+    return this.applySessions(sessions, false);
+  }
+
+  /** Force-apply imported sessions (explicit backup import). */
+  public async applyImportedSessions(
+    sessions: SyncSession[]
+  ): Promise<{ applied: string[]; skipped: number; cookies: number }> {
+    return this.applySessions(sessions, true);
+  }
+
+  private async applySessions(
+    sessions: SyncSession[],
+    force: boolean
   ): Promise<{ applied: string[]; skipped: number; cookies: number }> {
     const applied: string[] = [];
     const appliedIds: string[] = [];
     let skipped = 0;
     let cookieCount = 0;
-    if (this.store.getSettings().syncLoginStateEnabled === false) {
-      return { applied, skipped: sessions.length, cookies: 0 };
-    }
+    const masterEnabled =
+      this.store.getSettings().syncLoginStateEnabled !== false;
     for (const syncSession of sessions) {
       const account = this.store.getAccount(syncSession.accountId);
-      if (!account || !account.syncLoginState) { skipped += 1; continue; }
+      if (!account) { skipped += 1; continue; }
       const meta = this.store.getSessionMeta(account.id);
-      if (!shouldApplySession(meta?.updatedAt ?? 0, syncSession.updatedAt)) {
+      if (!shouldApplySyncSession({
+        force,
+        masterEnabled,
+        optedIn: Boolean(account.syncLoginState),
+        localUpdatedAt: meta?.updatedAt ?? 0,
+        remoteUpdatedAt: syncSession.updatedAt,
+      })) {
         skipped += 1;
         continue;
       }
@@ -4002,9 +4326,14 @@ export class ViewManager {
     if (prev.url !== updated.url || prev.platform !== updated.platform) {
       this.triggerQuotaRefresh(id);
     }
-    // Timezone rides additionalArguments fixed at view creation:
-    // respawn the account's views so the new zone actually applies.
-    if ((prev.timezone ?? '') !== (updated.timezone ?? '')
+    // Fingerprint UA/language live on the partition session: re-apply
+    // immediately; the respawn below (shared with timezone, which
+    // rides additionalArguments fixed at view creation) makes live
+    // pages pick up the new UA/language/timezone.
+    const fingerprintChanged = accountFingerprintChanged(prev, updated);
+    if (fingerprintChanged) this.applySessionFingerprint(id);
+    if (((prev.timezone ?? '') !== (updated.timezone ?? '')
+        || fingerprintChanged)
         && this.accountTabs.has(id)) {
       const wasVisible = this.isAccountVisible(id);
       this.hibernateAccount(id);
@@ -4298,7 +4627,7 @@ export class ViewManager {
       }
       return;
     }
-    const cap = Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
+    const cap = clampKeepAliveCap(settings.maxActiveAccounts);
     if (this.accountTabs.size <= cap) return;
     const visible = new Set(this.getVisibleIds());
     const candidates = this.store.getAccounts()
@@ -4315,11 +4644,11 @@ export class ViewManager {
     const visibleCount = Math.max(1, this.getVisibleIds().length);
     const MAX_LIVE_ACCOUNTS = settings.onlyKeepCurrentAlive
       ? visibleCount
-      : Math.min(12, Math.max(1, settings.maxActiveAccounts ?? 6));
+      : clampKeepAliveCap(settings.maxActiveAccounts);
     // Cap live TABS too, not just accounts: 6 accounts x 6 saved tabs
     // restored 36 heavy AI-SPA renderers at launch. Visible/pinned
     // accounts are exempt; LRU hidden accounts hibernate first.
-    const MAX_LIVE_TABS = Math.min(12, Math.max(6, MAX_LIVE_ACCOUNTS * 2));
+    const MAX_LIVE_TABS = Math.min(48, Math.max(6, MAX_LIVE_ACCOUNTS * 2));
     const liveTabs = () => [...this.accountTabs.values()]
       .reduce((n, g) => n + g.tabs.length, 0);
     if (this.accountTabs.size < MAX_LIVE_ACCOUNTS

@@ -16,6 +16,11 @@ import {
   harkHeaders,
   NATIVE_QUOTA_MAX_CHUNKS,
   NEXT_ROUTER_STATE_TREE,
+  isDeploymentAffinityCookieName,
+  selectDeploymentAffinityCookies,
+  shouldAutoRepairMuseQuota409,
+  MUSE_QUOTA_409_REPAIR_MARKER,
+  MUSE_QUOTA_409_REPAIR_THROTTLE_MS,
 } from '../src/lib/nativeQuota.ts';
 
 const ACTION_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4';
@@ -649,4 +654,58 @@ test('muse 409 on both variants falls through to >12 chunk discovery', async () 
   assert.ok(res.endpointsTried.includes('/_next/static/*.js:200x20'));
   assert.ok(res.endpointsTried.includes('next-action-router:200'));
   invalidateDiscoveredActionId();
+});
+
+
+test('409 repair: affinity cookie names, never auth/session', () => {
+  for (const name of [
+    '__vdpl', '__vdpl_abc', '__vercel_deployment', '_vercel_skew',
+    'deployment_id', 'x-deployment', 'skew_protection', '__dpl',
+  ]) {
+    assert.equal(isDeploymentAffinityCookieName(name), true, name);
+  }
+  for (const name of [
+    'session', '__session', 'auth_token', 'next-auth.session-token',
+    '__vercel_jwt', 'vercel_auth', 'deployment_session', 'skew_token',
+    'theme', 'mydeployment', 'deploymentfoo', '',
+  ]) {
+    assert.equal(isDeploymentAffinityCookieName(name), false, name);
+  }
+  // Domain-scoped to muse.ai (exact or parent-domain cookie);
+  // other domains and auth cookies in the partition are untouched.
+  const selected = selectDeploymentAffinityCookies([
+    { name: '__vdpl', value: 'old', domain: '.muse.ai', path: '/' },
+    { name: '__vdpl', value: 'sub', domain: 'api.muse.ai', path: '/' },
+    { name: '__vdpl', value: 'evil', domain: '.evil.com', path: '/' },
+    { name: '__vdpl', value: 'lookalike', domain: '.notmuse.ai', path: '/' },
+    { name: 'session', value: 'keep', domain: '.muse.ai', path: '/' },
+  ]);
+  assert.deepEqual(selected.map((c) => c.value), ['old', 'sub']);
+});
+
+test('409 repair decision: muse 409 + no label + throttle elapsed', () => {
+  assert.equal(MUSE_QUOTA_409_REPAIR_MARKER, 'quota-409-repair');
+  assert.equal(MUSE_QUOTA_409_REPAIR_THROTTLE_MS, 15 * 60_000);
+  const failed409 = {
+    label: null,
+    endpointsTried: ['/api/auth/check:200', 'next-action:409',
+      'next-action-router:409'],
+  };
+  const now = 10_000_000;
+  assert.equal(shouldAutoRepairMuseQuota409('muse', failed409, 0, now), true);
+  // Throttled inside ~15 minutes, allowed again after.
+  assert.equal(shouldAutoRepairMuseQuota409(
+    'muse', failed409, now - 60_000, now), false);
+  assert.equal(shouldAutoRepairMuseQuota409(
+    'muse', failed409, now - MUSE_QUOTA_409_REPAIR_THROTTLE_MS, now), true);
+  // Label read / logged out / other platform / no 409: no repair.
+  assert.equal(shouldAutoRepairMuseQuota409(
+    'muse', { ...failed409, label: '剩余 50%' }, 0, now), false);
+  assert.equal(shouldAutoRepairMuseQuota409(
+    'muse', { ...failed409, unauthenticated: true }, 0, now), false);
+  assert.equal(shouldAutoRepairMuseQuota409('hark', failed409, 0, now), false);
+  assert.equal(shouldAutoRepairMuseQuota409('muse', {
+    label: null, endpointsTried: ['next-action:403'],
+  }, 0, now), false);
+  assert.equal(shouldAutoRepairMuseQuota409('muse', null, 0, now), false);
 });

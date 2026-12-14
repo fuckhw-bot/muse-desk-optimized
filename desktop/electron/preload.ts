@@ -9,6 +9,7 @@ import type {
   ContextActionEvent,
   GoogleBlockEvent,
   DownloadItem,
+  ImChannelDraft,
   MuseDeskAPI,
   NoteDraft,
   NoteItem,
@@ -177,6 +178,24 @@ const api: MuseDeskAPI = {
   autoBackupNow: () => ipcRenderer.invoke('toolbox:auto-backup-now'),
   listAutoBackups: () => ipcRenderer.invoke('toolbox:list-auto-backups'),
   restoreAutoBackup: (path: string) => ipcRenderer.invoke('toolbox:restore-auto-backup', path),
+
+  getBrowserBridgeStatus: () => ipcRenderer.invoke('bridge:status'),
+  updateBrowserBridge: (patch: { enabled?: boolean; port?: number }) =>
+    ipcRenderer.invoke('bridge:update', patch),
+  ensureBrowserBridgeKey: () => ipcRenderer.invoke('bridge:ensure-key'),
+  regenerateBrowserBridgeKey: () => ipcRenderer.invoke('bridge:regenerate-key'),
+  prepareBrowserExtension: () => ipcRenderer.invoke('bridge:prepare-extension'),
+  openBrowserExtensionDir: () => ipcRenderer.invoke('bridge:open-extension-dir'),
+  listImChannels: () => ipcRenderer.invoke('im:list'),
+  addImChannel: (draft: ImChannelDraft) => ipcRenderer.invoke('im:add', draft),
+  updateImChannel: (
+    id: string,
+    patch: Partial<ImChannelDraft> & {
+      clearWechatBotToken?: boolean;
+      clearQqClientSecret?: boolean;
+    }
+  ) => ipcRenderer.invoke('im:update', id, patch),
+  removeImChannel: (id: string) => ipcRenderer.invoke('im:remove', id),
 
   onSnapshot: (cb: (snapshot: AppSnapshot) => void) =>
     subscribe<AppSnapshot>('app:snapshot', cb),

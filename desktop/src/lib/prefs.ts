@@ -15,6 +15,11 @@ import {
   type PromptTemplate,
   type QuickPhrase,
 } from './features';
+import {
+  normalizeLightModeBackup,
+  normalizeQuotaIntervalMinutes,
+  type LightModeBackup,
+} from './keepAlive';
 
 const PREFIX = 'aipro18:';
 export const PREFS_EVENT = 'aipro-prefs-changed';
@@ -103,11 +108,34 @@ export interface ShellPrefs {
   autoBackupDays: number; // 0 = off
   lastAutoBackupAt: number;
   onboarded: boolean;
+  /** 协议直连： background quota refresh via the native protocol
+   *  channel (cookie-direct usage APIs). Default on; off = no
+   *  background protocol refresh (manual 一键刷新 still works, page
+   *  probe still runs when an account is opened). Device-local. */
+  protocolDirectEnabled: boolean;
+  /** 笔记本 AI 读写： allow AI accounts to read/write the global
+   *  notebook over the protocol channel. Default OFF (privacy);
+   *  manual notebook use is unaffected either way. Device-local. */
+  notebookReadWriteEnabled: boolean;
+  /** 同代理仅保活当前： hibernate live accounts sharing the active
+   *  account's proxy bucket (visible/pinned exempt). Default off. */
+  sameProxyKeepCurrentOnly: boolean;
+  /** Background quota-refresh interval minutes (0 = off, presets in
+   *  keepAlive.ts). Mirrored to AppSettings; main-process sweep honors it. */
+  quotaIntervalMinutes: number;
+  /** Pre-light-mode settings snapshot for 一键恢复； null = not in
+   *  light mode (or nothing to restore). */
+  lightModeBackup: LightModeBackup | null;
 }
 export const DEFAULT_SHELL_PREFS: ShellPrefs = {
   autoBackupDays: 0,
   lastAutoBackupAt: 0,
   onboarded: false,
+  protocolDirectEnabled: true,
+  notebookReadWriteEnabled: false,
+  sameProxyKeepCurrentOnly: false,
+  quotaIntervalMinutes: 15,
+  lightModeBackup: null,
 };
 export function loadShellPrefs(): ShellPrefs {
   // Pick known fields only: keys from removed features are ignored.
@@ -117,6 +145,11 @@ export function loadShellPrefs(): ShellPrefs {
     autoBackupDays: typeof stored.autoBackupDays === 'number' ? stored.autoBackupDays : 0,
     lastAutoBackupAt: typeof stored.lastAutoBackupAt === 'number' ? stored.lastAutoBackupAt : 0,
     onboarded: stored.onboarded === true,
+    protocolDirectEnabled: stored.protocolDirectEnabled !== false,
+    notebookReadWriteEnabled: stored.notebookReadWriteEnabled === true,
+    sameProxyKeepCurrentOnly: stored.sameProxyKeepCurrentOnly === true,
+    quotaIntervalMinutes: normalizeQuotaIntervalMinutes(stored.quotaIntervalMinutes),
+    lightModeBackup: normalizeLightModeBackup(stored.lightModeBackup),
   };
 }
 export const saveShellPrefs = (patch: Partial<ShellPrefs>): ShellPrefs =>

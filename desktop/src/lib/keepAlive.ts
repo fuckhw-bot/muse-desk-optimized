@@ -39,6 +39,186 @@ export function shouldAutoHibernate(
   return Number.isFinite(autoHibernateMinutes) && autoHibernateMinutes > 0;
 }
 
+/**
+ * Smart-keepalive presets (Settings → 性能与存储）. The limit presets
+ * are the only values the settings UI offers; a legacy stored value
+ * (e.g. the old default 6) stays selectable as "current" until the
+ * user picks a preset, so opening Settings never silently rewrites it.
+ * electron/viewManager clamps the live cap via clampKeepAliveCap
+ * (max 24, matching the largest preset).
+ */
+export const KEEPALIVE_LIMIT_PRESETS = [4, 10, 16, 24] as const;
+export const IDLE_RECYCLE_MINUTE_PRESETS = [0, 5, 10, 15, 30, 60, 120] as const;
+export const QUOTA_INTERVAL_MINUTE_PRESETS = [0, 5, 15, 30, 60] as const;
+
+/** Hard ceiling for live (non-hibernated) accounts in viewManager. */
+export const KEEPALIVE_CAP_MAX = 24;
+
+/** Live-account cap from the maxActiveAccounts setting (default 6). */
+export function clampKeepAliveCap(raw: number | undefined | null): number {
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.round(raw) : 6;
+  return Math.min(KEEPALIVE_CAP_MAX, Math.max(1, n));
+}
+
+/**
+ * Main-process quota sweep gate: honors the user's interval pref
+ * (0 = off) and the 协议直连 master switch. lastSweepAt=0 (startup
+ * kickoff) is always due when enabled.
+ */
+export function quotaSweepDue(input: {
+  now: number;
+  lastSweepAt: number;
+  intervalMinutes: number;
+  protocolDirectEnabled: boolean;
+}): boolean {
+  if (!input.protocolDirectEnabled) return false;
+  const interval = normalizeQuotaIntervalMinutes(input.intervalMinutes);
+  if (interval <= 0) return false;
+  if (input.lastSweepAt <= 0) return true;
+  return input.now - input.lastSweepAt >= interval * 60_000;
+}
+
+export function keepAliveLimitOptions(current: number): number[] {
+  const presets: number[] = [...KEEPALIVE_LIMIT_PRESETS];
+  return presets.includes(current) ? presets : [current, ...presets];
+}
+
+/** Idle-recycle minutes: preset values pass, anything else = 30. */
+export function normalizeIdleRecycleMinutes(raw: unknown): number {
+  return (IDLE_RECYCLE_MINUTE_PRESETS as readonly number[]).includes(raw as number)
+    ? (raw as number)
+    : 30;
+}
+
+/** Background quota-refresh interval: preset values pass, else 15. */
+export function normalizeQuotaIntervalMinutes(raw: unknown): number {
+  return (QUOTA_INTERVAL_MINUTE_PRESETS as readonly number[]).includes(raw as number)
+    ? (raw as number)
+    : 15;
+}
+
+/**
+ * One-click light mode （一键轻量）: the settings bundle applied, and
+ * the shape of the pre-light snapshot kept so 恢复原设置 can undo it
+ * exactly. Quota interval lives in renderer prefs, the rest in
+ * AppSettings.
+ */
+export interface LightModeBackup {
+  keepAliveLevel: KeepAliveLevel;
+  maxActiveAccounts: number;
+  autoHibernateMinutes: number;
+  onlyKeepCurrentAlive: boolean;
+  quotaIntervalMinutes: number;
+}
+
+export const LIGHT_MODE_SETTINGS: LightModeBackup = {
+  keepAliveLevel: 'off',
+  maxActiveAccounts: 4,
+  autoHibernateMinutes: 5,
+  onlyKeepCurrentAlive: true,
+  quotaIntervalMinutes: 60,
+};
+
+export function normalizeLightModeBackup(raw: unknown): LightModeBackup | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const b = raw as Partial<LightModeBackup>;
+  if (typeof b.maxActiveAccounts !== 'number' || !Number.isFinite(b.maxActiveAccounts)) {
+    return null;
+  }
+  return {
+    keepAliveLevel: normalizeKeepAliveLevel(b.keepAliveLevel),
+    maxActiveAccounts: Math.min(50, Math.max(1, Math.round(b.maxActiveAccounts))),
+    autoHibernateMinutes: normalizeIdleRecycleMinutes(b.autoHibernateMinutes),
+    onlyKeepCurrentAlive: b.onlyKeepCurrentAlive === true,
+    quotaIntervalMinutes: normalizeQuotaIntervalMinutes(b.quotaIntervalMinutes),
+  };
+}
+
+/**
+ * Egress bucket for 同代理仅保活当前： accounts sharing a proxy share a
+ * bucket; an empty per-account proxy falls back to the global proxy
+ * (empty global = system/direct, one shared bucket). The key may
+ * contain proxy credentials — internal comparison only, never display.
+ */
+export function proxyBucket(proxyUrl: string, globalProxyUrl: string): string {
+  const effective = (proxyUrl || '').trim() || (globalProxyUrl || '').trim();
+  return effective.replace(/\/+$/, '').toLowerCase();
+}
+
+export interface SameProxyAccount {
+  id: string;
+  proxyUrl: string;
+  pinned: boolean;
+}
+
+/**
+ * 同代理仅保活当前 candidates: live accounts sharing the active
+ * account's proxy bucket, excluding the visible (active/split) and
+ * pinned accounts. Pure so the policy is unit-testable.
+ */
+export function sameProxyHibernateCandidates(
+  accounts: readonly SameProxyAccount[],
+  activeId: string | null,
+  visibleIds: ReadonlySet<string>,
+  liveIds: ReadonlySet<string>,
+  globalProxyUrl: string
+): string[] {
+  const active = accounts.find((a) => a.id === activeId);
+  if (!active) return [];
+  const bucket = proxyBucket(active.proxyUrl, globalProxyUrl);
+  return accounts
+    .filter((a) =>
+      a.id !== active.id
+      && !a.pinned
+      && !visibleIds.has(a.id)
+      && liveIds.has(a.id)
+      && proxyBucket(a.proxyUrl, globalProxyUrl) === bucket)
+    .map((a) => a.id);
+}
+
+/** Account overview panel counts (Settings → 性能与存储）. */
+export interface AccountOverview {
+  total: number;
+  loggedIn: number;
+  needsLogin: number;
+  live: number;
+  sleeping: number;
+  quotaWarn: number;
+  unread: number;
+}
+
+export interface OverviewAccountState {
+  status?: string;
+  needsLogin?: boolean;
+  profileSyncState?: string;
+  quotaAlert?: 'exhausted' | 'low' | null;
+  unreadCount?: number;
+}
+
+const LOGGED_IN_STATES = new Set([
+  'synced', 'logged_in_syncing', 'sync_uncertain', 'sync_failed',
+]);
+
+export function accountOverview(
+  states: readonly OverviewAccountState[]
+): AccountOverview {
+  const out: AccountOverview = {
+    total: states.length, loggedIn: 0, needsLogin: 0,
+    live: 0, sleeping: 0, quotaWarn: 0, unread: 0,
+  };
+  for (const s of states) {
+    if (!s.needsLogin && s.profileSyncState && LOGGED_IN_STATES.has(s.profileSyncState)) {
+      out.loggedIn += 1;
+    }
+    if (s.needsLogin || s.profileSyncState === 'not_logged_in') out.needsLogin += 1;
+    if (s.status === 'active' || s.status === 'loading') out.live += 1;
+    if (!s.status || s.status === 'sleeping') out.sleeping += 1;
+    if (s.quotaAlert) out.quotaWarn += 1;
+    out.unread += Math.max(0, s.unreadCount ?? 0);
+  }
+  return out;
+}
+
 /** Persisted local session: which accounts were open + their tab URLs. */
 export interface SessionState {
   openAccountIds: string[];

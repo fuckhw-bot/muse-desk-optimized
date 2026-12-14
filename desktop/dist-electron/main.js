@@ -24,9 +24,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // electron/main.ts
 var import_electron9 = require("electron");
-var import_node_fs4 = __toESM(require("node:fs"));
+var import_node_fs6 = __toESM(require("node:fs"));
 var import_node_os3 = __toESM(require("node:os"));
-var import_node_path4 = __toESM(require("node:path"));
+var import_node_path6 = __toESM(require("node:path"));
 
 // electron/menu.ts
 var import_electron = require("electron");
@@ -53,30 +53,42 @@ var PLATFORM_HOME_URL = {
   xinghuo: "https://xinghuo.xfyun.cn",
   hailuo: "https://hailuoai.com",
   stepfun: "https://chat.stepfun.com",
+  tiktok: "https://www.tiktok.com",
+  whatsapp: "https://web.whatsapp.com",
+  telegram: "https://web.telegram.org",
+  instagram: "https://www.instagram.com",
+  facebook: "https://www.facebook.com",
+  x: "https://x.com",
   custom: "https://example.com"
 };
 var PLATFORM_REGISTRY = [
-  { id: "muse", label: "Muse", homeUrl: "https://muse.ai", cookieDomain: ".muse.ai", museSpecificFeatures: true, region: "intl", color: "#B85A42" },
-  { id: "hark", label: "Hark", homeUrl: "https://hark.com", cookieDomain: ".hark.com", museSpecificFeatures: false, region: "intl", color: "#0F766E" },
-  { id: "chatgpt", label: "ChatGPT", homeUrl: "https://chatgpt.com", cookieDomain: ".chatgpt.com", museSpecificFeatures: false, region: "intl", color: "#10A37F" },
-  { id: "claude", label: "Claude", homeUrl: "https://claude.ai", cookieDomain: ".claude.ai", museSpecificFeatures: false, region: "intl", color: "#D97757" },
-  { id: "gemini", label: "Gemini", homeUrl: "https://gemini.google.com", cookieDomain: ".gemini.google.com", museSpecificFeatures: false, region: "intl", color: "#4285F4" },
-  { id: "grok", label: "Grok", homeUrl: "https://grok.com", cookieDomain: ".grok.com", museSpecificFeatures: false, region: "intl", color: "#111111" },
-  { id: "perplexity", label: "Perplexity", homeUrl: "https://www.perplexity.ai", cookieDomain: ".perplexity.ai", museSpecificFeatures: false, region: "intl", color: "#20808D" },
-  { id: "copilot", label: "Copilot", homeUrl: "https://copilot.microsoft.com", cookieDomain: ".copilot.microsoft.com", museSpecificFeatures: false, region: "intl", color: "#7B5EA7" },
-  { id: "poe", label: "Poe", homeUrl: "https://poe.com", cookieDomain: ".poe.com", museSpecificFeatures: false, region: "intl", color: "#5B5BD6" },
-  { id: "metaai", label: "Meta AI", homeUrl: "https://www.meta.ai", cookieDomain: ".meta.ai", museSpecificFeatures: false, region: "intl", color: "#0082FB" },
-  { id: "deepseek", label: "DeepSeek", homeUrl: "https://chat.deepseek.com", cookieDomain: ".chat.deepseek.com", museSpecificFeatures: false, region: "cn", color: "#4D6BFE" },
-  { id: "doubao", label: "\u8C46\u5305", homeUrl: "https://www.doubao.com", cookieDomain: ".doubao.com", museSpecificFeatures: false, region: "cn", color: "#3B6FF6" },
-  { id: "kimi", label: "Kimi", homeUrl: "https://kimi.moonshot.cn", cookieDomain: ".kimi.moonshot.cn", museSpecificFeatures: false, region: "cn", color: "#16161A" },
-  { id: "qianwen", label: "\u901A\u4E49\u5343\u95EE", homeUrl: "https://www.qianwen.com", cookieDomain: ".qianwen.com", museSpecificFeatures: false, region: "cn", color: "#615CED" },
-  { id: "wenxin", label: "\u6587\u5FC3\u4E00\u8A00", homeUrl: "https://yiyan.baidu.com", cookieDomain: ".yiyan.baidu.com", museSpecificFeatures: false, region: "cn", color: "#315EFB" },
-  { id: "chatglm", label: "\u667A\u8C31\u6E05\u8A00", homeUrl: "https://chatglm.cn", cookieDomain: ".chatglm.cn", museSpecificFeatures: false, region: "cn", color: "#3859FF" },
-  { id: "yuanbao", label: "\u817E\u8BAF\u5143\u5B9D", homeUrl: "https://yuanbao.tencent.com", cookieDomain: ".yuanbao.tencent.com", museSpecificFeatures: false, region: "cn", color: "#00B578" },
-  { id: "xinghuo", label: "\u8BAF\u98DE\u661F\u706B", homeUrl: "https://xinghuo.xfyun.cn", cookieDomain: ".xinghuo.xfyun.cn", museSpecificFeatures: false, region: "cn", color: "#E60012" },
-  { id: "hailuo", label: "\u6D77\u87BA MiniMax", homeUrl: "https://hailuoai.com", cookieDomain: ".hailuoai.com", museSpecificFeatures: false, region: "cn", color: "#FF5C38" },
-  { id: "stepfun", label: "\u8DC3\u95EE StepFun", homeUrl: "https://chat.stepfun.com", cookieDomain: ".chat.stepfun.com", museSpecificFeatures: false, region: "cn", color: "#6C3CE9" },
-  { id: "custom", label: "\u81EA\u5B9A\u4E49\u7AD9\u70B9", homeUrl: "https://example.com", cookieDomain: "", museSpecificFeatures: false, region: "custom", color: "#1677FF" }
+  { id: "muse", label: "Muse", homeUrl: "https://muse.ai", cookieDomain: ".muse.ai", museSpecificFeatures: true, region: "intl", category: "ai", color: "#B85A42" },
+  { id: "hark", label: "Hark", homeUrl: "https://hark.com", cookieDomain: ".hark.com", museSpecificFeatures: false, region: "intl", category: "ai", color: "#0F766E" },
+  { id: "chatgpt", label: "ChatGPT", homeUrl: "https://chatgpt.com", cookieDomain: ".chatgpt.com", museSpecificFeatures: false, region: "intl", category: "ai", color: "#10A37F" },
+  { id: "claude", label: "Claude", homeUrl: "https://claude.ai", cookieDomain: ".claude.ai", museSpecificFeatures: false, region: "intl", category: "ai", color: "#D97757" },
+  { id: "gemini", label: "Gemini", homeUrl: "https://gemini.google.com", cookieDomain: ".gemini.google.com", museSpecificFeatures: false, region: "intl", category: "ai", color: "#4285F4" },
+  { id: "grok", label: "Grok", homeUrl: "https://grok.com", cookieDomain: ".grok.com", museSpecificFeatures: false, region: "intl", category: "ai", color: "#111111" },
+  { id: "perplexity", label: "Perplexity", homeUrl: "https://www.perplexity.ai", cookieDomain: ".perplexity.ai", museSpecificFeatures: false, region: "intl", category: "ai", color: "#20808D" },
+  { id: "copilot", label: "Copilot", homeUrl: "https://copilot.microsoft.com", cookieDomain: ".copilot.microsoft.com", museSpecificFeatures: false, region: "intl", category: "ai", color: "#7B5EA7" },
+  { id: "poe", label: "Poe", homeUrl: "https://poe.com", cookieDomain: ".poe.com", museSpecificFeatures: false, region: "intl", category: "ai", color: "#5B5BD6" },
+  { id: "metaai", label: "Meta AI", homeUrl: "https://www.meta.ai", cookieDomain: ".meta.ai", museSpecificFeatures: false, region: "intl", category: "ai", color: "#0082FB" },
+  { id: "deepseek", label: "DeepSeek", homeUrl: "https://chat.deepseek.com", cookieDomain: ".chat.deepseek.com", museSpecificFeatures: false, region: "cn", category: "ai", color: "#4D6BFE" },
+  { id: "doubao", label: "\u8C46\u5305", homeUrl: "https://www.doubao.com", cookieDomain: ".doubao.com", museSpecificFeatures: false, region: "cn", category: "ai", color: "#3B6FF6" },
+  { id: "kimi", label: "Kimi", homeUrl: "https://kimi.moonshot.cn", cookieDomain: ".kimi.moonshot.cn", museSpecificFeatures: false, region: "cn", category: "ai", color: "#16161A" },
+  { id: "qianwen", label: "\u901A\u4E49\u5343\u95EE", homeUrl: "https://www.qianwen.com", cookieDomain: ".qianwen.com", museSpecificFeatures: false, region: "cn", category: "ai", color: "#615CED" },
+  { id: "wenxin", label: "\u6587\u5FC3\u4E00\u8A00", homeUrl: "https://yiyan.baidu.com", cookieDomain: ".yiyan.baidu.com", museSpecificFeatures: false, region: "cn", category: "ai", color: "#315EFB" },
+  { id: "chatglm", label: "\u667A\u8C31\u6E05\u8A00", homeUrl: "https://chatglm.cn", cookieDomain: ".chatglm.cn", museSpecificFeatures: false, region: "cn", category: "ai", color: "#3859FF" },
+  { id: "yuanbao", label: "\u817E\u8BAF\u5143\u5B9D", homeUrl: "https://yuanbao.tencent.com", cookieDomain: ".yuanbao.tencent.com", museSpecificFeatures: false, region: "cn", category: "ai", color: "#00B578" },
+  { id: "xinghuo", label: "\u8BAF\u98DE\u661F\u706B", homeUrl: "https://xinghuo.xfyun.cn", cookieDomain: ".xinghuo.xfyun.cn", museSpecificFeatures: false, region: "cn", category: "ai", color: "#E60012" },
+  { id: "hailuo", label: "\u6D77\u87BA MiniMax", homeUrl: "https://hailuoai.com", cookieDomain: ".hailuoai.com", museSpecificFeatures: false, region: "cn", category: "ai", color: "#FF5C38" },
+  { id: "stepfun", label: "\u8DC3\u95EE StepFun", homeUrl: "https://chat.stepfun.com", cookieDomain: ".chat.stepfun.com", museSpecificFeatures: false, region: "cn", category: "ai", color: "#6C3CE9" },
+  { id: "tiktok", label: "TikTok", homeUrl: "https://www.tiktok.com", cookieDomain: ".tiktok.com", museSpecificFeatures: false, region: "intl", category: "social", color: "#FE2C55" },
+  { id: "whatsapp", label: "WhatsApp", homeUrl: "https://web.whatsapp.com", cookieDomain: ".whatsapp.com", museSpecificFeatures: false, region: "intl", category: "social", hostAliases: ["whatsapp.com"], color: "#25D366" },
+  { id: "telegram", label: "Telegram", homeUrl: "https://web.telegram.org", cookieDomain: ".telegram.org", museSpecificFeatures: false, region: "intl", category: "social", hostAliases: ["telegram.org", "t.me"], color: "#229ED9" },
+  { id: "instagram", label: "Instagram", homeUrl: "https://www.instagram.com", cookieDomain: ".instagram.com", museSpecificFeatures: false, region: "intl", category: "social", color: "#E1306C" },
+  { id: "facebook", label: "Facebook", homeUrl: "https://www.facebook.com", cookieDomain: ".facebook.com", museSpecificFeatures: false, region: "intl", category: "social", hostAliases: ["facebook.com", "fb.com"], color: "#1877F2" },
+  { id: "x", label: "X", homeUrl: "https://x.com", cookieDomain: ".x.com", museSpecificFeatures: false, region: "intl", category: "social", hostAliases: ["twitter.com"], color: "#000000" },
+  { id: "custom", label: "\u81EA\u5B9A\u4E49\u7AD9\u70B9", homeUrl: "https://example.com", cookieDomain: "", museSpecificFeatures: false, region: "custom", category: "custom", color: "#1677FF" }
 ];
 var PLATFORM_LABEL = {
   muse: "Muse",
@@ -99,6 +111,12 @@ var PLATFORM_LABEL = {
   xinghuo: "\u8BAF\u98DE\u661F\u706B",
   hailuo: "\u6D77\u87BA MiniMax",
   stepfun: "\u8DC3\u95EE StepFun",
+  tiktok: "TikTok",
+  whatsapp: "WhatsApp",
+  telegram: "Telegram",
+  instagram: "Instagram",
+  facebook: "Facebook",
+  x: "X",
   custom: "\u81EA\u5B9A\u4E49\u7AD9\u70B9"
 };
 function platformDefinition(id) {
@@ -112,13 +130,18 @@ function accountPlatform(account) {
     const host = new URL(account.url).hostname.toLowerCase();
     for (const def of PLATFORM_REGISTRY) {
       if (def.id === "custom") continue;
-      const home = new URL(def.homeUrl).hostname.toLowerCase().replace(/^www\./, "");
-      if (host === home || host.endsWith("." + home)) return def.id;
+      const domains = [
+        new URL(def.homeUrl).hostname.toLowerCase().replace(/^www\./, ""),
+        def.cookieDomain.replace(/^\./, "").toLowerCase(),
+        ...def.hostAliases ?? []
+      ].filter(Boolean);
+      if (domains.some((d) => host === d || host.endsWith("." + d))) return def.id;
     }
   } catch {
   }
   return "muse";
 }
+var SOCIAL_PLATFORM_IDS = PLATFORM_REGISTRY.filter((d) => d.category === "social").map((d) => d.id);
 
 // src/lib/turbopackQuota.ts
 var TURBOPACK_QUOTA_SCRIPT = `
@@ -279,44 +302,59 @@ var TURBOPACK_QUOTA_SCRIPT = `
     };
     // ---- find the subscription action + settings preload modules ----
     const scan = (mods) => {
-      // Exact Turbopack binding shape: the reference factory is
-      // invoked as (0, x.createServerReference)("id", callServer,
-      // ..., "fetchSubscriptionAction") \u2014 note the ")(" between
-      // the helper name and the id, which a plain
-      // createServerReference\\("id" search never matches.
-      const exact = /createServerReference\\)\\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\\)/i;
-      const loose = /createServerReference\\s*\\)\\s*\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
-      const direct = /createServerReference\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
+      // Exact Turbopack binding shape: (0, x.createServerReference)
+      // ("id", callServer, ..., "fetchSubscriptionAction").
+      // Diagnostic no-subs-3241m1p (2026-12-14): runtime captured,
+      // 3241 factories, 1 preload, ZERO modules matched the exact
+      // name \u2014 so the action is renamed, re-exported under another
+      // name, or lives in the not-yet-loaded settings chunk. Scan
+      // every createServerReference binding name and keep any
+      // subscription/quota/billing/settings-shaped one as candidate.
+      const binding = /createServerReference\\s*\\)?\\s*\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']([A-Za-z_$][\\w$]*)["']\\s*\\)/gi;
       const subs = [];
       const preload = [];
+      const names = [];
       let aid = null;
+      let csr = 0;
       for (const mod of mods.values()) {
         const src = srcOf(mod);
         if (!src) continue;
-        if (src.includes('preloadHatchSettingsData')) {
-          // Export-list binding first, then a module whose preload
-          // function async-loads via .A(loaderId), then mere mentions.
+        if (/preloadHatchSettingsData|preload\\w*Settings|HatchSettings/.test(src)) {
           const score = /["']preloadHatchSettingsData["']/.test(src) ? 0
             : src.includes('.A(') ? 1 : 2;
           preload.push({ mod: mod, score: score });
         }
-        if (!src.includes('fetchSubscriptionAction')) continue;
-        const m = src.match(exact) || src.match(loose) || src.match(direct);
-        if (m && !/^(.)\\1+$/.test(m[1])) {
-          subs.push({ mod: mod, score: 0 });
-          if (!aid) aid = m[1];
-        } else if (/["']fetchSubscriptionAction["']/.test(src)) {
-          // Re-export / export-list module: tp.i(id) may still hand
-          // back the real action function.
-          subs.push({ mod: mod, score: 1 });
+        let m;
+        binding.lastIndex = 0;
+        let best = null;
+        while ((m = binding.exec(src)) !== null) {
+          csr += 1;
+          const name = m[2];
+          if (names.length < 8 && !names.includes(name)) names.push(name);
+          if (/^(.)\\1+$/.test(m[1])) continue;
+          const score = name === 'fetchSubscriptionAction' ? 0
+            : /subscription/i.test(name) ? 1
+            : /quota|billing|usage/i.test(name) ? 2
+            : /settings|hatch/i.test(name) ? 3 : -1;
+          if (score >= 0 && (!best || score < best.score)) {
+            best = { score: score, aid: m[1] };
+          }
+        }
+        if (best) {
+          subs.push({ mod: mod, score: best.score });
+          if (!aid || best.score === 0) aid = best.aid;
+        } else if (/["']fetchSubscriptionAction["']/.test(src)
+            || (/percentUsed|quotaStatus/.test(src)
+              && src.includes('createServerReference'))) {
+          subs.push({ mod: mod, score: 4 });
         }
       }
       subs.sort((a, b) => a.score - b.score);
       preload.sort((a, b) => a.score - b.score);
       return {
-        subs: subs.map((s) => s.mod),
-        preload: preload.map((p) => p.mod),
-        aid: aid,
+        subs: subs.map((x) => x.mod),
+        preload: preload.map((x) => x.mod),
+        aid: aid, csr: csr, names: names,
       };
     };
     // ---- capture a Turbopack context (tp.i / tp.A / tp.c) ----
@@ -414,12 +452,16 @@ var TURBOPACK_QUOTA_SCRIPT = `
     };
     const actionFnOf = (ns) => {
       if (!ns) return null;
-      if (typeof ns.fetchSubscriptionAction === 'function') {
-        return ns.fetchSubscriptionAction;
-      }
-      if (ns.default
-          && typeof ns.default.fetchSubscriptionAction === 'function') {
-        return ns.default.fetchSubscriptionAction;
+      const holders = [ns, ns.default];
+      for (const h of holders) {
+        if (!h || typeof h !== 'object') continue;
+        if (typeof h.fetchSubscriptionAction === 'function') {
+          return h.fetchSubscriptionAction;
+        }
+        for (const k of Object.keys(h)) {
+          if (/subscription|quota|billing/i.test(k)
+              && typeof h[k] === 'function') return h[k];
+        }
       }
       return null;
     };
@@ -448,13 +490,21 @@ var TURBOPACK_QUOTA_SCRIPT = `
     const tryPreload = async (tp, mod) => {
       let called = false;
       const callPreload = async (ns) => {
-        const fn = ns
-          && (typeof ns.preloadHatchSettingsData === 'function'
-            ? ns.preloadHatchSettingsData
-            : ns.default
-              && typeof ns.default.preloadHatchSettingsData === 'function'
-              ? ns.default.preloadHatchSettingsData : null);
-        if (fn) {
+        if (!ns) return;
+        const holders = [ns, ns.default];
+        const fns = [];
+        for (const h of holders) {
+          if (!h || typeof h !== 'object') continue;
+          for (const k of Object.keys(h)) {
+            if (typeof h[k] !== 'function') continue;
+            if (k === 'preloadHatchSettingsData') fns.unshift(h[k]);
+            else if (/preload|hatch|settings/i.test(k)) fns.push(h[k]);
+          }
+        }
+        if (fns.length === 0 && typeof ns.default === 'function') {
+          fns.push(ns.default);
+        }
+        for (const fn of fns.slice(0, 3)) {
           called = true;
           await withTimeout(fn(), TP_TIMEOUT).catch(() => {});
         }
@@ -467,21 +517,149 @@ var TURBOPACK_QUOTA_SCRIPT = `
       if (!called) {
         try { await callPreload(tp.i(mod.id)); } catch (e) {}
       }
-      if (!called && typeof tp.A === 'function') {
+      if (typeof tp.A === 'function') {
         const loaders = Array.from(
-          srcOf(mod).matchAll(/\\.A\\((\\d+)\\)/g)).slice(0, 4);
+          srcOf(mod).matchAll(/.A((d+))/g)).slice(0, 6);
         for (const m of loaders) {
           try {
-            await withTimeout(tp.A(Number(m[1])), TP_TIMEOUT);
+            const ns = await withTimeout(tp.A(Number(m[1])), TP_TIMEOUT);
             called = true;
+            await callPreload(ns);
           } catch (e) {}
         }
       }
       return called;
     };
+
+    // Subscription action in an unloaded lazy chunk (diag
+    // invoke-empty-3170m1p-csr7-preY-updateUserPreferencesAction,...:
+    // preload ran, only hatch actions registered). Fetch the Next
+    // chunk manifests, scan unloaded chunk JS for the subscription
+    // binding, inject matching chunks so their factories register
+    // in ctx.M, then rescan. Also extract the action id from chunk
+    // text for the callServer fallback.
+    let manifestDiag = '';
+    let manifestAid = '';
+    const loadManifestChunks = async () => {
+      manifestDiag = '-mf0';
+      if (typeof fetch !== 'function' || typeof document === 'undefined'
+          || !document.scripts) return 0;
+      const scriptSrcs = Array.from(document.scripts)
+        .map((el) => el.src || '').filter(Boolean);
+      const loaded = new Set(scriptSrcs);
+      let buildId = window.__NEXT_DATA__ && window.__NEXT_DATA__.buildId;
+      if (!buildId) {
+        for (const src of scriptSrcs) {
+          const m = src.match(/\\/_next\\/static\\/([^/]+)\\/(?:_buildManifest|_ssgManifest)/);
+          if (m) { buildId = m[1]; break; }
+        }
+      }
+      if (!buildId) { manifestDiag = '-mf-nobuild'; return 0; }
+      const base = '/_next/static/' + buildId + '/';
+      const urls = [];
+      const seen = new Set();
+      const collectUrls = (v) => {
+        if (typeof v === 'string') {
+          if (/\\.js(\\?|$)/.test(v) && !seen.has(v)) {
+            seen.add(v); urls.push(v);
+          }
+        } else if (Array.isArray(v)) v.forEach(collectUrls);
+        else if (v && typeof v === 'object') {
+          Object.values(v).forEach(collectUrls);
+        }
+      };
+      for (const name of ['app-build-manifest.json', 'build-manifest.json']) {
+        try {
+          const r = await withTimeout(fetch(base + name,
+            { credentials: 'include' }), TP_TIMEOUT);
+          if (r && r.ok) collectUrls(await r.json().catch(() => null));
+        } catch (e) {}
+        if (urls.length) break;
+      }
+      const abs = (u) => u.startsWith('http') ? u
+        : u.startsWith('/') ? u : '/_next/' + u.replace(/^\\.?\\//, '');
+      const candidates = urls.map(abs)
+        .filter((u) => !loaded.has(u)
+          && !/polyfill|framework|main-app|webpack/.test(u))
+        .sort((a, b) => {
+          const score = (u) => /settings|usage|subscription|billing|hatch|account/i
+            .test(u) ? 0 : 1;
+          return score(a) - score(b);
+        }).slice(0, 96);
+      let injected = 0;
+      const binding = /createServerReference\\s*\\)?\\s*\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
+      for (let i = 0; i < candidates.length && injected < 3; i += 8) {
+        const batch = candidates.slice(i, i + 8);
+        const texts = await Promise.all(batch.map(async (u) => {
+          try {
+            const r = await withTimeout(fetch(u,
+              { credentials: 'include' }), TP_TIMEOUT);
+            return r && r.ok ? await r.text() : '';
+          } catch (e) { return ''; }
+        }));
+        for (let j = 0; j < batch.length; j += 1) {
+          const text = texts[j] || '';
+          const hit = text.includes('fetchSubscriptionAction')
+            || (text.includes('percentUsed')
+              && text.includes('createServerReference'));
+          if (!hit) continue;
+          const m = text.match(binding);
+          if (m && !/^(.)\\1+$/.test(m[1])) manifestAid = m[1];
+          await new Promise((resolve) => {
+            try {
+              const el = document.createElement('script');
+              el.src = batch[j];
+              el.async = true;
+              el.onload = el.onerror = () => { el.remove(); resolve(); };
+              setTimeout(resolve, 4000);
+              (document.head || document.documentElement).appendChild(el);
+            } catch (e) { resolve(); }
+          });
+          injected += 1;
+        }
+      }
+      manifestDiag = '-mf' + candidates.length + '-inj' + injected
+        + (manifestAid ? '-aid' : '');
+      return injected;
+    };
+    // Last resort: nudge the settings UI so Next lazy-loads its
+    // chunk. Prefer link prefetch (hover/focus, no navigation);
+    // only click a settings/usage button if no link exists, then
+    // Escape to close whatever opened.
+    let uiDiag = '';
+    const triggerSettingsUi = async () => {
+      uiDiag = '-ui0';
+      if (typeof document === 'undefined'
+          || typeof document.querySelectorAll !== 'function') return false;
+      try {
+        const links = Array.from(document.querySelectorAll(
+          'a[href*="settings" i],a[href*="usage" i],a[href*="billing" i]'));
+        if (links.length) {
+          for (const a of links.slice(0, 3)) {
+            a.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            if (typeof a.focus === 'function') a.focus();
+          }
+          uiDiag = '-ui-prefetch';
+          await new Promise((r) => setTimeout(r, 800));
+          return true;
+        }
+        const els = Array.from(document.querySelectorAll(
+          'button,[role="button"],[aria-label]'));
+        const target = els.find((el) => /settings|\u8BBE\u7F6E|usage|\u7528\u91CF|subscription|\u8BA2\u9605/i
+          .test((el.getAttribute && (el.getAttribute('aria-label') || ''))
+            + ' ' + (el.textContent || '')));
+        if (!target || typeof target.click !== 'function') return false;
+        target.click();
+        uiDiag = '-ui-click';
+        await new Promise((r) => setTimeout(r, 1000));
+        document.dispatchEvent(new KeyboardEvent('keydown',
+          { key: 'Escape', bubbles: true }));
+        return true;
+      } catch (e) { return false; }
+    };
     // Last in-page resort: Next's own callServer from the module
     // cache (tp.c), which attaches the router state a raw POST lacks.
-    const tryCallServer = async (tp, aid) => {
+    const tryCallServer = async (tp, aid, mods) => {
       if (!aid || !tp.c || typeof tp.c !== 'object') return '';
       const seen = new Set();
       let attempts = 0;
@@ -504,6 +682,33 @@ var TURBOPACK_QUOTA_SCRIPT = `
             const text = serialize(result);
             if (text && hasSignal(text)) return text;
           } catch (e) {}
+        }
+      }
+      // tp.c is often empty in prod: instantiate modules whose
+      // factory mentions callServer and search their exports.
+      if (mods) {
+        let tried = 0;
+        for (const mod of mods.values()) {
+          if (tried >= 5) break;
+          const src = srcOf(mod);
+          if (!src || !src.includes('callServer')
+              || !src.includes('createServerReference')) continue;
+          tried += 1;
+          let ns = null;
+          try { ns = tp.i(mod.id); } catch (e) { continue; }
+          const holders = [ns, ns && ns.default];
+          for (const holder of holders) {
+            if (!holder || typeof holder.callServer !== 'function'
+                || seen.has(holder.callServer)) continue;
+            seen.add(holder.callServer);
+            try {
+              const result = await withTimeout(
+                holder.callServer(aid, [{ includeAgreement: true }]),
+                TP_TIMEOUT);
+              const text = serialize(result);
+              if (text && hasSignal(text)) return text;
+            } catch (e) {}
+          }
         }
       }
       return '';
@@ -538,20 +743,64 @@ var TURBOPACK_QUOTA_SCRIPT = `
       }
       // Action module not registered yet (settings chunk lazy):
       // preload, rescan the newly pushed chunks, retry.
+      let preloadCalled = false;
       for (const pre of found.preload.slice(0, 3)) {
-        await tryPreload(tp, pre).catch(() => false);
+        if (await tryPreload(tp, pre).catch(() => false)) {
+          preloadCalled = true;
+        }
+        // Chunk registration is async: poll-rescan up to ~600ms
+        // until the subscription module lands in ctx.M.
+        let rescanned = scan(collect(tp));
+        for (let i = 0; i < 6 && rescanned.subs.length === 0; i += 1) {
+          await new Promise((r) => setTimeout(r, 100));
+          mods = collect(tp);
+          rescanned = scan(mods);
+        }
         mods = collect(tp);
-        const rescanned = scan(mods);
         if (rescanned.aid) found.aid = rescanned.aid;
         found.subs = rescanned.subs;
         found.preload = rescanned.preload;
+        found.csr = rescanned.csr;
+        found.names = rescanned.names;
         text = await attemptSubs();
         if (text) {
           return { text: text, actionId: found.aid || knownActionId || '',
             via: 'turbopack-preload' };
         }
       }
-      text = await tryCallServer(tp, found.aid || knownActionId);
+      // Still nothing: subscription chunk never loaded. Pull it
+      // via the build manifest, then via settings UI prefetch.
+      if (!text) {
+        await loadManifestChunks().catch(() => 0);
+        mods = collect(tp);
+        const rescanned = scan(mods);
+        if (rescanned.aid) found.aid = rescanned.aid;
+        found.subs = rescanned.subs;
+        found.csr = rescanned.csr;
+        found.names = rescanned.names;
+        text = await attemptSubs();
+        if (text) {
+          return { text: text,
+            actionId: found.aid || manifestAid || knownActionId || '',
+            via: 'turbopack-manifest' };
+        }
+      }
+      if (!text && await triggerSettingsUi().catch(() => false)) {
+        mods = collect(tp);
+        const rescanned = scan(mods);
+        if (rescanned.aid) found.aid = rescanned.aid;
+        found.subs = rescanned.subs;
+        found.csr = rescanned.csr;
+        found.names = rescanned.names;
+        text = await attemptSubs();
+        if (text) {
+          return { text: text,
+            actionId: found.aid || manifestAid || knownActionId || '',
+            via: 'turbopack-settings-ui' };
+        }
+      }
+      text = await tryCallServer(tp,
+        found.aid || manifestAid || knownActionId, mods);
       if (text) {
         return { text: text, actionId: found.aid || knownActionId || '',
           via: 'callServer' };
@@ -561,7 +810,12 @@ var TURBOPACK_QUOTA_SCRIPT = `
           actionId: found.aid || knownActionId || '', via: 'turbopack' };
       }
       return fail((found.subs.length ? 'invoke-empty' : 'no-subs')
-        + '-' + mods.size + 'm' + found.preload.length + 'p');
+        + '-' + mods.size + 'm' + found.preload.length + 'p'
+        + '-csr' + (found.csr || 0)
+        + '-pre' + (preloadCalled ? 'Y' : 'N')
+        + manifestDiag + uiDiag
+        + (found.names && found.names.length
+          ? '-' + found.names.slice(0, 4).join(',') : ''));
     } catch (e) {
       return fail('error');
     }
@@ -1353,6 +1607,23 @@ function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
       }
     },
     {
+      label: "\u4FEE\u590D\u6B64\u8D26\u53F7\uFF08\u6E05\u7F13\u5B58\u5206\u533A\uFF09\u2026",
+      click: async () => {
+        const res = await import_electron.dialog.showMessageBox(mainWindow2, {
+          type: "warning",
+          buttons: ["\u53D6\u6D88", "\u786E\u8BA4\u4FEE\u590D"],
+          defaultId: 0,
+          cancelId: 0,
+          title: "\u4FEE\u590D\u6B64\u8D26\u53F7",
+          message: `\u786E\u5B9A\u8981\u4FEE\u590D\u300C${account.note?.trim() || account.name}\u300D\u5417\uFF1F`,
+          detail: "\u5C06\u5173\u95ED\u6B64\u8D26\u53F7\u7684\u9875\u9762\u4E0E\u72EC\u7ACB\u7A97\u53E3\uFF0C\u6E05\u9664\u5176\u72EC\u7ACB\u5206\u533A\u7684 Cookie\u3001\u672C\u5730\u5B58\u50A8\u4E0E\u5168\u90E8\u7F13\u5B58\u3002\u53EA\u4F1A\u9000\u51FA\u8FD9\u4E00\u4E2A\u8D26\u53F7\uFF0C\u4FEE\u590D\u540E\u9700\u8981\u91CD\u65B0\u767B\u5F55\uFF1B\u5176\u4ED6\u8D26\u53F7\u4E0D\u53D7\u5F71\u54CD\u3002"
+        });
+        if (res.response === 1) {
+          await viewManager2.clearAccountSession(accountId);
+        }
+      }
+    },
+    {
       label: "\u989D\u5EA6\u51B7\u5374\u5012\u8BA1\u65F6",
       submenu: [
         { label: "30 \u5206\u949F\u540E\u63D0\u9192", click: () => setCooldown(30, "30 \u5206\u949F\u51B7\u5374") },
@@ -1406,23 +1677,6 @@ function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
       click: () => viewManager2.openDevTools(accountId)
     },
     { type: "separator" },
-    {
-      label: "\u6E05\u9664\u6B64\u8D26\u53F7\u767B\u5F55\u7F13\u5B58\u2026",
-      click: async () => {
-        const res = await import_electron.dialog.showMessageBox(mainWindow2, {
-          type: "warning",
-          buttons: ["\u53D6\u6D88", "\u786E\u8BA4\u6E05\u9664"],
-          defaultId: 0,
-          cancelId: 0,
-          title: "\u6E05\u9664\u767B\u5F55\u7F13\u5B58",
-          message: `\u786E\u5B9A\u8981\u6E05\u9664\u300C${account.note?.trim() || account.name}\u300D\u7684 Cookie \u4E0E\u672C\u5730\u7F13\u5B58\u5417\uFF1F`,
-          detail: "\u6E05\u9664\u540E\u9700\u8981\u91CD\u65B0\u767B\u5F55\u8BE5\u8D26\u53F7\uFF0C\u4E0D\u5F71\u54CD\u5176\u4ED6\u8D26\u53F7\u3002"
-        });
-        if (res.response === 1) {
-          await viewManager2.clearAccountSession(accountId);
-        }
-      }
-    },
     {
       label: "\u5220\u9664\u8D26\u53F7\u2026",
       click: async () => {
@@ -1624,36 +1878,6 @@ var import_node_util = require("node:util");
 // electron/configCrypto.ts
 var import_node_crypto = __toESM(require("node:crypto"));
 var ENCRYPTED_CONFIG_FORMAT = "musedesk-encrypted-config";
-function encryptConfigJson(plainJson, password) {
-  if (!password || password.length < 8) throw new Error("\u52A0\u5BC6\u5BC6\u7801\u81F3\u5C11 8 \u4F4D");
-  const salt = import_node_crypto.default.randomBytes(16);
-  const iv = import_node_crypto.default.randomBytes(12);
-  const key = import_node_crypto.default.scryptSync(password, salt, 32);
-  const cipher = import_node_crypto.default.createCipheriv("aes-256-gcm", key, iv);
-  const data = Buffer.concat([cipher.update(plainJson, "utf-8"), cipher.final()]);
-  return JSON.stringify({
-    format: ENCRYPTED_CONFIG_FORMAT,
-    version: 1,
-    kdf: "scrypt",
-    cipher: "aes-256-gcm",
-    salt: salt.toString("base64"),
-    iv: iv.toString("base64"),
-    tag: cipher.getAuthTag().toString("base64"),
-    data: data.toString("base64")
-  }, null, 2);
-}
-function decryptConfigJson(envelopeJson, password) {
-  const parsed = JSON.parse(envelopeJson);
-  if (parsed.format !== ENCRYPTED_CONFIG_FORMAT) throw new Error("\u4E0D\u662F AI Pro\u52A0\u5BC6\u914D\u7F6E\u6587\u4EF6");
-  if (!password) throw new Error("\u8BF7\u8F93\u5165\u52A0\u5BC6\u5907\u4EFD\u5BC6\u7801");
-  const key = import_node_crypto.default.scryptSync(password, Buffer.from(parsed.salt, "base64"), 32);
-  const decipher = import_node_crypto.default.createDecipheriv("aes-256-gcm", key, Buffer.from(parsed.iv, "base64"));
-  decipher.setAuthTag(Buffer.from(parsed.tag, "base64"));
-  return Buffer.concat([
-    decipher.update(Buffer.from(parsed.data, "base64")),
-    decipher.final()
-  ]).toString("utf-8");
-}
 var SYNC_FORMAT = "mh-encrypted-backup";
 function isSyncEnvelope(jsonText) {
   try {
@@ -2932,6 +3156,31 @@ function shouldApplySession(localUpdatedAt, remoteUpdatedAt) {
   if (remoteUpdatedAt <= 0) return false;
   return localUpdatedAt <= 0 || remoteUpdatedAt > localUpdatedAt;
 }
+function shouldCollectSyncSession(input) {
+  if (input.force) return true;
+  return input.masterEnabled && input.optedIn;
+}
+function shouldApplySyncSession(input) {
+  if (input.force) return true;
+  if (!input.masterEnabled || !input.optedIn) return false;
+  return shouldApplySession(input.localUpdatedAt, input.remoteUpdatedAt);
+}
+function tryParseSyncPayload(jsonText) {
+  let raw;
+  try {
+    raw = JSON.parse(jsonText);
+  } catch {
+    return null;
+  }
+  if (!isObj(raw) || raw.syncVersion !== 1 || !Array.isArray(raw.accounts)) {
+    return null;
+  }
+  try {
+    return parseSyncPayload(jsonText);
+  } catch {
+    return null;
+  }
+}
 function mergeSyncSessions(local, remote) {
   const byId = /* @__PURE__ */ new Map();
   for (const s of remote) byId.set(s.accountId, s);
@@ -3081,8 +3330,8 @@ function normalizeNasAddress(input) {
   }
   if (!url.hostname || url.username || url.password) return "";
   if (!url.port) url.port = "18787";
-  const path5 = url.pathname.replace(/\/+$/, "");
-  if (path5 && !/^\/(sync|health|sync\/meta)$/i.test(path5)) return "";
+  const path7 = url.pathname.replace(/\/+$/, "");
+  if (path7 && !/^\/(sync|health|sync\/meta)$/i.test(path7)) return "";
   return `${url.protocol}//${url.host}`;
 }
 function friendlySyncError(input) {
@@ -3332,14 +3581,14 @@ function parseCookies(text, allowedDomains, fallbackHost) {
         }
         const parts = body.split("	");
         if (parts.length < 7) return null;
-        const [domain, , path5, secure, expiry, name, ...rest] = parts;
+        const [domain, , path7, secure, expiry, name, ...rest] = parts;
         const expNum = Number(expiry);
         return normalizeCookie(
           {
             name,
             value: rest.join("	"),
             domain,
-            path: path5,
+            path: path7,
             secure: /^true$/i.test(secure),
             httpOnly,
             expirationDate: expNum > 0 ? expNum : void 0
@@ -5272,11 +5521,802 @@ var UpdateService = class {
   }
 };
 
-// electron/viewManager.ts
-var import_electron8 = require("electron");
+// electron/browserBridge.ts
 var import_node_crypto6 = __toESM(require("node:crypto"));
 var import_node_fs3 = __toESM(require("node:fs"));
+var import_node_http = __toESM(require("node:http"));
 var import_node_path3 = __toESM(require("node:path"));
+var identityCodec = {
+  available: false,
+  encrypt: (plain) => `plain:${Buffer.from(plain, "utf-8").toString("base64")}`,
+  decrypt: (stored) => {
+    if (!stored.startsWith("plain:")) return null;
+    try {
+      return Buffer.from(stored.slice(6), "base64").toString("utf-8");
+    } catch {
+      return null;
+    }
+  }
+};
+var DEFAULT_BRIDGE_PORT = 18791;
+var MAX_CLIENTS = 8;
+var MAX_FRAME_BYTES = 1024 * 1024;
+var AUTH_TIMEOUT_MS = 5e3;
+function validateBridgePort(raw) {
+  const port = typeof raw === "string" ? Number(raw.trim()) : Number(raw);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+  return port;
+}
+function generatePairingKey() {
+  return import_node_crypto6.default.randomBytes(24).toString("hex");
+}
+function constantTimeEq(a, b) {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ab.length !== bb.length || ab.length === 0) return false;
+  return import_node_crypto6.default.timingSafeEqual(ab, bb);
+}
+function validateExtensionOrigin(origin) {
+  if (!origin) return false;
+  const m = /^(chrome-extension|edge-extension):\/\/([a-z0-9_-]+)\/?$/i.exec(
+    origin.trim()
+  );
+  return Boolean(m);
+}
+function encodeTextFrame(text) {
+  const payload = Buffer.from(text, "utf-8");
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.from([129, len]);
+  } else if (len <= 65535) {
+    header = Buffer.alloc(4);
+    header[0] = 129;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 129;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+function encodeControlFrame(opcode, payload) {
+  const len = Math.min(payload.length, 125);
+  return Buffer.concat([
+    Buffer.from([128 | opcode, len]),
+    payload.subarray(0, len)
+  ]);
+}
+var BrowserBridge = class {
+  configPath;
+  userDataDir;
+  codec;
+  listAccounts;
+  config;
+  server = null;
+  clients = /* @__PURE__ */ new Set();
+  lastError = null;
+  queue = Promise.resolve();
+  constructor(userDataDir, codec, listAccounts) {
+    this.userDataDir = userDataDir;
+    this.configPath = import_node_path3.default.join(userDataDir, "browser-bridge.json");
+    this.codec = codec;
+    this.listAccounts = listAccounts;
+    this.config = this.load();
+  }
+  load() {
+    const fallback = {
+      enabled: false,
+      port: DEFAULT_BRIDGE_PORT,
+      pairingKeyEnc: "",
+      extensionDir: null
+    };
+    try {
+      const parsed = JSON.parse(
+        import_node_fs3.default.readFileSync(this.configPath, "utf-8")
+      );
+      return {
+        enabled: parsed.enabled === true,
+        port: validateBridgePort(parsed.port) ?? DEFAULT_BRIDGE_PORT,
+        pairingKeyEnc: typeof parsed.pairingKeyEnc === "string" ? parsed.pairingKeyEnc : "",
+        extensionDir: typeof parsed.extensionDir === "string" && parsed.extensionDir ? parsed.extensionDir : null
+      };
+    } catch {
+      return fallback;
+    }
+  }
+  persist() {
+    import_node_fs3.default.mkdirSync(this.userDataDir, { recursive: true });
+    const tmp = `${this.configPath}.tmp`;
+    import_node_fs3.default.writeFileSync(tmp, JSON.stringify(this.config, null, 2), {
+      encoding: "utf-8",
+      mode: 384
+    });
+    import_node_fs3.default.renameSync(tmp, this.configPath);
+    try {
+      import_node_fs3.default.chmodSync(this.configPath, 384);
+    } catch {
+    }
+  }
+  pairingKey() {
+    if (!this.config.pairingKeyEnc) return "";
+    return this.codec.decrypt(this.config.pairingKeyEnc) ?? "";
+  }
+  status() {
+    const key = this.pairingKey();
+    return {
+      enabled: this.config.enabled,
+      running: this.server !== null,
+      port: this.config.port,
+      pairingKey: key,
+      hasPairingKey: key.length > 0,
+      connectedClients: [...this.clients].filter((c) => c.authed).length,
+      extensionDir: this.config.extensionDir,
+      lastError: this.lastError,
+      keyStorage: this.codec.available ? "safeStorage" : "local-file"
+    };
+  }
+  /** Serialize start/stop/restart so rapid toggles cannot race binds. */
+  enqueue(task) {
+    this.queue = this.queue.then(task, task);
+    return this.queue;
+  }
+  async startIfEnabled() {
+    if (this.config.enabled) {
+      await this.enqueue(async () => {
+        await this.stopServer();
+        await this.startServer();
+      });
+    }
+    return this.status();
+  }
+  async update(patch) {
+    if (patch.port !== void 0) {
+      const port = validateBridgePort(patch.port);
+      if (port === null) {
+        return {
+          ok: false,
+          error: "\u7AEF\u53E3\u9700\u4E3A 1024\u201365535 \u7684\u6574\u6570",
+          status: this.status()
+        };
+      }
+      this.config.port = port;
+    }
+    if (patch.enabled !== void 0) this.config.enabled = patch.enabled;
+    if (this.config.enabled && !this.pairingKey()) {
+      this.config.pairingKeyEnc = this.codec.encrypt(generatePairingKey());
+    }
+    this.persist();
+    await this.enqueue(async () => {
+      await this.stopServer();
+      if (this.config.enabled) await this.startServer();
+      else this.lastError = null;
+    });
+    const status = this.status();
+    return status.enabled && !status.running ? { ok: false, error: status.lastError ?? "\u6865\u63A5\u670D\u52A1\u542F\u52A8\u5931\u8D25", status } : { ok: true, status };
+  }
+  /** Generate a key if none exists yet (the “生成配对密钥” button). */
+  ensurePairingKey() {
+    if (!this.pairingKey()) {
+      this.config.pairingKeyEnc = this.codec.encrypt(generatePairingKey());
+      this.persist();
+    }
+    return this.status();
+  }
+  /** Reset: new key, every paired client is disconnected immediately. */
+  async regeneratePairingKey() {
+    this.config.pairingKeyEnc = this.codec.encrypt(generatePairingKey());
+    this.persist();
+    for (const client of [...this.clients]) this.dropClient(client, true);
+    return this.status();
+  }
+  async dispose() {
+    await this.enqueue(() => this.stopServer());
+  }
+  startServer() {
+    return new Promise((resolve) => {
+      const server = import_node_http.default.createServer((req, res) => {
+        const origin = req.headers.origin;
+        if (validateExtensionOrigin(origin)) {
+          res.setHeader("Access-Control-Allow-Origin", origin);
+        }
+        if ((req.method === "GET" || req.method === "HEAD") && req.url === "/health") {
+          const body = JSON.stringify({
+            ok: true,
+            service: "ai-pro-browser-bridge",
+            version: 1,
+            connectedClients: [...this.clients].filter((c) => c.authed).length
+          });
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(req.method === "HEAD" ? void 0 : body);
+          return;
+        }
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "not found" }));
+      });
+      server.on("upgrade", (req, socket) => this.handleUpgrade(req, socket));
+      server.once("error", (err) => {
+        this.lastError = err.code === "EADDRINUSE" ? `\u7AEF\u53E3 ${this.config.port} \u5DF2\u88AB\u5360\u7528\uFF0C\u8BF7\u6362\u4E00\u4E2A\u7AEF\u53E3` : `\u7ED1\u5B9A 127.0.0.1:${this.config.port} \u5931\u8D25\uFF1A${err.message}`;
+        if (this.server === server) this.server = null;
+        resolve();
+      });
+      server.listen(this.config.port, "127.0.0.1", () => {
+        this.server = server;
+        this.lastError = null;
+        resolve();
+      });
+    });
+  }
+  stopServer() {
+    for (const client of [...this.clients]) this.dropClient(client, true);
+    const server = this.server;
+    this.server = null;
+    if (!server) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, 800);
+      timer.unref?.();
+      server.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+  handleUpgrade(req, socket) {
+    const reject2 = (code, text) => {
+      socket.write(
+        `HTTP/1.1 ${code} ${text}\r
+Connection: close\r
+Content-Length: 0\r
+\r
+`
+      );
+      socket.destroy();
+    };
+    if (!validateExtensionOrigin(req.headers.origin)) {
+      reject2(403, "Forbidden");
+      return;
+    }
+    const key = req.headers["sec-websocket-key"];
+    if (typeof key !== "string" || !key) {
+      reject2(400, "Bad Request");
+      return;
+    }
+    if (this.clients.size >= MAX_CLIENTS) {
+      reject2(503, "Too Many Clients");
+      return;
+    }
+    const accept = import_node_crypto6.default.createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r
+Upgrade: websocket\r
+Connection: Upgrade\r
+Sec-WebSocket-Accept: ${accept}\r
+\r
+`
+    );
+    const client = {
+      socket,
+      buffer: Buffer.alloc(0),
+      fragments: [],
+      authed: false,
+      authTimer: setTimeout(() => {
+        this.sendJson(client, { type: "auth_error", error: "\u914D\u5BF9\u8D85\u65F6" });
+        this.dropClient(client, true);
+      }, AUTH_TIMEOUT_MS)
+    };
+    client.authTimer?.unref?.();
+    this.clients.add(client);
+    socket.on("data", (chunk) => this.onData(client, chunk));
+    socket.on("close", () => this.dropClient(client, false));
+    socket.on("error", () => this.dropClient(client, false));
+  }
+  dropClient(client, destroy) {
+    if (client.authTimer) clearTimeout(client.authTimer);
+    this.clients.delete(client);
+    if (destroy) client.socket.destroy();
+  }
+  sendJson(client, value) {
+    if (!client.socket.destroyed) {
+      client.socket.write(encodeTextFrame(JSON.stringify(value)));
+    }
+  }
+  onData(client, chunk) {
+    client.buffer = Buffer.concat([client.buffer, chunk]);
+    for (; ; ) {
+      const frame = this.parseFrame(client);
+      if (!frame) return;
+      if (frame === "error") {
+        this.dropClient(client, true);
+        return;
+      }
+      this.onFrame(client, frame.opcode, frame.payload);
+      if (!this.clients.has(client)) return;
+    }
+  }
+  parseFrame(client) {
+    const buf = client.buffer;
+    if (buf.length < 2) return null;
+    const fin = (buf[0] & 128) !== 0;
+    const opcode = buf[0] & 15;
+    const masked = (buf[1] & 128) !== 0;
+    let len = buf[1] & 127;
+    let offset = 2;
+    if (len === 126) {
+      if (buf.length < offset + 2) return null;
+      len = buf.readUInt16BE(offset);
+      offset += 2;
+    } else if (len === 127) {
+      if (buf.length < offset + 8) return null;
+      const big = buf.readBigUInt64BE(offset);
+      if (big > BigInt(MAX_FRAME_BYTES)) return "error";
+      len = Number(big);
+      offset += 8;
+    }
+    if (len > MAX_FRAME_BYTES) return "error";
+    if (!masked) return "error";
+    if (buf.length < offset + 4 + len) return null;
+    const mask = buf.subarray(offset, offset + 4);
+    const payload = Buffer.from(buf.subarray(offset + 4, offset + 4 + len));
+    for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+    client.buffer = buf.subarray(offset + 4 + len);
+    if (!fin && (opcode === 1 || opcode === 2 || opcode === 0)) {
+      client.fragments.push(payload);
+      return { opcode: -1, payload: Buffer.alloc(0) };
+    }
+    if (opcode === 0) {
+      const whole = Buffer.concat([...client.fragments, payload]);
+      client.fragments = [];
+      return { opcode: 1, payload: whole };
+    }
+    return { opcode, payload };
+  }
+  onFrame(client, opcode, payload) {
+    if (opcode === -1) return;
+    if (opcode === 8) {
+      client.socket.write(encodeControlFrame(8, Buffer.alloc(0)));
+      this.dropClient(client, true);
+      return;
+    }
+    if (opcode === 9) {
+      client.socket.write(encodeControlFrame(10, payload));
+      return;
+    }
+    if (opcode !== 1) return;
+    let msg;
+    try {
+      msg = JSON.parse(payload.toString("utf-8"));
+    } catch {
+      return;
+    }
+    if (!client.authed) {
+      const expected = this.pairingKey();
+      const token = typeof msg.token === "string" ? msg.token.trim() : "";
+      if (msg.type !== "auth" || !expected || !constantTimeEq(token, expected)) {
+        this.sendJson(client, {
+          type: "auth_error",
+          error: "\u914D\u5BF9\u5BC6\u94A5\u65E0\u6548\u6216\u5DF2\u91CD\u7F6E\uFF0C\u8BF7\u5728\u6269\u5C55\u9009\u9879\u9875\u91CD\u65B0\u586B\u5165"
+        });
+        this.dropClient(client, true);
+        return;
+      }
+      client.authed = true;
+      if (client.authTimer) clearTimeout(client.authTimer);
+      this.sendJson(client, {
+        type: "auth_ok",
+        accounts: this.listAccounts(),
+        bridgeVersion: 1
+      });
+      return;
+    }
+    switch (msg.type) {
+      case "ping":
+        this.sendJson(client, { type: "pong" });
+        break;
+      case "list_accounts":
+        this.sendJson(client, {
+          type: "accounts_list",
+          accounts: this.listAccounts()
+        });
+        break;
+      default:
+        this.sendJson(client, {
+          type: "error",
+          requestType: typeof msg.type === "string" ? msg.type : null,
+          error: "\u8BE5\u80FD\u529B\u5C1A\u672A\u63A5\u5165\u684C\u9762\u7AEF\uFF08\u5F53\u524D\u4EC5\u652F\u6301\u914D\u5BF9\u3001\u5FC3\u8DF3\u4E0E\u8D26\u53F7\u5217\u8868\uFF09"
+        });
+    }
+  }
+  /**
+   * Write the loadable companion extension into userData. The pairing
+   * key is deliberately NOT embedded — the user pastes it into the
+   * extension options page, so copying the folder leaks nothing.
+   */
+  prepareExtensionDir() {
+    const root = import_node_path3.default.join(this.userDataDir, "browser-extension");
+    try {
+      import_node_fs3.default.mkdirSync(root, { recursive: true });
+      for (const [name, content] of Object.entries(extensionFiles(this.config.port))) {
+        import_node_fs3.default.writeFileSync(import_node_path3.default.join(root, name), content, "utf-8");
+      }
+      this.config.extensionDir = root;
+      this.persist();
+      return { ok: true, status: this.status() };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "\u51C6\u5907\u6269\u5C55\u76EE\u5F55\u5931\u8D25",
+        status: this.status()
+      };
+    }
+  }
+};
+function extensionFiles(defaultPort) {
+  const manifest = {
+    manifest_version: 3,
+    name: "AI Pro \u6D4F\u89C8\u5668\u4F34\u4FA3",
+    version: "0.1.0",
+    description: "\u4E0E\u672C\u673A AI Pro \u684C\u9762\u7AEF\u914D\u5BF9\uFF08127.0.0.1 \u672C\u5730\u6865\u63A5\uFF09",
+    permissions: ["storage", "alarms"],
+    host_permissions: ["http://127.0.0.1/*"],
+    background: { service_worker: "background.js" },
+    action: { default_popup: "popup.html", default_title: "AI Pro \u6D4F\u89C8\u5668\u4F34\u4FA3" },
+    options_page: "options.html"
+  };
+  const background = [
+    "'use strict';",
+    "let ws = null;",
+    "let state = 'disconnected';",
+    "let pingTimer = null;",
+    "function setState(next) {",
+    "  state = next;",
+    "  chrome.action.setBadgeText({ text: next === 'paired' ? 'OK' : '' });",
+    "  chrome.action.setBadgeBackgroundColor({ color: '#2563eb' });",
+    "}",
+    "async function connect() {",
+    "  const cfg = await chrome.storage.local.get({ port: " + defaultPort + ", key: '' });",
+    "  if (!cfg.key) { setState('no-key'); return; }",
+    "  if (ws) { try { ws.close(); } catch (e) {} ws = null; }",
+    "  setState('connecting');",
+    "  ws = new WebSocket('ws://127.0.0.1:' + cfg.port + '/bridge');",
+    "  ws.onopen = function () {",
+    "    ws.send(JSON.stringify({ type: 'auth', token: cfg.key }));",
+    "  };",
+    "  ws.onmessage = function (ev) {",
+    "    let msg = null;",
+    "    try { msg = JSON.parse(ev.data); } catch (e) { return; }",
+    "    if (msg.type === 'auth_ok') {",
+    "      setState('paired');",
+    "      clearInterval(pingTimer);",
+    "      pingTimer = setInterval(function () {",
+    "        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping' }));",
+    "      }, 25000);",
+    "    } else if (msg.type === 'auth_error') { setState('auth-error'); }",
+    "  };",
+    "  ws.onclose = function () { clearInterval(pingTimer); if (state !== 'auth-error') setState('disconnected'); };",
+    "  ws.onerror = function () { setState('disconnected'); };",
+    "}",
+    "chrome.runtime.onInstalled.addListener(connect);",
+    "chrome.runtime.onStartup.addListener(connect);",
+    "chrome.storage.onChanged.addListener(function (changes, area) {",
+    "  if (area === 'local' && (changes.port || changes.key)) connect();",
+    "});",
+    "chrome.alarms.create('aipro-keepalive', { periodInMinutes: 1 });",
+    "chrome.alarms.onAlarm.addListener(function () {",
+    "  if (!ws || ws.readyState > 1) connect();",
+    "});",
+    "chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {",
+    "  if (msg && msg.type === 'reconnect') { connect().then(function () { sendResponse({ state: state }); }); return true; }",
+    "  if (msg && msg.type === 'status') { sendResponse({ state: state }); return false; }",
+    "  return false;",
+    "});",
+    "connect();",
+    ""
+  ].join("\n");
+  const optionsHtml = [
+    '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+    "<title>AI Pro \u6D4F\u89C8\u5668\u4F34\u4FA3\u8BBE\u7F6E</title>",
+    "<style>body{font-family:system-ui,sans-serif;margin:32px;max-width:520px;color:#111}",
+    "label{display:block;margin:16px 0 6px;font-size:14px}",
+    "input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #ccc;border-radius:10px;font-size:14px}",
+    "button{margin-top:20px;padding:10px 22px;border:0;border-radius:999px;background:#2563eb;color:#fff;font-size:14px;cursor:pointer}",
+    "#status{margin-top:14px;font-size:13px;color:#555}</style></head><body>",
+    "<h2>AI Pro \u6D4F\u89C8\u5668\u4F34\u4FA3</h2>",
+    '<p style="font-size:13px;color:#555">\u5728 AI Pro \u684C\u9762\u7AEF\u300C\u8BBE\u7F6E \u2192 \u6269\u5C55\u4E0E\u901A\u9053\u300D\u5F00\u542F\u6D4F\u89C8\u5668\u6865\u63A5\uFF0C',
+    "\u628A\u90A3\u91CC\u7684\u7AEF\u53E3\u4E0E\u914D\u5BF9\u5BC6\u94A5\u586B\u5230\u8FD9\u91CC\u3002\u5BC6\u94A5\u53EA\u4FDD\u5B58\u5728\u672C\u673A\u6D4F\u89C8\u5668\u4E2D\u3002</p>",
+    '<label for="port">\u6865\u63A5\u7AEF\u53E3</label><input id="port" type="number" min="1024" max="65535">',
+    '<label for="key">\u914D\u5BF9\u5BC6\u94A5</label><input id="key" type="password" autocomplete="off">',
+    '<button id="save" type="button">\u4FDD\u5B58\u5E76\u914D\u5BF9</button>',
+    '<div id="status"></div>',
+    '<script src="options.js"></script></body></html>',
+    ""
+  ].join("\n");
+  const optionsJs = [
+    "'use strict';",
+    "const portEl = document.getElementById('port');",
+    "const keyEl = document.getElementById('key');",
+    "const statusEl = document.getElementById('status');",
+    "chrome.storage.local.get({ port: " + defaultPort + ", key: '' }).then(function (cfg) {",
+    "  portEl.value = cfg.port;",
+    "  keyEl.value = cfg.key;",
+    "});",
+    "document.getElementById('save').addEventListener('click', async function () {",
+    "  const port = Number(portEl.value);",
+    "  if (!Number.isInteger(port) || port < 1024 || port > 65535) {",
+    "    statusEl.textContent = '\u7AEF\u53E3\u9700\u4E3A 1024\u201365535 \u7684\u6574\u6570'; return;",
+    "  }",
+    "  await chrome.storage.local.set({ port: port, key: keyEl.value.trim() });",
+    "  statusEl.textContent = '\u5DF2\u4FDD\u5B58\uFF0C\u6B63\u5728\u914D\u5BF9\u2026\uFF08\u56FE\u6807\u51FA\u73B0 OK \u5373\u914D\u5BF9\u6210\u529F\uFF09';",
+    "  chrome.runtime.sendMessage({ type: 'reconnect' });",
+    "});",
+    ""
+  ].join("\n");
+  const popupHtml = [
+    '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+    "<style>body{font-family:system-ui,sans-serif;margin:16px;width:240px;color:#111}",
+    "button{margin-top:12px;padding:8px 16px;border:0;border-radius:999px;background:#2563eb;color:#fff;cursor:pointer}",
+    "#status{font-size:13px;color:#444}</style></head><body>",
+    "<strong>AI Pro \u6D4F\u89C8\u5668\u4F34\u4FA3</strong>",
+    '<div id="status">\u8BFB\u53D6\u72B6\u6001\u4E2D\u2026</div>',
+    '<button id="options" type="button">\u914D\u5BF9\u8BBE\u7F6E</button>',
+    '<script src="popup.js"></script></body></html>',
+    ""
+  ].join("\n");
+  const popupJs = [
+    "'use strict';",
+    "const labels = {",
+    "  paired: '\u5DF2\u4E0E\u684C\u9762\u7AEF\u914D\u5BF9',",
+    "  connecting: '\u6B63\u5728\u8FDE\u63A5\u684C\u9762\u7AEF\u2026',",
+    "  disconnected: '\u672A\u8FDE\u63A5\uFF08\u8BF7\u786E\u8BA4\u684C\u9762\u7AEF\u5DF2\u5F00\u542F\u6865\u63A5\uFF09',",
+    "  'no-key': '\u5C1A\u672A\u586B\u5165\u914D\u5BF9\u5BC6\u94A5',",
+    "  'auth-error': '\u914D\u5BF9\u5BC6\u94A5\u65E0\u6548\uFF0C\u8BF7\u91CD\u65B0\u586B\u5165',",
+    "};",
+    "chrome.runtime.sendMessage({ type: 'status' }).then(function (res) {",
+    "  document.getElementById('status').textContent =",
+    "    labels[res && res.state] || '\u672A\u8FDE\u63A5';",
+    "}).catch(function () {",
+    "  document.getElementById('status').textContent = '\u672A\u8FDE\u63A5';",
+    "});",
+    "document.getElementById('options').addEventListener('click', function () {",
+    "  chrome.runtime.openOptionsPage();",
+    "});",
+    ""
+  ].join("\n");
+  const readme = [
+    "AI Pro \u6D4F\u89C8\u5668\u4F34\u4FA3 \u2014 \u5B89\u88C5\u8BF4\u660E",
+    "",
+    "1. \u5728 Chrome / Edge \u5730\u5740\u680F\u6253\u5F00 chrome://extensions\uFF08Edge \u4E3A edge://extensions\uFF09",
+    "2. \u6253\u5F00\u53F3\u4E0A\u89D2\u300C\u5F00\u53D1\u8005\u6A21\u5F0F\u300D",
+    "3. \u70B9\u300C\u52A0\u8F7D\u5DF2\u89E3\u538B\u7684\u6269\u5C55\u7A0B\u5E8F\u300D\uFF0C\u9009\u62E9\u672C\u6587\u4EF6\u5939",
+    "4. \u6253\u5F00\u6269\u5C55\u7684\u300C\u9009\u9879\u300D\uFF0C\u586B\u5165 AI Pro \u684C\u9762\u7AEF\u300C\u8BBE\u7F6E \u2192 \u6269\u5C55\u4E0E\u901A\u9053\u300D\u91CC\u663E\u793A\u7684\u7AEF\u53E3\u4E0E\u914D\u5BF9\u5BC6\u94A5",
+    "5. \u5DE5\u5177\u680F\u56FE\u6807\u51FA\u73B0 OK \u5373\u914D\u5BF9\u6210\u529F",
+    "",
+    "\u6865\u63A5\u670D\u52A1\u53EA\u76D1\u542C\u672C\u673A 127.0.0.1\uFF0C\u914D\u5BF9\u5BC6\u94A5\u4E0D\u5199\u5728\u672C\u6587\u4EF6\u5939\u5185\u3002",
+    ""
+  ].join("\n");
+  return {
+    "manifest.json": `${JSON.stringify(manifest, null, 2)}
+`,
+    "background.js": background,
+    "options.html": optionsHtml,
+    "options.js": optionsJs,
+    "popup.html": popupHtml,
+    "popup.js": popupJs,
+    "README.txt": readme
+  };
+}
+
+// electron/imChannel.ts
+var import_node_crypto7 = __toESM(require("node:crypto"));
+var import_node_fs4 = __toESM(require("node:fs"));
+var import_node_path4 = __toESM(require("node:path"));
+var MAX_CHANNELS = 20;
+var KIND_LABEL = {
+  "wechat-ilink": "\u5FAE\u4FE1 iLink",
+  "qq-bot": "QQ \u673A\u5668\u4EBA"
+};
+function validateWechatBaseUrl(raw) {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return { ok: true, url: "" };
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "\u5FAE\u4FE1 iLink \u670D\u52A1\u5730\u5740\u683C\u5F0F\u65E0\u6548" };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, error: "\u5FAE\u4FE1 iLink \u670D\u52A1\u5730\u5740\u5FC5\u987B\u4E3A HTTPS" };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "\u5FAE\u4FE1 iLink \u670D\u52A1\u5730\u5740\u4E0D\u80FD\u5305\u542B\u8D26\u53F7\u5BC6\u7801" };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const privateHost = host === "localhost" || host.endsWith(".local") || host === "::1" || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host) || host === "0.0.0.0";
+  if (privateHost) {
+    return { ok: false, error: "\u5FAE\u4FE1 iLink \u670D\u52A1\u5730\u5740\u4E0D\u80FD\u6307\u5411\u672C\u673A\u6216\u5185\u7F51" };
+  }
+  return { ok: true, url: trimmed };
+}
+function missingFields(ch) {
+  const missing = [];
+  if (ch.kind === "wechat-ilink") {
+    if (!ch.wechatBaseUrl) missing.push("iLink \u670D\u52A1\u5730\u5740");
+    if (!ch.wechatBotTokenEnc) missing.push("Bot Token\uFF08\u626B\u7801\u7ED1\u5B9A\u540E\u586B\u5165\uFF09");
+  } else {
+    if (!ch.qqAppId) missing.push("AppID");
+    if (!ch.qqClientSecretEnc) missing.push("ClientSecret");
+  }
+  return missing;
+}
+var ImChannelStore = class {
+  filePath;
+  userDataDir;
+  codec;
+  channels;
+  constructor(userDataDir, codec) {
+    this.userDataDir = userDataDir;
+    this.filePath = import_node_path4.default.join(userDataDir, "im-channels.json");
+    this.codec = codec;
+    this.channels = this.load();
+  }
+  load() {
+    try {
+      const parsed = JSON.parse(import_node_fs4.default.readFileSync(this.filePath, "utf-8"));
+      if (!Array.isArray(parsed.channels)) return [];
+      return parsed.channels.filter(
+        (c) => Boolean(c) && typeof c === "object" && typeof c.id === "string" && (c.kind === "wechat-ilink" || c.kind === "qq-bot")
+      ).slice(0, MAX_CHANNELS).map((c) => ({
+        id: c.id,
+        kind: c.kind,
+        name: typeof c.name === "string" ? c.name.slice(0, 60) : "",
+        enabled: c.enabled === true,
+        createdAt: typeof c.createdAt === "number" ? c.createdAt : Date.now(),
+        updatedAt: typeof c.updatedAt === "number" ? c.updatedAt : Date.now(),
+        wechatBaseUrl: typeof c.wechatBaseUrl === "string" ? c.wechatBaseUrl : "",
+        wechatBotTokenEnc: typeof c.wechatBotTokenEnc === "string" ? c.wechatBotTokenEnc : "",
+        wechatBotId: typeof c.wechatBotId === "string" ? c.wechatBotId : "",
+        wechatUserId: typeof c.wechatUserId === "string" ? c.wechatUserId : "",
+        qqAppId: typeof c.qqAppId === "string" ? c.qqAppId : "",
+        qqClientSecretEnc: typeof c.qqClientSecretEnc === "string" ? c.qqClientSecretEnc : "",
+        qqSandbox: c.qqSandbox === true
+      }));
+    } catch {
+      return [];
+    }
+  }
+  persist() {
+    import_node_fs4.default.mkdirSync(this.userDataDir, { recursive: true });
+    const tmp = `${this.filePath}.tmp`;
+    import_node_fs4.default.writeFileSync(
+      tmp,
+      JSON.stringify({ version: 1, channels: this.channels }, null, 2),
+      { encoding: "utf-8", mode: 384 }
+    );
+    import_node_fs4.default.renameSync(tmp, this.filePath);
+    try {
+      import_node_fs4.default.chmodSync(this.filePath, 384);
+    } catch {
+    }
+  }
+  /** Public view: secrets reduced to booleans, state always honest. */
+  toPublic(ch) {
+    const missing = missingFields(ch);
+    const stateLabel = !ch.enabled ? "\u672A\u542F\u7528" : missing.length > 0 ? "\u672A\u8FDE\u63A5 \xB7 \u914D\u7F6E\u4E0D\u5B8C\u6574" : "\u672A\u8FDE\u63A5 \xB7 \u534F\u8BAE\u672A\u63A5\u5165";
+    const statusReason = !ch.enabled ? "\u901A\u9053\u5DF2\u4FDD\u5B58\u4F46\u672A\u542F\u7528\uFF1B\u5F53\u524D\u7248\u672C\u5C1A\u672A\u63A5\u5165\u6D88\u606F\u6536\u53D1\u534F\u8BAE\u3002" : missing.length > 0 ? `\u8FD8\u7F3A\uFF1A${missing.join("\u3001")}\u3002\u8865\u9F50\u540E\u4ECD\u9700\u7B49\u5F85\u534F\u8BAE\u63A5\u5165\uFF0C\u5F53\u524D\u4E0D\u4F1A\u6536\u53D1\u6D88\u606F\u3002` : `${KIND_LABEL[ch.kind]}\u914D\u7F6E\u5DF2\u4FDD\u5B58\uFF1B\u6D88\u606F\u6536\u53D1\u534F\u8BAE\u5C1A\u672A\u63A5\u5165\uFF0C\u5F53\u524D\u4E0D\u4F1A\u6536\u53D1\u6D88\u606F\u3002`;
+    return {
+      id: ch.id,
+      kind: ch.kind,
+      name: ch.name,
+      enabled: ch.enabled,
+      createdAt: ch.createdAt,
+      updatedAt: ch.updatedAt,
+      wechatBaseUrl: ch.wechatBaseUrl,
+      wechatBotId: ch.wechatBotId,
+      wechatUserId: ch.wechatUserId,
+      hasWechatBotToken: ch.wechatBotTokenEnc.length > 0,
+      qqAppId: ch.qqAppId,
+      qqSandbox: ch.qqSandbox,
+      hasQqClientSecret: ch.qqClientSecretEnc.length > 0,
+      connected: false,
+      stateLabel,
+      statusReason,
+      missingFields: missing
+    };
+  }
+  list() {
+    return this.channels.map((c) => this.toPublic(c));
+  }
+  validateDraft(draft) {
+    if (draft.kind !== "wechat-ilink" && draft.kind !== "qq-bot") {
+      return { ok: false, error: "\u672A\u77E5\u901A\u9053\u7C7B\u578B" };
+    }
+    const base = validateWechatBaseUrl(draft.wechatBaseUrl ?? "");
+    if (!base.ok) return base;
+    if (draft.kind === "qq-bot" && draft.qqAppId?.trim()) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(draft.qqAppId.trim())) {
+        return { ok: false, error: "QQ AppID \u683C\u5F0F\u65E0\u6548" };
+      }
+    }
+    return { ok: true, baseUrl: base.url };
+  }
+  add(draft) {
+    if (this.channels.length >= MAX_CHANNELS) {
+      return { ok: false, error: `\u6700\u591A\u4FDD\u5B58 ${MAX_CHANNELS} \u4E2A\u901A\u9053` };
+    }
+    const checked = this.validateDraft(draft);
+    if (!checked.ok) return { ok: false, error: checked.error };
+    const now = Date.now();
+    const channel = {
+      id: import_node_crypto7.default.randomUUID(),
+      kind: draft.kind,
+      name: draft.name?.trim().slice(0, 60) || KIND_LABEL[draft.kind],
+      enabled: draft.enabled !== false,
+      createdAt: now,
+      updatedAt: now,
+      wechatBaseUrl: checked.baseUrl,
+      wechatBotTokenEnc: draft.wechatBotToken?.trim() ? this.codec.encrypt(draft.wechatBotToken.trim()) : "",
+      wechatBotId: draft.wechatBotId?.trim().slice(0, 128) ?? "",
+      wechatUserId: draft.wechatUserId?.trim().slice(0, 128) ?? "",
+      qqAppId: draft.qqAppId?.trim() ?? "",
+      qqClientSecretEnc: draft.qqClientSecret?.trim() ? this.codec.encrypt(draft.qqClientSecret.trim()) : "",
+      qqSandbox: draft.qqSandbox === true
+    };
+    this.channels = [...this.channels, channel];
+    this.persist();
+    return { ok: true, channel: this.toPublic(channel) };
+  }
+  /**
+   * Patch an entry. Secret fields: undefined/empty keeps the stored
+   * secret (the renderer never sees it, so it cannot echo it back);
+   * pass `clearWechatBotToken` / `clearQqClientSecret` to remove one.
+   */
+  update(id, patch) {
+    const existing = this.channels.find((c) => c.id === id);
+    if (!existing) return { ok: false, error: "\u901A\u9053\u4E0D\u5B58\u5728" };
+    const merged = {
+      kind: existing.kind,
+      name: patch.name ?? existing.name,
+      enabled: patch.enabled ?? existing.enabled,
+      wechatBaseUrl: patch.wechatBaseUrl ?? existing.wechatBaseUrl,
+      wechatBotId: patch.wechatBotId ?? existing.wechatBotId,
+      wechatUserId: patch.wechatUserId ?? existing.wechatUserId,
+      qqAppId: patch.qqAppId ?? existing.qqAppId,
+      qqSandbox: patch.qqSandbox ?? existing.qqSandbox
+    };
+    const checked = this.validateDraft(merged);
+    if (!checked.ok) return { ok: false, error: checked.error };
+    const next = {
+      ...existing,
+      name: merged.name?.trim().slice(0, 60) || KIND_LABEL[existing.kind],
+      enabled: merged.enabled !== false,
+      wechatBaseUrl: checked.baseUrl,
+      wechatBotId: merged.wechatBotId?.trim().slice(0, 128) ?? "",
+      wechatUserId: merged.wechatUserId?.trim().slice(0, 128) ?? "",
+      qqAppId: merged.qqAppId?.trim() ?? "",
+      qqSandbox: merged.qqSandbox === true,
+      wechatBotTokenEnc: patch.clearWechatBotToken ? "" : patch.wechatBotToken?.trim() ? this.codec.encrypt(patch.wechatBotToken.trim()) : existing.wechatBotTokenEnc,
+      qqClientSecretEnc: patch.clearQqClientSecret ? "" : patch.qqClientSecret?.trim() ? this.codec.encrypt(patch.qqClientSecret.trim()) : existing.qqClientSecretEnc,
+      updatedAt: Date.now()
+    };
+    this.channels = this.channels.map((c) => c.id === id ? next : c);
+    this.persist();
+    return { ok: true, channel: this.toPublic(next) };
+  }
+  remove(id) {
+    const prev = this.channels.length;
+    this.channels = this.channels.filter((c) => c.id !== id);
+    if (this.channels.length === prev) return { ok: false, error: "\u901A\u9053\u4E0D\u5B58\u5728" };
+    this.persist();
+    return { ok: true };
+  }
+};
+
+// electron/viewManager.ts
+var import_electron8 = require("electron");
+var import_node_crypto8 = __toESM(require("node:crypto"));
+var import_node_fs5 = __toESM(require("node:fs"));
+var import_node_path5 = __toESM(require("node:path"));
 var import_node_os2 = __toESM(require("node:os"));
 
 // src/lib/urlNormalize.ts
@@ -5457,28 +6497,28 @@ function parseUrl(url) {
     return { host: "", path: "/" };
   }
 }
-function pathMatches(path5, prefixes) {
+function pathMatches(path7, prefixes) {
   return prefixes.some((p) => {
-    if (p === "/") return path5 === "/";
-    return path5 === p || path5.startsWith(p.endsWith("/") ? p : `${p}/`);
+    if (p === "/") return path7 === "/";
+    return path7 === p || path7.startsWith(p.endsWith("/") ? p : `${p}/`);
   });
 }
 function isLoginUrl(platform, url) {
   if (!url || !/^https?:/i.test(url)) return false;
   const s = loginSpec(platform);
-  const { host, path: path5 } = parseUrl(url);
+  const { host, path: path7 } = parseUrl(url);
   if (s.authHosts.some((h) => host === h || host.endsWith(`.${h}`))) return true;
   if (/^(accounts\.google\.|appleid\.apple\.|login\.microsoft|passport\.)/.test(host)) {
     return true;
   }
-  return pathMatches(path5, s.loginPaths);
+  return pathMatches(path7, s.loginPaths);
 }
 function isAppUrl(platform, url) {
   if (!url || !/^https?:/i.test(url) || isLoginUrl(platform, url)) return false;
   const s = loginSpec(platform);
-  const { path: path5 } = parseUrl(url);
+  const { path: path7 } = parseUrl(url);
   if (s.appPaths.includes("/")) return true;
-  return pathMatches(path5, s.appPaths);
+  return pathMatches(path7, s.appPaths);
 }
 function classifyLogin(platform, url, signals) {
   const reasons = [];
@@ -5603,10 +6643,10 @@ function isFileOrAttachmentSignal(c) {
     if (/附件|attachment/i.test(c.contextText)) return true;
   }
   if (c.src) {
-    const path5 = urlPath(c.src);
-    if (FILE_GLYPH_BASENAME_RE.test(path5)) return true;
-    if (/\/(attachments?|file[-_]?icons?|mime[-_]?types?)\//i.test(path5)) return true;
-    if (new RegExp(`\\.(${FILE_EXTS.replace(/\|png.*$/, "")})([?#]|$)`, "i").test(path5)) {
+    const path7 = urlPath(c.src);
+    if (FILE_GLYPH_BASENAME_RE.test(path7)) return true;
+    if (/\/(attachments?|file[-_]?icons?|mime[-_]?types?)\//i.test(path7)) return true;
+    if (new RegExp(`\\.(${FILE_EXTS.replace(/\|png.*$/, "")})([?#]|$)`, "i").test(path7)) {
       return true;
     }
   }
@@ -6249,11 +7289,11 @@ function isLoginRedirectUrl(finalUrl, requestUrl) {
 }
 function buildEntryCookieHeader(cookies, entryUrl, nowSec = Math.floor(Date.now() / 1e3)) {
   let host = "";
-  let path5 = "/";
+  let path7 = "/";
   try {
     const u = new URL(entryUrl);
     host = u.hostname.toLowerCase();
-    path5 = u.pathname || "/";
+    path7 = u.pathname || "/";
   } catch {
   }
   const pairs = [];
@@ -6269,7 +7309,7 @@ function buildEntryCookieHeader(cookies, entryUrl, nowSec = Math.floor(Date.now(
     const domainMatches = !domain ? false : isDomainCookie ? host === domain || host.endsWith(`.${domain}`) : host === domain;
     if (!domainMatches) continue;
     const cookiePath = c.path || "/";
-    const pathMatches2 = path5 === cookiePath || path5.startsWith(cookiePath) && (cookiePath.endsWith("/") || path5[cookiePath.length] === "/");
+    const pathMatches2 = path7 === cookiePath || path7.startsWith(cookiePath) && (cookiePath.endsWith("/") || path7[cookiePath.length] === "/");
     if (!pathMatches2) continue;
     pairs.push({ pathLen: cookiePath.length, pair: `${name}=${value}` });
   }
@@ -6278,6 +7318,32 @@ function buildEntryCookieHeader(cookies, entryUrl, nowSec = Math.floor(Date.now(
     header: pairs.map((p) => p.pair).join("; "),
     count: pairs.length
   };
+}
+var MUSE_QUOTA_409_REPAIR_MARKER = "quota-409-repair";
+var MUSE_QUOTA_409_REPAIR_THROTTLE_MS = 15 * 6e4;
+function isDeploymentAffinityCookieName(name) {
+  const n = (name ?? "").trim().toLowerCase();
+  if (!n) return false;
+  if (/(auth|session|token|secret|password|passwd|credential|login|oauth|jwt|refresh|access|cookie)/.test(n)) {
+    return false;
+  }
+  return /^__?vdpl(?:$|[_-])/.test(n) || /^__?dpl(?:$|[_-])/.test(n) || /^__?vercel(?:$|[_-])/.test(n) || /(?:^|[_-])deployment(?:$|[_-])/.test(n) || /(?:^|[_-])skew(?:$|[_-])/.test(n);
+}
+function selectDeploymentAffinityCookies(cookies, host = "muse.ai") {
+  const target = host.trim().toLowerCase().replace(/^\./, "");
+  return (cookies ?? []).filter((c) => {
+    if (!isDeploymentAffinityCookieName(c?.name ?? "")) return false;
+    const domain = (c.domain ?? "").trim().toLowerCase().replace(/^\./, "");
+    return domain === target || domain.endsWith(`.${target}`);
+  });
+}
+function shouldAutoRepairMuseQuota409(platform, result, lastRepairAt, now, throttleMs = MUSE_QUOTA_409_REPAIR_THROTTLE_MS) {
+  if (platform !== "muse" || !result || result.label) return false;
+  if (result.unauthenticated) return false;
+  if (!(result.endpointsTried ?? []).some((e) => /(?:^|:)409(?:x\d+)?$/.test(e))) {
+    return false;
+  }
+  return now - (lastRepairAt || 0) >= throttleMs;
 }
 function extractNextStaticChunks(html, baseUrl, limit = NATIVE_QUOTA_MAX_CHUNKS) {
   const out = [];
@@ -6598,7 +7664,7 @@ function parseHarkBillingSummary(text) {
   return label.slice(0, 80);
 }
 async function request(ctx, url, init = {}, diagLabel) {
-  const path5 = diagLabel ?? safePath(url);
+  const path7 = diagLabel ?? safePath(url);
   let timer;
   const work = (async () => {
     const res = await ctx.fetchFn(url, {
@@ -6615,7 +7681,7 @@ async function request(ctx, url, init = {}, diagLabel) {
     });
     const loginRedirect = isLoginRedirectUrl(res.url, url);
     ctx.endpointsTried.push(
-      loginRedirect ? `${path5}:login` : `${path5}:${res.status}`
+      loginRedirect ? `${path7}:login` : `${path7}:${res.status}`
     );
     if (loginRedirect) return { status: res.status, text: "", loginRedirect };
     const text = res.status >= 200 && res.status < 300 ? (await res.text()).slice(0, 2e6) : "";
@@ -6633,7 +7699,7 @@ async function request(ctx, url, init = {}, diagLabel) {
       })
     ]);
   } catch {
-    ctx.endpointsTried.push(`${path5}:err`);
+    ctx.endpointsTried.push(`${path7}:err`);
     return { status: 0, text: "", loginRedirect: false };
   } finally {
     if (timer) clearTimeout(timer);
@@ -8359,6 +9425,8 @@ var ViewManager = class {
   quotaPendingForce = /* @__PURE__ */ new Set();
   quotaRetryTimers = /* @__PURE__ */ new Map();
   quotaSweepInFlight = false;
+  /** Last automatic Muse 409 affinity repair per account (~15m throttle). */
+  lastQuota409RepairAt = /* @__PURE__ */ new Map();
   /** Last Google-block URL probed per webContents (dedupe text probes). */
   googleBlockProbed = /* @__PURE__ */ new Map();
   lastCacheClearAt = /* @__PURE__ */ new Map();
@@ -8972,6 +10040,30 @@ var ViewManager = class {
     }
   }
   /**
+   * Muse 409 auto-repair clearing: deployment-affinity cookies for
+   * muse.ai only (auth/session cookies are never selected — see
+   * selectDeploymentAffinityCookies) plus the partition's HTTP
+   * cache, code caches, service workers and Cache Storage for the
+   * Muse origin. Login cookies/localStorage are preserved.
+   */
+  async clearMuseDeploymentAffinity(ses) {
+    const cookies = await ses.cookies.get({}).catch(() => []);
+    const stale = selectDeploymentAffinityCookies(cookies, "muse.ai");
+    await Promise.allSettled(stale.map((cookie) => {
+      const host = (cookie.domain ?? "muse.ai").replace(/^\./, "");
+      const path7 = cookie.path && cookie.path.startsWith("/") ? cookie.path : "/";
+      return ses.cookies.remove(`https://${host}${path7}`, cookie.name);
+    }));
+    await Promise.allSettled([
+      ses.clearCache(),
+      ses.clearCodeCaches({}),
+      ses.clearStorageData({
+        origin: NATIVE_QUOTA_ORIGIN.muse,
+        storages: ["serviceworkers", "cachestorage"]
+      })
+    ]);
+  }
+  /**
    * Native quota: protocol HTTP from the main process with this
    * account partition's own cookies (session.fromPartition(...)
    * cookies across every provider cookie host) via net.request on
@@ -9001,74 +10093,101 @@ var ViewManager = class {
       }
     }
     const ses = import_electron8.session.fromPartition(this.getPartition(account.id));
-    const cookies = await ses.cookies.get({}).catch(() => []);
-    const { header, count } = buildEntryCookieHeader(
-      cookies,
-      `${origin}/`,
-      Math.floor(Date.now() / 1e3)
-    );
-    return fetchNativeQuota({
-      platform,
-      cookieHeader: header,
-      cookieCount: count,
-      userAgent: cleanUserAgent(ses.getUserAgent()),
-      fetchFn: (url, init) => new Promise((resolve, reject2) => {
-        let finalUrl = url;
-        const req = import_electron8.net.request({
-          method: init?.method ?? "GET",
-          url,
-          session: ses,
-          credentials: "omit",
-          redirect: "follow"
-        });
-        for (const [k, v] of Object.entries(init?.headers ?? {})) {
-          try {
-            req.setHeader(k, v);
-          } catch {
+    const attempt = async () => {
+      const cookies = await ses.cookies.get({}).catch(() => []);
+      const { header, count } = buildEntryCookieHeader(
+        cookies,
+        `${origin}/`,
+        Math.floor(Date.now() / 1e3)
+      );
+      return fetchNativeQuota({
+        platform,
+        cookieHeader: header,
+        cookieCount: count,
+        userAgent: cleanUserAgent(ses.getUserAgent()),
+        fetchFn: (url, init) => new Promise((resolve, reject2) => {
+          let finalUrl = url;
+          const req = import_electron8.net.request({
+            method: init?.method ?? "GET",
+            url,
+            session: ses,
+            credentials: "omit",
+            redirect: "follow"
+          });
+          for (const [k, v] of Object.entries(init?.headers ?? {})) {
+            try {
+              req.setHeader(k, v);
+            } catch {
+            }
           }
-        }
-        const timer = setTimeout(() => {
-          req.abort();
-          reject2(new Error("quota request timeout"));
-        }, 15e3);
-        req.on("login", (authInfo, callback) => {
-          const cred = this.proxyCredentials.get(
-            this.getPartition(account.id)
-          );
-          if (authInfo.isProxy && cred) {
-            callback(cred.username, cred.password);
-          } else {
-            callback();
-          }
-        });
-        req.on("redirect", (_status, _method, redirectUrl) => {
-          finalUrl = redirectUrl;
-        });
-        req.on("response", (res) => {
-          const chunks = [];
-          res.on("data", (chunk) => chunks.push(chunk));
-          res.on("end", () => {
-            clearTimeout(timer);
-            const body = Buffer.concat(chunks).toString("utf8");
-            resolve({
-              status: res.statusCode ?? 0,
-              url: finalUrl,
-              text: async () => body
+          const timer = setTimeout(() => {
+            req.abort();
+            reject2(new Error("quota request timeout"));
+          }, 15e3);
+          req.on("login", (authInfo, callback) => {
+            const cred = this.proxyCredentials.get(
+              this.getPartition(account.id)
+            );
+            if (authInfo.isProxy && cred) {
+              callback(cred.username, cred.password);
+            } else {
+              callback();
+            }
+          });
+          req.on("redirect", (_status, _method, redirectUrl) => {
+            finalUrl = redirectUrl;
+          });
+          req.on("response", (res) => {
+            const chunks = [];
+            res.on("data", (chunk) => chunks.push(chunk));
+            res.on("end", () => {
+              clearTimeout(timer);
+              const body = Buffer.concat(chunks).toString("utf8");
+              resolve({
+                status: res.statusCode ?? 0,
+                url: finalUrl,
+                text: async () => body
+              });
+            });
+            res.on("error", (err) => {
+              clearTimeout(timer);
+              reject2(err);
             });
           });
-          res.on("error", (err) => {
+          req.on("error", (err) => {
             clearTimeout(timer);
             reject2(err);
           });
-        });
-        req.on("error", (err) => {
-          clearTimeout(timer);
-          reject2(err);
-        });
-        if (init?.body) req.write(init.body);
-        req.end();
-      })
-    });
+          if (init?.body) req.write(init.body);
+          req.end();
+        })
+      });
+    };
+    const first = await attempt();
+    if (!shouldAutoRepairMuseQuota409(
+      platform,
+      first,
+      this.lastQuota409RepairAt.get(account.id) ?? 0,
+      Date.now()
+    )) {
+      return first;
+    }
+    this.lastQuota409RepairAt.set(account.id, Date.now());
+    await this.clearMuseDeploymentAffinity(ses).catch(() => void 0);
+    const retry = await attempt();
+    return {
+      ...retry,
+      actionFound: retry.actionFound ?? first.actionFound,
+      endpointsTried: [
+        ...first.endpointsTried,
+        MUSE_QUOTA_409_REPAIR_MARKER,
+        ...retry.endpointsTried
+      ].slice(0, 32),
+      detail: [
+        "\u5DF2\u81EA\u52A8\u6E05\u7406\u90E8\u7F72\u4EB2\u548C Cookie/\u7F13\u5B58\u5E76\u91CD\u8BD5\u4E00\u6B21\uFF08409 \u4FEE\u590D\uFF09",
+        retry.detail
+      ].filter(Boolean).join("\uFF1B")
+    };
   }
   /**
    * Quota/reset label, native protocol HTTP first (muse/hark/
@@ -9548,7 +10667,7 @@ var ViewManager = class {
       }, 5e3));
     });
     ses.on("will-download", (_event, item) => {
-      const id = import_node_crypto6.default.randomUUID();
+      const id = import_node_crypto8.default.randomUUID();
       const sendUpdate = (state) => {
         const sp = item.getSavePath();
         if (sp) this.knownDownloadPaths.add(sp);
@@ -9676,7 +10795,7 @@ var ViewManager = class {
             additionalArguments: this.timezoneArgs(
               this.store.getAccount(accountId) ?? {}
             ),
-            ...import_node_fs3.default.existsSync(import_node_path3.default.join(__dirname, "passkeyGuardPreload.js")) ? { preload: import_node_path3.default.join(__dirname, "passkeyGuardPreload.js") } : {}
+            ...import_node_fs5.default.existsSync(import_node_path5.default.join(__dirname, "passkeyGuardPreload.js")) ? { preload: import_node_path5.default.join(__dirname, "passkeyGuardPreload.js") } : {}
           }
         }
       };
@@ -9688,7 +10807,11 @@ var ViewManager = class {
       popWc.setUserAgent(cleanUserAgent(popWc.getUserAgent()));
       this.registerThemedContents(popWc);
       this.popoutWindows.add(popupWindow);
-      popupWindow.on("closed", () => this.popoutWindows.delete(popupWindow));
+      this.popoutAccountByWindow.set(popupWindow, accountId);
+      popupWindow.on("closed", () => {
+        this.popoutWindows.delete(popupWindow);
+        this.popoutAccountByWindow.delete(popupWindow);
+      });
       this.configurePopupRouting(popWc, partition, popupWindow, accountId);
       this.attachProxyAuth(popWc, accountId);
       const checkPopupBlock = () => {
@@ -9723,7 +10846,7 @@ var ViewManager = class {
     const partition = this.getPartition(account.id);
     this.ensureDownloadListener(account.id);
     await this.applyProxyForAccount(account).catch(() => void 0);
-    const hookPreload = import_node_path3.default.join(__dirname, "profileHookPreload.js");
+    const hookPreload = import_node_path5.default.join(__dirname, "profileHookPreload.js");
     const view = new import_electron8.WebContentsView({
       webPreferences: {
         partition,
@@ -9732,11 +10855,11 @@ var ViewManager = class {
         sandbox: true,
         spellcheck: true,
         additionalArguments: this.accountViewArgs(account),
-        ...import_node_fs3.default.existsSync(hookPreload) ? { preload: hookPreload } : {}
+        ...import_node_fs5.default.existsSync(hookPreload) ? { preload: hookPreload } : {}
       }
     });
     const tab = {
-      id: import_node_crypto6.default.randomUUID(),
+      id: import_node_crypto8.default.randomUUID(),
       spawnedAt: Date.now(),
       view,
       title: account.name,
@@ -9904,16 +11027,16 @@ var ViewManager = class {
     });
     return tab;
   }
-  async ensureAccountHasTab(account) {
+  async ensureAccountHasTab(account, freshUrl) {
     const inFlight = this.tabSpawnInFlight.get(account.id);
     if (inFlight) return inFlight;
-    const promise = this.spawnAccountTabs(account).finally(() => {
+    const promise = this.spawnAccountTabs(account, freshUrl).finally(() => {
       this.tabSpawnInFlight.delete(account.id);
     });
     this.tabSpawnInFlight.set(account.id, promise);
     return promise;
   }
-  async spawnAccountTabs(account) {
+  async spawnAccountTabs(account, freshUrl) {
     const existingGroup = this.accountTabs.get(account.id);
     if (existingGroup && existingGroup.tabs.length > 0) {
       return existingGroup.tabs.find((t) => t.id === existingGroup.activeTabId) ?? existingGroup.tabs[0];
@@ -9923,11 +11046,11 @@ var ViewManager = class {
     rt.status = "loading";
     rt.errorMessage = void 0;
     rt.lastActiveAt = Date.now();
-    const saved = this.store.getSettings().restoreSession === false ? void 0 : this.store.getSession().tabs[account.id];
+    const saved = freshUrl || this.store.getSettings().restoreSession === false ? void 0 : this.store.getSession().tabs[account.id];
     const savedUrls = (saved?.urls ?? []).filter(
       (u) => !isLoginUrl(accountPlatform(account), u)
     );
-    const urls = savedUrls.length > 0 ? savedUrls : [preferredInitialUrl(accountPlatform(account), account.url, {
+    const urls = freshUrl ? [freshUrl] : savedUrls.length > 0 ? savedUrls : [preferredInitialUrl(accountPlatform(account), account.url, {
       // Initial-URL choice only needs "looks logged in" (name+
       // avatar present); the stricter identityComplete would
       // send established Hark accounts back to the login page.
@@ -10695,7 +11818,7 @@ var ViewManager = class {
         sandbox: true,
         spellcheck: true,
         additionalArguments: this.accountViewArgs(account),
-        ...import_node_fs3.default.existsSync(import_node_path3.default.join(__dirname, "profileHookPreload.js")) ? { preload: import_node_path3.default.join(__dirname, "profileHookPreload.js") } : {}
+        ...import_node_fs5.default.existsSync(import_node_path5.default.join(__dirname, "profileHookPreload.js")) ? { preload: import_node_path5.default.join(__dirname, "profileHookPreload.js") } : {}
       }
     });
     const wc = win.webContents;
@@ -10932,18 +12055,111 @@ var ViewManager = class {
     }
     this.emitSnapshot();
   }
+  /**
+   * Destroy every live surface bound to one account's partition:
+   * embedded tab views plus popout/auth-popup windows. Awaits the
+   * actual destroyed/closed events (bounded) so no old page can
+   * write cookies/storage back while the partition is cleared.
+   * Split/active state is NOT touched here (unlike hibernate).
+   */
+  async destroyAccountViewsAndPopouts(id) {
+    const spawning = this.tabSpawnInFlight.get(id);
+    if (spawning) await spawning.catch(() => void 0);
+    const waits = [];
+    const group = this.accountTabs.get(id);
+    this.accountTabs.delete(id);
+    for (const tab of group?.tabs ?? []) {
+      try {
+        this.mainWindow.contentView.removeChildView(tab.view);
+      } catch {
+      }
+      const wc = tab.view.webContents;
+      if (wc.isDestroyed()) continue;
+      waits.push(new Promise((resolve) => {
+        const timer = setTimeout(resolve, 3e3);
+        timer.unref?.();
+        wc.once("destroyed", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      }));
+      try {
+        wc.close({ waitForBeforeUnload: false });
+      } catch {
+      }
+    }
+    for (const [win, acctId] of [...this.popoutAccountByWindow.entries()]) {
+      if (acctId !== id) continue;
+      this.popoutAccountByWindow.delete(win);
+      this.popoutWindows.delete(win);
+      if (win.isDestroyed()) continue;
+      waits.push(new Promise((resolve) => {
+        const timer = setTimeout(resolve, 3e3);
+        timer.unref?.();
+        win.once("closed", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      }));
+      try {
+        win.destroy();
+      } catch {
+      }
+    }
+    await Promise.all(waits);
+  }
+  /**
+   * 修复此账号（清缓存分区）: destroy the account's old views/
+   * popouts first, then clear its FULL partition (all storage
+   * types incl. cookies/localStorage/IndexedDB/service workers/
+   * Cache Storage, HTTP cache, code caches, auth cache). Only this
+   * account is logged out. Split/active are preserved exactly; a
+   * visible account reopens fresh at its home URL, a background
+   * account stays sleeping.
+   */
   async clearAccountSession(id) {
     const account = this.store.getAccount(id);
     if (!account) return;
+    const splitBefore = { ...this.store.getSplit() };
+    const activeBefore = this.store.getAll().activeAccountId;
+    const wasVisible = this.getVisibleIds().includes(id);
+    this.quotaPendingForce.delete(id);
+    const quotaTimer = this.quotaRetryTimers.get(id);
+    if (quotaTimer) {
+      clearTimeout(quotaTimer);
+      this.quotaRetryTimers.delete(id);
+    }
+    this.clearProfileSyncTimers(id);
+    const sessionTimer = this.sessionCheckTimers.get(id);
+    if (sessionTimer) {
+      clearTimeout(sessionTimer);
+      this.sessionCheckTimers.delete(id);
+    }
+    this.applyingSessions.delete(id);
+    await this.destroyAccountViewsAndPopouts(id);
     const ses = import_electron8.session.fromPartition(this.getPartition(id));
-    await ses.clearStorageData();
-    await ses.clearCache();
+    await ses.clearStorageData().catch(() => void 0);
+    await ses.clearCache().catch(() => void 0);
+    await ses.clearCodeCaches({}).catch(() => void 0);
+    await ses.clearAuthCache().catch(() => void 0);
+    await ses.cookies.flushStore().catch(() => void 0);
+    this.lastCacheClearAt.set(id, Date.now());
+    this.lastQuota409RepairAt.delete(id);
     this.store.setSessionMeta(id, null);
     if (account.sessionLastSyncedAt) {
       this.store.updateAccount(id, { sessionLastSyncedAt: void 0 });
     }
     const rt = this.runtime.get(id);
     if (rt) {
+      rt.status = "sleeping";
+      rt.currentUrl = account.url;
+      rt.pageTitle = account.name;
+      rt.canGoBack = false;
+      rt.canGoForward = false;
+      rt.tabs = [];
+      rt.activeTabId = null;
+      rt.memoryMB = void 0;
+      rt.errorMessage = void 0;
       rt.authExpired = false;
       rt.needsLogin = true;
       rt.profileSyncState = "not_logged_in";
@@ -10960,18 +12176,11 @@ var ViewManager = class {
     }
     this.lastQuotaAt.delete(id);
     this.lastQuotaAttemptAt.delete(id);
-    this.quotaPendingForce.delete(id);
-    const quotaTimer = this.quotaRetryTimers.get(id);
-    if (quotaTimer) {
-      clearTimeout(quotaTimer);
-      this.quotaRetryTimers.delete(id);
-    }
     this.store.updateAccount(id, {
       quotaLabel: void 0,
       quotaCheckedAt: void 0,
       quotaUnknownReason: "not_logged_in"
     }, { touch: false });
-    this.clearProfileSyncTimers(id);
     this.profileSyncAttempts.delete(id);
     this.lastNotLoggedInAt.set(id, Date.now());
     this.lastProfileSyncAt.delete(id);
@@ -10991,19 +12200,41 @@ var ViewManager = class {
       );
     }
     this.store.updateAccount(id, { profileSyncedAt: void 0 }, { touch: false });
-    const group = this.accountTabs.get(id);
-    for (const tab of group?.tabs ?? []) {
-      if (tab.view.webContents.isDestroyed()) continue;
-      tab.hadAuthenticatedPage = false;
-      void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => {
+    const savedSession = this.store.getSession();
+    if (savedSession.tabs[id] || !wasVisible) {
+      const tabs = { ...savedSession.tabs };
+      delete tabs[id];
+      this.store.setSession({
+        ...savedSession,
+        tabs,
+        openAccountIds: wasVisible ? savedSession.openAccountIds : savedSession.openAccountIds.filter((x) => x !== id)
       });
     }
+    if (JSON.stringify(this.store.getSplit()) !== JSON.stringify(splitBefore)) {
+      this.store.updateSplit(splitBefore);
+    }
+    if (this.store.getAll().activeAccountId !== activeBefore) {
+      this.store.setActiveAccountId(activeBefore);
+    }
+    this.syncLayout();
     this.emitSnapshot();
+    if (wasVisible) {
+      const fresh = this.store.getAccount(id) ?? account;
+      await this.ensureAccountHasTab(
+        fresh,
+        normalizeUrl(fresh.url)
+      ).catch(() => void 0);
+      this.syncLayout();
+      this.wakeVisible(true);
+      this.emitSnapshot();
+    }
   }
   // ------------------------------------------------ login-state sync
-  // Opt-in per account (Account.syncLoginState) + per-device master
-  // gate (settings.syncLoginStateEnabled). Sessions ride the encrypted
-  // NAS sync envelope; cookie values are never written to config/logs.
+  // NAS sync: opt-in per account (Account.syncLoginState) + master
+  // gate (settings.syncLoginStateEnabled). Explicit encrypted
+  // export/import bypasses both (all accounts, force restore).
+  // Sessions ride the encrypted sync envelope; cookie values are
+  // never written to plain config/logs.
   sessionSyncEnabled(account) {
     return Boolean(account.syncLoginState) && this.store.getSettings().syncLoginStateEnabled !== false;
   }
@@ -11030,7 +12261,7 @@ var ViewManager = class {
     }));
   }
   sessionHash(cookies) {
-    return import_node_crypto6.default.createHash("sha256").update(canonicalSessionCookies(cookies)).digest("hex");
+    return import_node_crypto8.default.createHash("sha256").update(canonicalSessionCookies(cookies)).digest("hex");
   }
   /** Cookie change -> bump session updatedAt + dirty flag if content
    *  really changed (drives auto-sync upload of the fresh login). */
@@ -11080,15 +12311,30 @@ var ViewManager = class {
     }
   }
   /**
-   * Collect sessions for opted-in accounts. updatedAt only advances
-   * when cookie content changed, so re-uploading never makes a stale
-   * session look fresh on other devices.
+   * Collect sessions. NAS sync (force=false): master gate +
+   * per-account opt-in. Explicit encrypted export (force=true, via
+   * collectExportSessions): EVERY account, gates bypassed — the
+   * user asked for a full login-state backup. Cookie domain
+   * filtering (readAccountCookies) always applies. updatedAt only
+   * advances when cookie content changed, so re-uploading never
+   * makes a stale session look fresh on other devices.
    */
   async collectSyncedSessions() {
-    if (this.store.getSettings().syncLoginStateEnabled === false) return [];
+    return this.collectSessions(false);
+  }
+  /** All accounts' sessions for explicit encrypted export. */
+  async collectExportSessions() {
+    return this.collectSessions(true);
+  }
+  async collectSessions(force) {
+    const masterEnabled = this.store.getSettings().syncLoginStateEnabled !== false;
     const sessions = [];
     for (const account of this.store.getAccounts()) {
-      if (!account.syncLoginState) continue;
+      if (!shouldCollectSyncSession({
+        force,
+        masterEnabled,
+        optedIn: Boolean(account.syncLoginState)
+      })) continue;
       const cookies = await this.readAccountCookies(account);
       if (cookies.length === 0) continue;
       const hash = this.sessionHash(cookies);
@@ -11118,26 +12364,41 @@ var ViewManager = class {
     }
   }
   /**
-   * Apply remote sessions: opt-in + master gate + platform-domain
-   * filter + newer-wins. A fresher local login is never overwritten
-   * by an older remote session. Applied accounts reload if live.
+   * Apply remote sessions. NAS sync (force=false): opt-in + master
+   * gate + newer-wins, so a fresher local login is never
+   * overwritten by an older remote session. Explicit import
+   * (force=true, via applyImportedSessions): gates and newer-wins
+   * are bypassed so the backup restores login cross-device.
+   * Platform-domain + expiry filtering always applies. Applied
+   * accounts reload if live.
    */
   async applySyncedSessions(sessions) {
+    return this.applySessions(sessions, false);
+  }
+  /** Force-apply imported sessions (explicit backup import). */
+  async applyImportedSessions(sessions) {
+    return this.applySessions(sessions, true);
+  }
+  async applySessions(sessions, force) {
     const applied = [];
     const appliedIds = [];
     let skipped = 0;
     let cookieCount = 0;
-    if (this.store.getSettings().syncLoginStateEnabled === false) {
-      return { applied, skipped: sessions.length, cookies: 0 };
-    }
+    const masterEnabled = this.store.getSettings().syncLoginStateEnabled !== false;
     for (const syncSession of sessions) {
       const account = this.store.getAccount(syncSession.accountId);
-      if (!account || !account.syncLoginState) {
+      if (!account) {
         skipped += 1;
         continue;
       }
       const meta = this.store.getSessionMeta(account.id);
-      if (!shouldApplySession(meta?.updatedAt ?? 0, syncSession.updatedAt)) {
+      if (!shouldApplySyncSession({
+        force,
+        masterEnabled,
+        optedIn: Boolean(account.syncLoginState),
+        localUpdatedAt: meta?.updatedAt ?? 0,
+        remoteUpdatedAt: syncSession.updatedAt
+      })) {
         skipped += 1;
         continue;
       }
@@ -11409,7 +12670,7 @@ var ViewManager = class {
       const batch = stack.splice(0, 16);
       const listings = await Promise.all(batch.map(async (d) => {
         try {
-          return await import_node_fs3.default.promises.readdir(d, { withFileTypes: true });
+          return await import_node_fs5.default.promises.readdir(d, { withFileTypes: true });
         } catch {
           return [];
         }
@@ -11417,7 +12678,7 @@ var ViewManager = class {
       const files = [];
       listings.forEach((entries, i) => {
         for (const entry of entries) {
-          const full = import_node_path3.default.join(batch[i], entry.name);
+          const full = import_node_path5.default.join(batch[i], entry.name);
           if (entry.isDirectory()) stack.push(full);
           else if (entry.isFile()) files.push(full);
         }
@@ -11425,7 +12686,7 @@ var ViewManager = class {
       for (let i = 0; i < files.length; i += 64) {
         const sizes = await Promise.all(files.slice(i, i + 64).map(async (f) => {
           try {
-            return (await import_node_fs3.default.promises.stat(f)).size;
+            return (await import_node_fs5.default.promises.stat(f)).size;
           } catch {
             return 0;
           }
@@ -11871,12 +13132,12 @@ process.on("uncaughtException", (err) => {
   console.error("[main] uncaughtException:", err);
 });
 try {
-  import_electron9.app.setPath("userData", import_node_path4.default.join(import_electron9.app.getPath("appData"), "MuseDesk"));
+  import_electron9.app.setPath("userData", import_node_path6.default.join(import_electron9.app.getPath("appData"), "MuseDesk"));
 } catch {
 }
 try {
-  const cfgPath = import_node_path4.default.join(import_electron9.app.getPath("userData"), "musedesk-config.json");
-  const cfg = JSON.parse(import_node_fs4.default.readFileSync(cfgPath, "utf-8"));
+  const cfgPath = import_node_path6.default.join(import_electron9.app.getPath("userData"), "musedesk-config.json");
+  const cfg = JSON.parse(import_node_fs6.default.readFileSync(cfgPath, "utf-8"));
   if (cfg.settings?.minimalCache !== false) {
     import_electron9.app.commandLine.appendSwitch("disk-cache-size", String(64 * 1024 * 1024));
     import_electron9.app.commandLine.appendSwitch("media-cache-size", String(32 * 1024 * 1024));
@@ -11890,6 +13151,8 @@ var tray = null;
 var store;
 var viewManager;
 var updateService;
+var browserBridge;
+var imChannels;
 var idleLockTimer = null;
 var isQuitting = false;
 var isLocked = false;
@@ -11927,12 +13190,12 @@ function showMainWindow() {
 }
 function resolveAssetPath(filename) {
   const candidates = [
-    import_node_path4.default.join(import_electron9.app.getAppPath(), "assets", filename),
-    import_node_path4.default.join(process.resourcesPath ?? "", "assets", filename),
-    import_node_path4.default.join(__dirname, "..", "assets", filename)
+    import_node_path6.default.join(import_electron9.app.getAppPath(), "assets", filename),
+    import_node_path6.default.join(process.resourcesPath ?? "", "assets", filename),
+    import_node_path6.default.join(__dirname, "..", "assets", filename)
   ];
   for (const candidate of candidates) {
-    if (import_node_fs4.default.existsSync(candidate)) return candidate;
+    if (import_node_fs6.default.existsSync(candidate)) return candidate;
   }
   return candidates[0];
 }
@@ -12001,7 +13264,7 @@ function applyMicaToWindow(win, enable) {
 function updateTray() {
   if (!tray || !mainWindow || mainWindow.isDestroyed()) return;
   const unread = viewManager?.totalUnread() ?? 0;
-  tray.setToolTip(unread > 0 ? `AI Pro \u2014 ${unread > 99 ? "99+" : unread} \u6761\u65B0\u56DE\u590D` : "AI Pro \u2014 20+ AI \u5E73\u53F0\u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
+  tray.setToolTip(unread > 0 ? `AI Pro \u2014 ${unread > 99 ? "99+" : unread} \u6761\u65B0\u56DE\u590D` : "AI Pro \u2014 AI \u4E0E\u793E\u4EA4\u5E73\u53F0\u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
   tray.setContextMenu(
     buildTrayMenu(
       mainWindow,
@@ -12021,15 +13284,40 @@ function updateTray() {
     )
   );
 }
+function channelSecretCodec() {
+  let available = false;
+  try {
+    available = import_electron9.safeStorage.isEncryptionAvailable();
+  } catch {
+    available = false;
+  }
+  if (!available) return identityCodec;
+  return {
+    available: true,
+    encrypt: (plain) => `enc:${encryptSecret(plain) ?? ""}`,
+    decrypt: (stored) => {
+      if (stored.startsWith("enc:")) return decryptSecret(stored.slice(4)) || null;
+      return identityCodec.decrypt(stored);
+    }
+  };
+}
 function createWindow() {
   store = new ConfigStore();
+  const codec = channelSecretCodec();
+  browserBridge = new BrowserBridge(
+    import_electron9.app.getPath("userData"),
+    codec,
+    () => store.getAccounts().map((a) => ({ id: a.id, name: a.name, platform: a.platform ?? "custom" }))
+  );
+  imChannels = new ImChannelStore(import_electron9.app.getPath("userData"), codec);
+  void browserBridge.startIfEnabled();
   migrateLegacySecret();
   const savedBounds = store.getWindowBounds();
   const settings = store.getSettings();
   import_electron9.nativeTheme.themeSource = settings.theme;
   const isDark = settings.theme === "dark" || settings.theme === "system" && import_electron9.nativeTheme.shouldUseDarkColors;
   const iconPath = resolveAssetPath("icon.png");
-  const appIcon = import_node_fs4.default.existsSync(iconPath) ? import_electron9.nativeImage.createFromPath(iconPath) : void 0;
+  const appIcon = import_node_fs6.default.existsSync(iconPath) ? import_electron9.nativeImage.createFromPath(iconPath) : void 0;
   const clampBounds = () => {
     const width = Math.max(960, Math.min(3840, savedBounds.width || 1320));
     const height = Math.max(620, Math.min(2160, savedBounds.height || 840));
@@ -12069,7 +13357,7 @@ function createWindow() {
     icon: appIcon,
     backgroundColor: isDark ? "#111111" : "#EDEDED",
     webPreferences: {
-      preload: import_node_path4.default.join(__dirname, "preload.js"),
+      preload: import_node_path6.default.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true
@@ -12178,25 +13466,30 @@ function createWindow() {
   mainWindow.webContents.on("did-fail-load", (_e, _code, _desc, _url, isMainFrame) => {
     if (isMainFrame) showMainOnce();
   });
-  const isMac = process.platform === "darwin";
-  const trayFile = isMac ? "tray-icon.png" : "tray-icon-win.png";
-  const trayPath = resolveAssetPath(trayFile);
-  let trayImg = import_node_fs4.default.existsSync(trayPath) ? import_electron9.nativeImage.createFromPath(trayPath) : appIcon ?? import_electron9.nativeImage.createEmpty();
-  const trayPt = isMac ? 22 : 16;
-  if (!trayImg.isEmpty()) {
-    trayImg = trayImg.resize({ width: trayPt, height: trayPt, quality: "best" });
-  }
-  tray = new import_electron9.Tray(trayImg);
-  tray.setToolTip("AI Pro \u2014 20+ AI \u5E73\u53F0\u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
-  tray.on("click", () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) {
-      mainWindow.hide();
-      viewManager?.onWindowHidden();
-    } else {
-      showMainWindow();
+  if (!tray || tray.isDestroyed()) {
+    const isMac = process.platform === "darwin";
+    const trayFile = isMac ? "tray-icon.png" : "tray-icon-win.png";
+    const trayPath = resolveAssetPath(trayFile);
+    let trayImg = import_node_fs6.default.existsSync(trayPath) ? import_electron9.nativeImage.createFromPath(trayPath) : import_electron9.nativeImage.createEmpty();
+    if (trayImg.isEmpty() && appIcon && !appIcon.isEmpty()) {
+      const trayPt = isMac ? 22 : 16;
+      trayImg = appIcon.resize({ width: trayPt, height: trayPt, quality: "best" });
     }
-  });
+    if (isMac) {
+      trayImg.setTemplateImage(false);
+    }
+    tray = new import_electron9.Tray(trayImg);
+    tray.setToolTip("AI Pro \u2014 AI \u4E0E\u793E\u4EA4\u5E73\u53F0\u591A\u8D26\u53F7\u5DE5\u4F5C\u53F0");
+    tray.on("click", () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) {
+        mainWindow.hide();
+        viewManager?.onWindowHidden();
+      } else {
+        showMainWindow();
+      }
+    });
+  }
   updateTray();
   if (process.platform === "darwin") {
     const sendContext = (action) => () => {
@@ -12243,8 +13536,8 @@ function createWindow() {
   }
   registerGlobalToggleShortcut(settings.globalShortcut);
   const devServerUrl = process.env.VITE_DEV_SERVER_URL || "http://127.0.0.1:5173";
-  const distIndex = import_node_path4.default.join(__dirname, "..", "dist", "index.html");
-  if (!import_electron9.app.isPackaged && !import_node_fs4.default.existsSync(distIndex)) {
+  const distIndex = import_node_path6.default.join(__dirname, "..", "dist", "index.html");
+  if (!import_electron9.app.isPackaged && !import_node_fs6.default.existsSync(distIndex)) {
     void mainWindow.loadURL(devServerUrl).catch((err) => console.error("[main] dev load failed", err));
   } else if (!import_electron9.app.isPackaged && process.argv.includes("--dev")) {
     void mainWindow.loadURL(devServerUrl).catch((err) => console.error("[main] dev load failed", err));
@@ -13260,8 +14553,38 @@ function registerIpcHandlers() {
   import_electron9.ipcMain.handle("config:export", () => store.exportConfig());
   import_electron9.ipcMain.handle(
     "config:export-encrypted",
-    (_e, password) => encryptConfigJson(store.exportConfig(), password)
+    async (_e, password) => {
+      const sessions = viewManager ? await viewManager.collectExportSessions() : [];
+      const payload = buildSyncPayload({
+        accounts: store.getAccounts(),
+        prompts: store.getPrompts(),
+        notes: store.getNotes(),
+        settings: store.getSettings(),
+        device: thisDevice(),
+        deviceName: thisDeviceName(),
+        updatedAt: Date.now(),
+        sessions
+      });
+      return encryptSyncJsonAsync(JSON.stringify(payload), password);
+    }
   );
+  const applyImportedSyncPayload = async (payload) => {
+    const merged = store.applySyncPayload(payload);
+    const sessionResult = viewManager ? await viewManager.applyImportedSessions(payload.sessions) : { applied: [], skipped: payload.sessions.length, cookies: 0 };
+    const nextActive = store.getAll().activeAccountId;
+    if (nextActive) void viewManager.activateAccount(nextActive);
+    else viewManager.emitSnapshot();
+    return {
+      ok: true,
+      count: merged.count,
+      added: merged.added,
+      updated: merged.updated,
+      sessionsApplied: sessionResult.applied.length,
+      sessionsSkipped: sessionResult.skipped,
+      cookies: sessionResult.cookies,
+      sessionNames: sessionResult.applied
+    };
+  };
   const runMaamImport = async (fileText, password) => {
     const empty = {
       ok: false,
@@ -13326,8 +14649,21 @@ function registerIpcHandlers() {
   import_electron9.ipcMain.handle(
     "config:import-encrypted",
     async (_e, jsonText, password) => {
-      if (classifyMaamInput(jsonText ?? "")) {
-        const maam = await runMaamImport(jsonText, password ?? "");
+      const text = jsonText ?? "";
+      if (isSyncEnvelope(text)) {
+        try {
+          const payload = parseSyncPayload(
+            await decryptSyncJsonAsync(text, password ?? "")
+          );
+          return await applyImportedSyncPayload(payload);
+        } catch {
+          return { ok: false, error: "\u89E3\u5BC6\u5931\u8D25\uFF1A\u5BC6\u7801\u9519\u8BEF\u6216\u6587\u4EF6\u5DF2\u635F\u574F" };
+        }
+      }
+      const plainSync = tryParseSyncPayload(text);
+      if (plainSync) return applyImportedSyncPayload(plainSync);
+      if (classifyMaamInput(text)) {
+        const maam = await runMaamImport(text, password ?? "");
         return {
           ok: maam.ok,
           count: maam.addedAccounts + maam.updatedAccounts,
@@ -13336,14 +14672,16 @@ function registerIpcHandlers() {
         };
       }
       try {
-        const plain = decryptConfigJson(jsonText, password);
+        const plain = await decryptConfigJsonAsync(text, password);
+        const legacySync = tryParseSyncPayload(plain);
+        if (legacySync) return applyImportedSyncPayload(legacySync);
         const res = store.importConfig(plain);
         if (res.ok) {
           const nextActive = store.getAll().activeAccountId;
           if (nextActive) void viewManager.activateAccount(nextActive);
           else viewManager.emitSnapshot();
         }
-        return res;
+        return { ...res, sessionsApplied: 0, cookies: 0 };
       } catch {
         return { ok: false, error: "\u89E3\u5BC6\u5931\u8D25\uFF1A\u5BC6\u7801\u9519\u8BEF\u6216\u6587\u4EF6\u5DF2\u635F\u574F" };
       }
@@ -13356,8 +14694,21 @@ function registerIpcHandlers() {
   import_electron9.ipcMain.handle(
     "config:import",
     async (_e, jsonText, password) => {
-      if (classifyMaamInput(jsonText ?? "")) {
-        const maam = await runMaamImport(jsonText, password ?? "");
+      const text = jsonText ?? "";
+      if (isSyncEnvelope(text)) {
+        try {
+          const payload = parseSyncPayload(
+            await decryptSyncJsonAsync(text, password ?? "")
+          );
+          return await applyImportedSyncPayload(payload);
+        } catch {
+          return { ok: false, error: "\u89E3\u5BC6\u5931\u8D25\uFF1A\u5BC6\u7801\u9519\u8BEF\u6216\u6587\u4EF6\u5DF2\u635F\u574F" };
+        }
+      }
+      const plainSync = tryParseSyncPayload(text);
+      if (plainSync) return applyImportedSyncPayload(plainSync);
+      if (classifyMaamInput(text)) {
+        const maam = await runMaamImport(text, password ?? "");
         return {
           ok: maam.ok,
           count: maam.addedAccounts + maam.updatedAccounts,
@@ -13365,7 +14716,7 @@ function registerIpcHandlers() {
           maam
         };
       }
-      const res = store.importConfig(jsonText);
+      const res = store.importConfig(text);
       if (res.ok) {
         const nextActive = store.getAll().activeAccountId;
         if (nextActive) {
@@ -13374,7 +14725,7 @@ function registerIpcHandlers() {
           viewManager.emitSnapshot();
         }
       }
-      return res;
+      return { ...res, sessionsApplied: 0, cookies: 0 };
     }
   );
   import_electron9.ipcMain.handle("update:get-state", () => updateService.getState());
@@ -13411,7 +14762,7 @@ function registerIpcHandlers() {
     });
     if (res.canceled || !res.filePath) return { ok: false, error: "\u5DF2\u53D6\u6D88" };
     try {
-      import_node_fs4.default.writeFileSync(res.filePath, png);
+      import_node_fs6.default.writeFileSync(res.filePath, png);
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : "\u622A\u56FE\u4FDD\u5B58\u5931\u8D25" };
     }
@@ -13422,7 +14773,7 @@ function registerIpcHandlers() {
     if (typeof content !== "string" || content.length > 32 * 1024 * 1024) {
       return { ok: false, error: "\u5BFC\u51FA\u5185\u5BB9\u8FC7\u5927" };
     }
-    const safeName = import_node_path4.default.basename(String(defaultName || "ai-pro-export.txt")).replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").trim() || "ai-pro-export.txt";
+    const safeName = import_node_path6.default.basename(String(defaultName || "ai-pro-export.txt")).replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").trim() || "ai-pro-export.txt";
     const rawExt = safeName.split(".").pop() || "txt";
     const ext = /^[a-z0-9]{1,10}$/i.test(rawExt) ? rawExt : "txt";
     const res = await import_electron9.dialog.showSaveDialog(mainWindow, {
@@ -13431,7 +14782,7 @@ function registerIpcHandlers() {
     });
     if (res.canceled || !res.filePath) return { ok: false, error: "\u5DF2\u53D6\u6D88" };
     try {
-      import_node_fs4.default.writeFileSync(res.filePath, content, "utf-8");
+      import_node_fs6.default.writeFileSync(res.filePath, content, "utf-8");
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : "\u4FDD\u5B58\u5931\u8D25" };
     }
@@ -13488,16 +14839,37 @@ function registerIpcHandlers() {
     if (isSafeExternalUrl(url)) void import_electron9.shell.openExternal(url);
   });
   import_electron9.ipcMain.on("toolbox:clipboard-write", (_e, text) => import_electron9.clipboard.writeText(text ?? ""));
-  const autoBackupDir = () => import_node_path4.default.join(import_electron9.app.getPath("userData"), "auto-backups");
+  import_electron9.ipcMain.handle("bridge:status", () => browserBridge.status());
+  import_electron9.ipcMain.handle(
+    "bridge:update",
+    (_e, patch) => browserBridge.update(patch ?? {})
+  );
+  import_electron9.ipcMain.handle("bridge:ensure-key", () => browserBridge.ensurePairingKey());
+  import_electron9.ipcMain.handle("bridge:regenerate-key", () => browserBridge.regeneratePairingKey());
+  import_electron9.ipcMain.handle("bridge:prepare-extension", () => browserBridge.prepareExtensionDir());
+  import_electron9.ipcMain.handle("bridge:open-extension-dir", async () => {
+    const dir = browserBridge.status().extensionDir;
+    if (!dir) return { ok: false, error: "\u5C1A\u672A\u51C6\u5907\u6269\u5C55\u76EE\u5F55" };
+    const error = await import_electron9.shell.openPath(dir);
+    return error ? { ok: false, error } : { ok: true };
+  });
+  import_electron9.ipcMain.handle("im:list", () => imChannels.list());
+  import_electron9.ipcMain.handle("im:add", (_e, draft) => imChannels.add(draft));
+  import_electron9.ipcMain.handle(
+    "im:update",
+    (_e, id, patch) => imChannels.update(id, patch ?? {})
+  );
+  import_electron9.ipcMain.handle("im:remove", (_e, id) => imChannels.remove(id));
+  const autoBackupDir = () => import_node_path6.default.join(import_electron9.app.getPath("userData"), "auto-backups");
   import_electron9.ipcMain.handle("toolbox:auto-backup-now", () => {
     try {
       const dir = autoBackupDir();
-      import_node_fs4.default.mkdirSync(dir, { recursive: true });
+      import_node_fs6.default.mkdirSync(dir, { recursive: true });
       const stamp = (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace(/[:T]/g, "-");
-      const file = import_node_path4.default.join(dir, `ai-pro-config-${stamp}.json`);
-      import_node_fs4.default.writeFileSync(file, store.exportConfig(), "utf-8");
-      const files = import_node_fs4.default.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => ({ f, at: import_node_fs4.default.statSync(import_node_path4.default.join(dir, f)).mtimeMs })).sort((a, b) => b.at - a.at);
-      for (const old of files.slice(7)) import_node_fs4.default.unlinkSync(import_node_path4.default.join(dir, old.f));
+      const file = import_node_path6.default.join(dir, `ai-pro-config-${stamp}.json`);
+      import_node_fs6.default.writeFileSync(file, store.exportConfig(), "utf-8");
+      const files = import_node_fs6.default.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => ({ f, at: import_node_fs6.default.statSync(import_node_path6.default.join(dir, f)).mtimeMs })).sort((a, b) => b.at - a.at);
+      for (const old of files.slice(7)) import_node_fs6.default.unlinkSync(import_node_path6.default.join(dir, old.f));
       return { ok: true, path: file };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : "\u81EA\u52A8\u5907\u4EFD\u5931\u8D25" };
@@ -13506,10 +14878,10 @@ function registerIpcHandlers() {
   import_electron9.ipcMain.handle("toolbox:list-auto-backups", () => {
     try {
       const dir = autoBackupDir();
-      if (!import_node_fs4.default.existsSync(dir)) return [];
-      return import_node_fs4.default.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
-        const full = import_node_path4.default.join(dir, f);
-        const st = import_node_fs4.default.statSync(full);
+      if (!import_node_fs6.default.existsSync(dir)) return [];
+      return import_node_fs6.default.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
+        const full = import_node_path6.default.join(dir, f);
+        const st = import_node_fs6.default.statSync(full);
         return { name: f, path: full, at: st.mtimeMs, size: st.size };
       }).sort((a, b) => b.at - a.at);
     } catch {
@@ -13519,11 +14891,11 @@ function registerIpcHandlers() {
   import_electron9.ipcMain.handle("toolbox:restore-auto-backup", (_e, filePath) => {
     try {
       const dir = autoBackupDir();
-      const resolved = import_node_path4.default.resolve(filePath);
-      if (!resolved.startsWith(import_node_path4.default.resolve(dir) + import_node_path4.default.sep)) {
+      const resolved = import_node_path6.default.resolve(filePath);
+      if (!resolved.startsWith(import_node_path6.default.resolve(dir) + import_node_path6.default.sep)) {
         return { ok: false, error: "\u53EA\u80FD\u6062\u590D\u81EA\u52A8\u5907\u4EFD\u76EE\u5F55\u5185\u7684\u6587\u4EF6" };
       }
-      const res = store.importConfig(import_node_fs4.default.readFileSync(resolved, "utf-8"));
+      const res = store.importConfig(import_node_fs6.default.readFileSync(resolved, "utf-8"));
       if (res.ok) {
         const nextActive = store.getAll().activeAccountId;
         if (nextActive) void viewManager.activateAccount(nextActive);
@@ -13582,6 +14954,7 @@ if (!gotSingleInstanceLock) {
     }
     if (autoSyncTimer) clearInterval(autoSyncTimer);
     updateService?.dispose();
+    void browserBridge?.dispose();
     viewManager?.dispose();
   });
   import_electron9.app.on("window-all-closed", () => {

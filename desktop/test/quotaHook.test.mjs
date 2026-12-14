@@ -571,3 +571,54 @@ test('hook trigger: renamed subscription action (no-subs-3241m1p)', async () => 
   await sleep(120);
   assert.match(sandbox.__aiproCachedQuota.label, /^剩余 58%（已用 42%）/);
 });
+
+test('hook trigger: manifest chunk injection loads subscription (invoke-empty csr7)', async () => {
+  const holder = {};
+  const hatchEntry = [null, 888, (ctx) => {
+    var callServer = function () {};
+    var findSourceMapURL = function () {};
+    var createServerReference = function () {
+      return async function () { return {}; };
+    };
+    var fetchHatchNameRequirementAction = (0, createServerReference)("b1b2c3d4e5f60718293a4b5c6d7e8f90", callServer, void 0, findSourceMapURL, "fetchHatchNameRequirementAction");
+    ctx.s(["fetchHatchNameRequirementAction", 0, fetchHatchNameRequirementAction]);
+  }];
+  const runtime = fakeTurbopack([hatchEntry]);
+  const chunkText = 'x=(0,y.createServerReference)("a1b2c3d4e5f60718293a4b5c6d7e8f90",callServer,void 0,findSourceMapURL,"fetchSubscriptionAction");percentUsed';
+  const fetchImpl = (url) => {
+    const u = String(url);
+    if (u.includes('app-build-manifest.json')) {
+      return Promise.resolve({ ok: true,
+        headers: { get: () => 'application/json' },
+        clone() { return this; },
+        json: () => Promise.resolve({ pages: { '/settings': ['static/chunks/settings-abc.js'] } }),
+        text: () => Promise.resolve('{}') });
+    }
+    if (u.includes('settings-abc.js')) {
+      return Promise.resolve({ ok: true,
+        headers: { get: () => 'text/javascript' },
+        clone() { return this; },
+        text: () => Promise.resolve(chunkText) });
+    }
+    return Promise.resolve({ ok: false, status: 409,
+      headers: { get: () => 'text/x-component' },
+      clone() { return this; }, text: () => Promise.resolve('') });
+  };
+  const { sandbox } = turbopackHookPage(runtime, fetchImpl);
+  sandbox.__NEXT_DATA__ = { buildId: 'build123' };
+  sandbox.document = {
+    currentScript: null, readyState: 'complete',
+    scripts: [{ src: 'https://muse.ai/_next/static/build123/_buildManifest.js' }],
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: () => ({ remove() {} }),
+    head: { appendChild(el) {
+      runtime.chunks.push(subModuleEntry(holder, 15));
+      if (el.onload) el.onload();
+    } },
+  };
+  sandbox.__aiproTriggerQuota(true);
+  await sleep(300);
+  assert.match(sandbox.__aiproCachedQuota.label, /^剩余 85%（已用 15%）/);
+  assert.equal(holder.subId, TP_ACTION_ID);
+});

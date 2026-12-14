@@ -306,6 +306,86 @@ final class NativeQuota {
         return n;
     }
 
+    // -------------------------------------- 409 deployment-affinity repair
+    //
+    // A Muse subscription-action 409 with no quota label can mean the
+    // profile is pinned to a stale Vercel deployment (skew protection):
+    // the page/action id the profile cached no longer exists on the
+    // deployment its __vdpl affinity cookie routes to. Clearing ONLY
+    // deployment-affinity cookies (never auth/session) lets the next
+    // request land on the current deployment without logging out.
+
+    /**
+     * True only for stale deployment-affinity cookie names
+     * (__vdpl / __vercel* / *deployment* / *skew*). Auth/session
+     * shaped names are NEVER matched, even when they also carry a
+     * deployment/vercel marker (e.g. __vercel_auth, deployment_session,
+     * _vercel_jwt): clearing those would log the account out, which
+     * this automatic repair must not do.
+     */
+    static boolean isDeploymentAffinityCookie(String name) {
+        if (name == null) return false;
+        String n = name.trim().toLowerCase(Locale.ROOT);
+        if (n.isEmpty() || n.matches(".*[\\s;=].*")) return false;
+        if (n.contains("auth") || n.contains("session")
+                || n.contains("token") || n.contains("jwt")
+                || n.contains("login") || n.contains("password")
+                || n.contains("credential") || n.contains("sso")) {
+            return false;
+        }
+        return n.startsWith("__vdpl")
+                || n.startsWith("__vercel")
+                || n.startsWith("_vercel")
+                || n.contains("deployment")
+                || n.contains("skew");
+    }
+
+    /** Deployment-affinity cookie NAMES in a Cookie header (deduped,
+     *  header order). Names only — values never leave the header. */
+    static List<String> deploymentAffinityCookieNames(String header) {
+        List<String> out = new ArrayList<>();
+        for (String name : cookieNames(header)) {
+            if (isDeploymentAffinityCookie(name) && !out.contains(name)) {
+                out.add(name);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Set-Cookie value that expires one cookie immediately.
+     * {@code domain} null/empty = host-only variant for the URL the
+     * caller sets it on; a leading-dot domain expires the domain
+     * cookie. Returns "" for an unusable name/domain so callers can
+     * skip instead of writing a malformed header.
+     */
+    static String expiredCookieValue(String name, String domain) {
+        if (!isDeploymentAffinityCookie(name)) return "";
+        String d = domain == null ? "" : domain.trim()
+                .toLowerCase(Locale.ROOT);
+        if (!d.isEmpty() && !d.matches("\\.?[a-z0-9.-]+")) return "";
+        StringBuilder sb = new StringBuilder(name.trim())
+                .append("=; Path=/; Max-Age=0; ")
+                .append("Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure");
+        if (!d.isEmpty()) sb.append("; Domain=").append(d);
+        return sb.toString();
+    }
+
+    /**
+     * Muse native quota ended in a subscription-action 409 with no
+     * label: the only verdict eligible for the automatic
+     * deployment-affinity repair + one native retry. Proxy failures
+     * stay fail-closed and unauthenticated stays a login verdict —
+     * neither is a stale-deployment signal.
+     */
+    static boolean isMuseAction409NoLabel(String platform, Result res) {
+        return "muse".equals(platform) && res != null
+                && res.label.isEmpty()
+                && res.actionStatus == 409
+                && !res.unauthenticated
+                && !res.proxyFailed;
+    }
+
     // ------------------------------------------------------------ Muse RSC
 
     private static final Pattern CHUNK_RE = Pattern.compile(
