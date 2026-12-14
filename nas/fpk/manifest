@@ -1,5 +1,5 @@
 appname               = ai-pro-sync
-version               = 2.2.0
+version               = 2.2.1
 display_name          = AI Pro
 desc                  = AI Pro 完整多账号客户端（NAS 网页端）+ 四端同步中枢：Muse/Hark/ChatGPT 等多账号聊天（Cookie 隔离反向代理）、额度、健康检查与登录修复；Android/Windows/macOS 经 NAS 同步客户端 AES-256-GCM 加密文件，服务器看不到同步明文。含仅本应用代理/机场。
 platform              = all

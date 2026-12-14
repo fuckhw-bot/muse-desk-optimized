@@ -1,6 +1,6 @@
 {
   "name": "muse-desk",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "AI Pro — 20+ AI platform multi-account workspace",
   "main": "dist-electron/main.js",
   "repository": "https://github.com/fuckhw-bot/muse-desk-optimized.git",
