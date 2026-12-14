@@ -159,7 +159,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.3.1";
+    private static final String APP_VERSION = "2.3.2";
 
     static final class Account {
         String id;
@@ -2495,6 +2495,9 @@ public class MainActivity extends Activity {
             contactsList.addView(entryRow(R.drawable.ic_group,
                     Color.parseColor("#0F766E"), "群聊",
                     accounts.size() + " 个账号", () -> groupChat()));
+            contactsList.addView(entryRow(R.drawable.ic_folder,
+                    ACCENT, "从叠号导入", ".maam",
+                    () -> promptMaamImport()));
             View gap = new View(this);
             gap.setBackgroundColor(CANVAS);
             contactsList.addView(gap, new LinearLayout.LayoutParams(
@@ -2620,7 +2623,7 @@ public class MainActivity extends Activity {
                         v -> globalSearch()),
         }));
         col.addView(cellGroup(new View[]{
-                meCell(R.drawable.ic_group, ACCENT, "从叠号导入",
+                meCell(R.drawable.ic_folder, ACCENT, "从叠号导入",
                         label(".maam", 14, SECONDARY, false),
                         v -> promptMaamImport()),
         }));
@@ -8670,6 +8673,17 @@ public class MainActivity extends Activity {
         col.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView maamBtn = label("从叠号导入（.maam）", 15, Color.WHITE, true);
+        maamBtn.setGravity(Gravity.CENTER);
+        maamBtn.setMinimumHeight(dp(48));
+        maamBtn.setBackground(rounded(ACCENT, 0, 14));
+        maamBtn.setContentDescription("从叠号导入 .maam");
+        LinearLayout.LayoutParams maamLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        maamLp.setMargins(dp(20), dp(10), dp(20), dp(4));
+        maamBtn.setOnClickListener(v -> { dialog.dismiss(); promptMaamImport(); });
+        col.addView(maamBtn, maamLp);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);

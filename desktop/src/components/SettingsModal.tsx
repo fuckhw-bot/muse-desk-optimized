@@ -96,6 +96,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const maamInputRef = useRef<HTMLInputElement>(null);
   const [section, setSection] = useState(initialSection);
   const [storage, setStorage] = useState<StorageUsage | null>(null);
   const [storageFailed, setStorageFailed] = useState(false);
@@ -390,6 +391,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ...res.warnings,
     ].filter(Boolean);
     return `导入完成：${parts.join('；')}`;
+  };
+
+  const handleMaamFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 64 * 1024 * 1024) { setFeedback('导入文件过大（>64MB），已拒绝'); return; }
+    if (!window.confirm('从叠号导入：将增量合并账号、Cookie 登录态、代理、群聊记录、笔记与模板（不删除/不覆盖现有数据）。加密 .maam 需已在上方填入叠号同步口令。继续吗？')) return;
+    const text = await file.text();
+    const res = await window.museDesk.importMaamConfig(text, backupPassword);
+    setFeedback(formatMaamFeedback(res));
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1310,6 +1322,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h3 className="text-[15px] font-semibold text-[var(--wf-ink)] pb-1">
               备份与同步
             </h3>
+            <div className="rounded-xl border border-[var(--wf-primary)]/40 bg-[var(--wf-primary)]/10 px-4 py-4 space-y-2">
+              <p className="text-[14px] font-semibold text-[var(--wf-ink)]">从叠号导入</p>
+              <p className="text-[12px] text-[var(--wf-secondary)] leading-relaxed">选择叠号导出的 .maam 加密备份（先在下方填同步口令）或明文 JSON，增量合并账号与登录态，不覆盖现有数据。</p>
+              <button type="button" onClick={() => maamInputRef.current?.click()}
+                className="wf-press w-full h-10 rounded-full bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-[13px] font-medium text-white flex items-center justify-center gap-1.5">
+                <Upload className="w-3.5 h-3.5" /> 从叠号导入（.maam）
+              </button>
+              <input ref={maamInputRef} type="file" accept=".maam,application/json,.json,text/plain"
+                onChange={(e) => void handleMaamFile(e)} className="hidden" aria-label="选择叠号 .maam 文件" />
+            </div>
             <label htmlFor="backup-password" className="wf-label">备份密码 / 原同步口令</label>
             <input
               id="backup-password"

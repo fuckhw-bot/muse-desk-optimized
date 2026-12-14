@@ -18,6 +18,7 @@ import {
   Sun,
   SunMoon,
   Tag,
+  Upload,
   User,
   UserPlus,
   Users,
@@ -492,6 +493,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ...(onOpenTasks ? [{ label: '日程任务', Icon: CalendarClock, color: '#4C8DFF', action: onOpenTasks }] : []),
     ...(onOpenNotes ? [{ label: '笔记本', Icon: NotebookPen, color: '#2AB7A9', action: onOpenNotes }] : []),
     ...(onOpenToolbox ? [{ label: '工具箱', Icon: Compass, color: '#1677FF', action: () => onOpenToolbox('prompts') }] : []),
+    { label: '从叠号导入', Icon: Upload, color: '#1677FF', action: () => onOpenSettings('backup') },
   ];
 
   return (
@@ -543,7 +545,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div key={view} className={`wf-view-enter wf-scroll flex-1 min-h-0 overflow-y-auto pb-2 relative ${view === 'contacts' ? 'pr-8' : ''}`} ref={listScrollRef}>
           {view === 'discover' && (
             <div className="pb-4">
-              {discoverGrid.map((item) => cellRow(item.label, item.Icon, item.color, item.action))}
+              {discoverGrid.map((item) => cellRow(item.label, item.Icon, item.color, item.action, item.label === '从叠号导入' ? '.maam' : undefined))}
             </div>
           )}
 
@@ -585,6 +587,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {cellRow('性能与存储', Gauge, '#1677FF', () => onOpenSettings('performance'))}
               {cellRow('代理池', Network, '#2AB7A9', () => onOpenSettings('proxy'))}
               {cellRow('备份与同步', Archive, '#4C8DFF', () => onOpenSettings('backup'))}
+              {cellRow('从叠号导入', Upload, '#1677FF', () => onOpenSettings('backup'), '.maam')}
               {cellRow('软件更新', RefreshCw, '#1677FF', () => onOpenSettings('update'),
                 hasUpdateAvailable ? '有新版本' : undefined)}
               {cellRow('账号健康检查', Gauge, '#2AB7A9', () => onOpenSettings('health'))}
@@ -614,6 +617,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <>
                 {/* WeChat contacts entry rows */}
                 {entryRow('新的朋友', UserPlus, '#1677FF', onAddAccount)}
+                {entryRow('从叠号导入', Upload, '#1677FF', () => onOpenSettings('backup'), '.maam')}
                 {onOpenBroadcast && entryRow('群聊', MessagesSquare, '#1677FF', onOpenBroadcast,
                   accounts.length < 2 ? '需 2 个账号' : `${accounts.length} 个账号可选`, accounts.length < 2)}
                 {entryRow('标签 · 平台筛选', Tag, '#4C8DFF', () => {
