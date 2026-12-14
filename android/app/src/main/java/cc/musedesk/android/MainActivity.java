@@ -158,7 +158,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.2.1";
+    private static final String APP_VERSION = "2.2.2";
 
     static final class Account {
         String id;
@@ -697,6 +697,93 @@ public class MainActivity extends Activity {
         return d;
     }
 
+    // ---- Liquid Glass (tasteful, fake-glass): translucent fill +
+    // specular hairline edge + elevation shadow. No backdrop blur:
+    // RenderEffect blur needs API 31+ and a captured backdrop, and
+    // re-blurring scrolling rows under the capsule is exactly the
+    // jank/stability risk this app must not take. Alpha stays high
+    // (>=0.92) so secondary text keeps AA contrast over any row,
+    // avatar or photo passing underneath.
+    private static int withAlpha(int color, int alpha) {
+        return Color.argb(Math.max(0, Math.min(255, alpha)),
+                Color.red(color), Color.green(color), Color.blue(color));
+    }
+
+    private int glassAlpha() { return isDark ? 235 : 240; } // ~0.92/0.94
+
+    private GradientDrawable glassBg(int fill, int alpha, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(withAlpha(fill, alpha));
+        d.setCornerRadius(dp(radiusDp));
+        // Specular edge: bright rim in light, faint rim in dark.
+        d.setStroke(Math.max(1, dp(1) / 2), isDark
+                ? withAlpha(Color.WHITE, 36) : withAlpha(Color.WHITE, 160));
+        return d;
+    }
+
+    /** Glass surface with instant pressed/focused states (no animation). */
+    private android.graphics.drawable.StateListDrawable glassStateBg(
+            int fill, int alpha, int radiusDp) {
+        int pressedFill = Color.rgb(
+                (int) (Color.red(fill) * 0.92 + Color.red(INK) * 0.08),
+                (int) (Color.green(fill) * 0.92 + Color.green(INK) * 0.08),
+                (int) (Color.blue(fill) * 0.92 + Color.blue(INK) * 0.08));
+        GradientDrawable focused = glassBg(fill, alpha, radiusDp);
+        focused.setStroke(dp(1), ACCENT);
+        android.graphics.drawable.StateListDrawable st =
+                new android.graphics.drawable.StateListDrawable();
+        st.addState(new int[]{android.R.attr.state_pressed},
+                glassBg(pressedFill, alpha, radiusDp));
+        st.addState(new int[]{android.R.attr.state_focused}, focused);
+        st.addState(new int[]{}, glassBg(fill, alpha, radiusDp));
+        return st;
+    }
+
+    /** Pressed/focused overlay for rows sitting ON a glass surface:
+     *  default fully transparent so the glass shows through (an opaque
+     *  PAGE row background would paint the glass away). */
+    private android.graphics.drawable.StateListDrawable glassRowBg(
+            int radiusDp) {
+        GradientDrawable focused = new GradientDrawable();
+        focused.setColor(Color.TRANSPARENT);
+        focused.setCornerRadius(dp(radiusDp));
+        focused.setStroke(dp(1), ACCENT);
+        android.graphics.drawable.StateListDrawable st =
+                new android.graphics.drawable.StateListDrawable();
+        st.addState(new int[]{android.R.attr.state_pressed},
+                rounded(withAlpha(INK, isDark ? 30 : 20), 0, radiusDp));
+        st.addState(new int[]{android.R.attr.state_focused}, focused);
+        st.addState(new int[]{}, rounded(Color.TRANSPARENT, 0, radiusDp));
+        return st;
+    }
+
+    /** Bottom-sheet grabber pill. */
+    private View sheetGrabber() {
+        View handle = new View(this);
+        handle.setBackground(rounded(withAlpha(TERTIARY, 140), 0, 999));
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(dp(36), dp(5));
+        lp.gravity = Gravity.CENTER_HORIZONTAL;
+        lp.setMargins(0, dp(10), 0, dp(6));
+        handle.setLayoutParams(lp);
+        return handle;
+    }
+
+    /** Scroll clearance under the floating capsule nav: nominal
+     *  capsule 64dp + 10dp gap + nav/IME extra + 16dp breathing. */
+    private int capsuleClearancePx() {
+        int extra = InsetMath.bottomBarExtra(navInsetBottom, imeInsetBottom);
+        return InsetMath.capsuleClearance(dp(64), dp(10), extra, dp(16));
+    }
+
+    private void applyCapsuleClearance(ScrollView scroll) {
+        if (scroll == null) return;
+        scroll.setClipToPadding(false); // rows slide under the capsule
+        setPaddingIfChanged(scroll, scroll.getPaddingLeft(),
+                scroll.getPaddingTop(), scroll.getPaddingRight(),
+                capsuleClearancePx());
+    }
+
     private TextView label(String text, float sizeSp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(text);
@@ -831,13 +918,13 @@ public class MainActivity extends Activity {
      *  light+dark since INK flips), accent ring for D-pad/keyboard focus.
      *  Rows previously had no pressed feedback at all (MD3 state layer). */
     private android.graphics.drawable.StateListDrawable pressedBg(int base, int radiusDp) {
-        int pressed = Color.rgb(
+        int pressed = Color.argb(Color.alpha(base),
                 (int) (Color.red(base) * 0.92 + Color.red(INK) * 0.08),
                 (int) (Color.green(base) * 0.92 + Color.green(INK) * 0.08),
                 (int) (Color.blue(base) * 0.92 + Color.blue(INK) * 0.08));
         android.graphics.drawable.StateListDrawable s =
                 new android.graphics.drawable.StateListDrawable();
-        int disabled = Color.rgb(
+        int disabled = Color.argb(Color.alpha(base),
                 (int) (Color.red(base) * 0.55 + Color.red(CANVAS) * 0.45),
                 (int) (Color.green(base) * 0.55 + Color.green(CANVAS) * 0.45),
                 (int) (Color.blue(base) * 0.55 + Color.blue(CANVAS) * 0.45));
@@ -1218,23 +1305,19 @@ public class MainActivity extends Activity {
     private void applyBottomBarInsets() {
         int extra = InsetMath.bottomBarExtra(navInsetBottom, imeInsetBottom);
         if (tabBarWrap != null) {
-            // 2.0.5: the inset belongs INSIDE each tab item, not as
-            // dead padding below it -- taps on the lower half of a
-            // label used to land in non-clickable padding / the
-            // gesture strip and do nothing.
-            setPaddingIfChanged(tabBarWrap, 0, 0, 0, 0);
-            for (LinearLayout item : tabItems) {
-                if (item == null) continue;
-                setPaddingIfChanged(item, 0, dp(6), 0, dp(4) + extra);
-                LinearLayout.LayoutParams lp =
-                        (LinearLayout.LayoutParams) item.getLayoutParams();
-                int h = dp(58) + extra;
-                if (lp != null && lp.height != h) {
-                    lp.height = h;
-                    item.setLayoutParams(lp);
-                }
-            }
+            // Floating capsule: fixed-height pill lifted 10dp above
+            // the nav bar (extra), never stretched by the inset --
+            // the old in-flow bar grew each item by the inset, which
+            // is what made labels sit in dead padding. The whole
+            // capsule is the touch target now.
+            setPaddingIfChanged(tabBarWrap, dp(16), 0, dp(16),
+                    dp(10) + extra);
         }
+        // Lists scroll UNDER the capsule; bottom padding lets the
+        // last row clear it (recomputed when nav/IME state changes).
+        applyCapsuleClearance(contactsScroll);
+        applyCapsuleClearance(discoverScroll);
+        applyCapsuleClearance(meScroll);
         if (webBottomBar != null) {
             // web screen (1.9.7, no bottom bar): only nav clearance.
             setPaddingIfChanged(webBottomBar, 0, 0, 0, extra);
@@ -1303,14 +1386,17 @@ public class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(CANVAS);
 
-        // ---- main shell: tab pages + bottom tab bar （消息/联系人/我的）
-        LinearLayout main = new LinearLayout(this);
-        main.setOrientation(LinearLayout.VERTICAL);
+        // ---- main shell: tab pages + floating capsule nav overlay
+        // （通讯录/发现/我）. Content is full-bleed and scrolls under
+        // the capsule; each list carries capsuleClearancePx() bottom
+        // padding so its last row is never trapped beneath it.
+        FrameLayout main = new FrameLayout(this);
         mainRoot = main;
         FrameLayout content = new FrameLayout(this);
         tabContent = content;
-        main.addView(content, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        main.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         // Lazy tab pages: building all three before first paint froze
         // cold start. Only 通讯录 (merged 消息+通讯录) is built now;
         // 发现/我 build on first visit in showTab().
@@ -1318,7 +1404,11 @@ public class MainActivity extends Activity {
         content.addView(tabPages[0], new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        main.addView(buildTabBar());
+        FrameLayout.LayoutParams capsuleLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        capsuleLp.gravity = Gravity.BOTTOM;
+        main.addView(buildTabBar(), capsuleLp);
         root.addView(main, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1583,17 +1673,47 @@ public class MainActivity extends Activity {
         }
     }
 
-    private LinearLayout buildTabBar() {
+    /** Paint tab selection instantly: blue icon/label + soft-blue
+     *  glass pill behind the selected item. No click/switch animation
+     *  on the bottom icons (user rule) -- colour and pill only. */
+    private void paintTabSelection(int selected) {
+        for (int j = 0; j < 3; j++) {
+            boolean on = j == selected;
+            // Not ACCENT: #1677FF on the soft-blue pill is ~3.5:1.
+            // Light uses primary-hover #0B57C4 (~5.2:1 on the pill,
+            // AA for the 11sp label); dark ACCENT_TEXT #5EA8FF is
+            // already 5.2:1 on its pill.
+            int c = on ? (isDark ? ACCENT_TEXT
+                    : Color.parseColor("#0B57C4")) : SECONDARY;
+            if (tabIcons[j] != null) tabIcons[j].setColorFilter(c);
+            if (tabLabels[j] != null) tabLabels[j].setTextColor(c);
+            if (tabItems[j] != null) {
+                tabItems[j].setBackground(on
+                        ? glassStateBg(CUSTOM_SOFT, isDark ? 200 : 185, 999)
+                        : glassRowBg(999));
+                tabItems[j].setSelected(on);
+            }
+        }
+    }
+
+    /** Floating Liquid Glass capsule nav (叠号 v0.8 pattern, toned
+     *  down): translucent pill lifted off the bottom edge, content
+     *  scrolls beneath it. Three tabs only, quota-only list and no
+     *  right-side index are untouched. */
+    private View buildTabBar() {
         LinearLayout wrap = new LinearLayout(this);
-        tabBarWrap = wrap; // bottom padding absorbs the nav-bar inset
+        tabBarWrap = wrap; // bottom padding = 10dp gap + nav inset
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackgroundColor(TAB_BG);
-        wrap.addView(hairlineView());
+        wrap.setPadding(dp(16), 0, dp(16), dp(10));
+        wrap.setClipChildren(false); // badge + shadow spill past bounds
+        wrap.setClipToPadding(false);
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackground(glassBg(TAB_BG, glassAlpha(), 32));
+        bar.setElevation(dp(12)); // soft float shadow over the list
+        bar.setPadding(dp(6), dp(6), dp(6), dp(6));
         bar.setClipChildren(false); // tab badge straddles the icon corner
         bar.setClipToPadding(false);
-        bar.setPadding(0, 0, 0, 0);
         String[] names = {"通讯录", "发现", "我"};
         int[] icons = {R.drawable.ic_tab_contacts_outline,
                 R.drawable.ic_tab_discover_outline,
@@ -1603,31 +1723,22 @@ public class MainActivity extends Activity {
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
-            item.setPadding(0, dp(6), 0, dp(4));
+            item.setPadding(0, dp(5), 0, dp(4));
+            item.setMinimumHeight(dp(52));
             item.setClickable(true);
             item.setFocusable(true);
-            // Instant pressed feedback (no icon animation, per user):
-            // borderless ripple clipped to the item bounds.
-            android.util.TypedValue ripple = new android.util.TypedValue();
-            if (getTheme().resolveAttribute(
-                    android.R.attr.selectableItemBackground, ripple, true)) {
-                item.setBackgroundResource(ripple.resourceId);
-            }
             item.setContentDescription(names[i]);
             tabItems[i] = item;
             FrameLayout iconWrap = new FrameLayout(this);
-            // Badge straddles the icon corner; default clipChildren would
-            // slice off the part outside the 28dp wrap (flat-cut badge).
             iconWrap.setClipChildren(false);
             iconWrap.setClipToPadding(false);
             item.setClipChildren(false);
             item.setClipToPadding(false);
             ImageView icon = new ImageView(this);
             icon.setImageResource(icons[i]);
-            icon.setColorFilter(i == currentTab ? TAB_ACTIVE : SECONDARY);
             icon.setScaleType(ImageView.ScaleType.CENTER);
             FrameLayout.LayoutParams iconLp =
-                    new FrameLayout.LayoutParams(dp(26), dp(26));
+                    new FrameLayout.LayoutParams(dp(25), dp(25));
             iconLp.gravity = Gravity.CENTER;
             iconWrap.addView(icon, iconLp);
             tabIconWraps[i] = iconWrap;
@@ -1638,21 +1749,18 @@ public class MainActivity extends Activity {
                         new FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(16));
                 badgeLp.gravity = Gravity.TOP | Gravity.END;
-                // Centre of a 1-digit badge sits on the icon's top-right
-                // corner; wider pills grow leftwards, right edge fixed.
-                badgeLp.setMargins(0, -dp(2), dp(8), 0);
+                badgeLp.setMargins(0, -dp(2), dp(7), 0);
                 iconWrap.addView(tabBadge, badgeLp);
             }
             LinearLayout.LayoutParams iconWrapLp =
-                    new LinearLayout.LayoutParams(dp(48), dp(30));
+                    new LinearLayout.LayoutParams(dp(48), dp(28));
             iconWrapLp.gravity = Gravity.CENTER_HORIZONTAL;
             item.addView(iconWrap, iconWrapLp);
-            TextView text = label(names[i], 11,
-                    i == currentTab ? TAB_ACTIVE : SECONDARY, false);
+            TextView text = label(names[i], 11, SECONDARY, false);
             text.setGravity(Gravity.CENTER);
             text.setSingleLine(true);
             text.setIncludeFontPadding(false);
-            text.setPadding(0, dp(3), 0, 0);
+            text.setPadding(0, dp(2), 0, 0);
             item.addView(text, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1660,9 +1768,7 @@ public class MainActivity extends Activity {
             tabLabels[i] = text;
             item.setOnClickListener(v -> {
                 if (tab == currentTab && !inWebView) {
-                    // Re-tap: scroll to top only. showTab() here
-                    // rebuilt the page (发现/我) and the contacts
-                    // list underneath the scroll -- tap jitter.
+                    // Re-tap: scroll to top only (no rebuild jitter).
                     ScrollView cur = tab == 0 ? contactsScroll
                             : tab == 1 ? discoverScroll : meScroll;
                     if (cur != null) cur.smoothScrollTo(0, 0);
@@ -1670,17 +1776,13 @@ public class MainActivity extends Activity {
                 }
                 // Paint selection first, build/switch next frame:
                 // rebuilding 发现/我 synchronously made taps look dead.
-                for (int j = 0; j < 3; j++) {
-                    int c = j == tab ? TAB_ACTIVE : SECONDARY;
-                    if (tabIcons[j] != null) tabIcons[j].setColorFilter(c);
-                    if (tabLabels[j] != null) tabLabels[j].setTextColor(c);
-                }
+                paintTabSelection(tab);
                 v.post(() -> showTab(tab));
             });
-            // No pressed-state background/animation on tab icons
-            // (user request): selection shows by color only.
-            bar.addView(item, new LinearLayout.LayoutParams(0, dp(58), 1f));
+            bar.addView(item, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
+        paintTabSelection(currentTab);
         wrap.addView(bar);
         return wrap;
     }
@@ -1726,21 +1828,14 @@ public class MainActivity extends Activity {
             tabPages[i].setAlpha(1f);
             tabPages[i].setTranslationX(0f);
             }
-            int color = i == tab ? TAB_ACTIVE : SECONDARY;
             tabIcons[i].setImageResource(outline[i]);
-            tabIcons[i].setColorFilter(color);
-            if (tabIconWraps[i] != null) {
-                // No floating pill (WeChat model): selection by colour.
-                tabIconWraps[i].setBackground(null);
-            }
-            if (tabItems[i] != null) tabItems[i].setSelected(i == tab);
-            tabLabels[i].setTextColor(color);
             tabLabels[i].setTypeface(Typeface.DEFAULT);
             if (tabLabels[i].getParent() instanceof View) {
                 ((View) tabLabels[i].getParent()).setContentDescription(
                         tabLabels[i].getText() + (i == tab ? "，已选中" : ""));
             }
         }
+        paintTabSelection(tab);
         refreshAll();
     }
 
@@ -2169,6 +2264,7 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false); // WeChat: no persistent scrollbar
         contactsScroll = scroll;
+        applyCapsuleClearance(scroll);
         scroll.setFillViewport(true);
         contactsList = new LinearLayout(this);
         contactsList.setOrientation(LinearLayout.VERTICAL);
@@ -2383,6 +2479,7 @@ public class MainActivity extends Activity {
         page.addView(topBar("发现", false));
         ScrollView scroll = new ScrollView(this);
         discoverScroll = scroll;
+        applyCapsuleClearance(scroll);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -2430,6 +2527,7 @@ public class MainActivity extends Activity {
         page.addView(topBar("我", false));
         ScrollView scroll = new ScrollView(this);
         meScroll = scroll;
+        applyCapsuleClearance(scroll);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -2522,6 +2620,9 @@ public class MainActivity extends Activity {
                 meCell(R.drawable.ic_broadcast, ACCENT, "后台保活",
                         null,
                         v -> keepAliveMenu()),
+                meCell(R.drawable.ic_lock, ACCENT, "自动审批权限",
+                        null,
+                        v -> autoApproveMenu()),
         }));
         col.addView(cellGroup(new View[]{
                 meCell(R.drawable.ic_storage, ACCENT, "缓存与数据",
@@ -2678,6 +2779,44 @@ public class MainActivity extends Activity {
                                         })
                                 .setNegativeButton("取消", null).show(),
                 });
+    }
+
+    /** Auto-approve in-page tool/permission prompts (叠号
+     *  autoApprove): default off, this device only. The watcher
+     *  script self-gates by host/prompt shape and never clicks
+     *  always-allow or danger prompts (see AutoApprove.java). */
+    private boolean autoApproveEnabled() {
+        return prefs != null
+                && prefs.getBoolean(AutoApprove.PREF_KEY, false);
+    }
+
+    private void autoApproveMenu() {
+        boolean on = autoApproveEnabled();
+        dialog().setTitle("自动审批权限请求")
+                .setMessage("当前：" + (on ? "开" : "关")
+                        + "\n\n开启后自动允许账号页面里的工具授权"
+                        + "（上传/分享/运行/访问等，只点「本次允许」），"
+                        + "后台账号不会卡在授权弹窗上。"
+                        + "\n\n删除、退出登录、支付、密码、密钥等高危请求"
+                        + "不会自动处理，仍需你手动确认；「始终允许」也"
+                        + "永远不会自动点。默认关闭，仅本机生效，不随同步开启。")
+                .setPositiveButton(on ? "关闭" : "开启", (d, w) -> {
+                    boolean next = !autoApproveEnabled();
+                    prefs.edit().putBoolean(AutoApprove.PREF_KEY, next)
+                            .apply();
+                    // Live-apply to open account pages; new pages read
+                    // the pref at page-start / document-start.
+                    for (WebView view : liveViews.values()) {
+                        try {
+                            view.evaluateJavascript(next
+                                    ? AutoApprove.script(true)
+                                    : AutoApprove.setScript(false), null);
+                        } catch (Exception ignored) { }
+                    }
+                    toast(next ? "自动审批已开启" : "自动审批已关闭");
+                    showTab(2);
+                })
+                .setNegativeButton("取消", null).show();
     }
 
     private String themeLabel() {
@@ -3817,21 +3956,22 @@ public class MainActivity extends Activity {
     private void showChatGridMenu() {
         Account a = findAccount(activeId);
         Dialog dialog = new Dialog(this);
+        // Outer col is the transparent floating margin (insets pad
+        // it); inner sheet is the glass surface.
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable sheetBg = new GradientDrawable();
-        sheetBg.setColor(TAB_BG);
-        float sr = dp(12); // top corners only, like the action sheet
-        sheetBg.setCornerRadii(new float[]{sr, sr, sr, sr, 0, 0, 0, 0});
-        col.setBackground(sheetBg);
-        col.setPadding(dp(16), dp(12), dp(16), dp(24));
-        View handle = new View(this); // sheet affordance
-        handle.setBackground(rounded(TERTIARY, 0, 999));
-        LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(36), dp(4));
-        handleLp.gravity = Gravity.CENTER_HORIZONTAL;
-        handleLp.setMargins(0, 0, 0, dp(16));
-        handle.setLayoutParams(handleLp);
-        col.addView(handle);
+        col.setBackgroundColor(Color.TRANSPARENT);
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackground(glassBg(TAB_BG, glassAlpha(), 28));
+        sheet.setElevation(dp(16));
+        sheet.setClipToOutline(true);
+        sheet.setPadding(dp(16), 0, dp(16), dp(20));
+        col.addView(sheet);
+        View handle = sheetGrabber();
+        ((LinearLayout.LayoutParams) handle.getLayoutParams())
+                .setMargins(0, dp(10), 0, dp(14));
+        sheet.addView(handle);
         int zoom = a == null ? 100 : a.zoomPercent;
         // Upload first, then only page tools with a real job (pruned:
         // 阅读模式/总结本页/翻译选中/收藏本页 were fragile or duplicated
@@ -3869,7 +4009,8 @@ public class MainActivity extends Activity {
                 item.setOrientation(LinearLayout.VERTICAL);
                 item.setGravity(Gravity.CENTER);
                 FrameLayout tile = new FrameLayout(this);
-                tile.setBackground(rounded(SEARCH_BG, HAIRLINE, 12)); // white tile needs an edge on #F7F7F7
+                tile.setBackground(glassBg(SEARCH_BG,
+                        isDark ? 200 : 215, 16)); // glass tile on glass
                 ImageView icon = iconView(icons[idx], 28, SECONDARY);
                 FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(28), dp(28));
                 ilp.gravity = Gravity.CENTER;
@@ -3881,12 +4022,12 @@ public class MainActivity extends Activity {
                 text.setPadding(0, dp(8), 0, 0);
                 item.addView(text);
                 item.setContentDescription(labels[idx]);
-                item.setBackground(pressedBg(TAB_BG, 12));
+                item.setBackground(glassRowBg(16));
                 item.setOnClickListener(v -> { dialog.dismiss(); actions[idx].run(); });
                 grid.addView(item, new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             }
-            col.addView(grid);
+            sheet.addView(grid);
         }
         dialog.setContentView(col);
         Window window = dialog.getWindow();
@@ -3898,9 +4039,8 @@ public class MainActivity extends Activity {
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.WRAP_CONTENT);
         }
-        // Base padding matches col.setPadding above; nav/IME inset is
-        // added on top so the grid clears the navigation bar.
-        applySheetInsets(dialog, col, dp(16), dp(12), dp(16), dp(24));
+        // Floating margins: 12dp sides/bottom + nav/IME clearance.
+        applySheetInsets(dialog, col, dp(12), 0, dp(12), dp(12));
         dialog.show();
     }
 
@@ -8115,7 +8255,9 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------- bottom sheet
 
-    /** WeChat-style bottom sheet: 28dp top corners, 56dp rows, cancel apart. */
+    /** Floating Liquid Glass bottom sheet: 28dp corners all round,
+     *  12dp side/bottom margins, grabber, 56dp rows, cancel as its
+     *  own glass capsule apart (叠号 v0.8 pattern, WeChat rows). */
     private void showBottomSheet(String title, String[] labels, int dangerIndex,
                                  Runnable[] actions) {
         showBottomSheet(title, labels,
@@ -8130,24 +8272,23 @@ public class MainActivity extends Activity {
         Dialog dialog = new Dialog(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackgroundColor(CANVAS);
+        col.setBackgroundColor(Color.TRANSPARENT); // sheet floats
         col.setPadding(0, 0, 0, 0);
 
         LinearLayout sheet = new LinearLayout(this);
         sheet.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(PAGE);
-        float r = dp(16); // M3 sheet: 16dp top corners only
-        bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
-        sheet.setBackground(bg);
-        sheet.setPadding(0, dp(4), 0, dp(4));
+        sheet.setBackground(glassBg(PAGE, glassAlpha(), 28));
+        sheet.setElevation(dp(16));
+        sheet.setClipToOutline(true); // rows clip to the glass corners
+        sheet.setPadding(0, 0, 0, dp(6));
+        sheet.addView(sheetGrabber());
         if (title != null && !title.isEmpty()) {
             TextView t = label(title, 13, SECONDARY, false);
             t.setGravity(Gravity.CENTER);
             t.setMaxLines(2); // long phrase/template titles can't fill the sheet
             t.setEllipsize(android.text.TextUtils.TruncateAt.END);
             t.setLineSpacing(0, 1.3f);
-            t.setPadding(dp(16), dp(12), dp(16), dp(4));
+            t.setPadding(dp(16), dp(2), dp(16), dp(6));
             sheet.addView(t);
         }
         java.util.Set<Integer> danger = new HashSet<>();
@@ -8159,7 +8300,7 @@ public class MainActivity extends Activity {
             boolean isDisabled = disabled.contains(i);
             TextView row = label(labels[i], 17,
                     isDisabled ? TERTIARY : danger.contains(i) ? DANGER : INK, false);
-            row.setBackground(pressedBg(PAGE, 0));
+            row.setBackground(glassRowBg(0));
             row.setGravity(Gravity.CENTER);
             row.setLineSpacing(0, 1.25f);
             row.setPadding(dp(16), dp(8), dp(16), dp(8));
@@ -8201,7 +8342,9 @@ public class MainActivity extends Activity {
         cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(dp(16), dp(8), dp(16), dp(8));
         cancel.setMinimumHeight(dp(56));
-        cancel.setBackground(pressedBg(PAGE, 0));
+        cancel.setBackground(glassStateBg(PAGE, glassAlpha(), 28));
+        cancel.setElevation(dp(12));
+        cancel.setClipToOutline(true);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
         clp.setMargins(0, dp(8), 0, 0); // 8dp gray groove above cancel
@@ -8219,8 +8362,8 @@ public class MainActivity extends Activity {
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.WRAP_CONTENT);
         }
-        // 取消 row must clear the navigation bar (see applySheetInsets).
-        applySheetInsets(dialog, col, 0, 0, 0, 0);
+        // Floating margins: 12dp sides/bottom + nav/IME clearance.
+        applySheetInsets(dialog, col, dp(12), 0, dp(12), dp(12));
         dialog.show();
     }
 
@@ -8235,9 +8378,9 @@ public class MainActivity extends Activity {
         Dialog dialog = new Dialog(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackground(rounded(PAGE, HAIRLINE, 20));
+        col.setBackground(glassBg(PAGE, glassAlpha(), 28));
         col.setClipToOutline(true);
-        col.setElevation(dp(8));
+        col.setElevation(dp(16));
 
         TextView title = label("添加账号", 18, INK, true);
         title.setGravity(Gravity.CENTER_VERTICAL);
@@ -8279,7 +8422,7 @@ public class MainActivity extends Activity {
                 LinearLayout cell = new LinearLayout(this);
                 cell.setOrientation(LinearLayout.VERTICAL);
                 cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                cell.setBackground(pressedBg(PAGE, 12));
+                cell.setBackground(glassRowBg(16));
                 cell.setPadding(dp(2), dp(8), dp(2), dp(8));
                 cell.setMinimumHeight(dp(86));
                 cell.setContentDescription("添加" + PLATFORM_LABELS[i] + "账号");
@@ -8340,9 +8483,9 @@ public class MainActivity extends Activity {
         cancel.setGravity(Gravity.CENTER);
         cancel.setMinimumHeight(dp(52));
         cancel.setPadding(dp(16), dp(8), dp(16), dp(8));
-        // Square pressed background; the container's clipToOutline
-        // rounds its bottom corners to the 20dp dialog radius.
-        cancel.setBackground(pressedBg(PAGE, 0));
+        // Transparent pressed overlay; the container's clipToOutline
+        // rounds its bottom corners to the 28dp glass radius.
+        cancel.setBackground(glassRowBg(0));
         cancel.setOnClickListener(v -> dialog.dismiss());
         col.addView(cancel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -8606,6 +8749,13 @@ public class MainActivity extends Activity {
                 if (QuotaHook.supports(account.platform)) {
                     view.evaluateJavascript(QuotaHook.SCRIPT, null);
                 }
+                // Auto-approve watcher (opt-in): re-checked per page
+                // so toggling needs no view recreation. OAuth popups
+                // deliberately get no watcher.
+                if (autoApproveEnabled()) {
+                    view.evaluateJavascript(
+                            AutoApprove.script(true), null);
+                }
             }
 
             @Override
@@ -8616,6 +8766,12 @@ public class MainActivity extends Activity {
                 try { cookieManagerFor(account).flush(); }
                 catch (Exception ignored) { }
                 injectDarkCss(view); // head/body now exist for sure
+                // Watcher re-inject (install-once + scan): covers
+                // page-start injection landing in the previous doc.
+                if (autoApproveEnabled()) {
+                    view.evaluateJavascript(
+                            AutoApprove.script(true), null);
+                }
                 injectMuseChrome(view, account);
                 persistLiveSession();
                 if (webProgress != null && account.id.equals(activeId)) {

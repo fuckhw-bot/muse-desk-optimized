@@ -58,8 +58,12 @@ import {
 } from '../src/lib/loginState';
 import { decideProfileUpdate } from '../src/lib/profileValidation';
 import { parseAccountTimezone } from '../src/lib/timezone';
+import { autoApproveSetScript } from '../src/lib/autoApprove';
 import { normalizeProxyRules } from '../src/lib/proxyRules';
-import { resolveLocalHttpProxy } from './proxyBridge';
+import {
+  isLocalProxyBridgeAlive,
+  resolveLocalHttpProxy,
+} from './proxyBridge';
 import {
   diagnoseQuotaProbe,
   isQuotaLabel,
@@ -1518,7 +1522,17 @@ export class ViewManager {
     const effectiveProxy =
       account.proxyUrl.trim() || this.store.getSettings().globalProxyUrl.trim();
     if (this.appliedProxies.get(partition) === effectiveProxy) {
-      return;
+      // 叠号 v0.8.0 proxy_bridge alive check: the cache key is the
+      // proxy string, so a bridge listener that died (fatal accept
+      // error) or was LRU-evicted is invisible here — the session
+      // would keep pointing at a dead local port and every quota
+      // request would fail until restart. Re-apply (recreate the
+      // bridge, setProxy the new port) when it is not alive.
+      const needsBridge = effectiveProxy
+        && normalizeProxyRules(effectiveProxy)?.needsBridge;
+      if (!needsBridge || isLocalProxyBridgeAlive(effectiveProxy)) {
+        return;
+      }
     }
     const ses = session.fromPartition(partition);
     if (effectiveProxy) {
@@ -1823,6 +1837,17 @@ export class ViewManager {
     return tz ? [`--aipro-timezone=${tz}`] : [];
   }
 
+  /** Account-view preload args: timezone + auto-approve opt-in.
+   *  Auth/OAuth popups use timezoneArgs only — consent prompts in a
+   *  login popup are never auto-approved. */
+  private accountViewArgs(account: Account): string[] {
+    const args = this.timezoneArgs(account);
+    if (this.store.getSettings().autoApprove === true) {
+      args.push('--aipro-auto-approve=1');
+    }
+    return args;
+  }
+
   private async spawnTabView(account: Account, targetUrl: string): Promise<TabInstance> {
     const partition = this.getPartition(account.id);
     this.ensureDownloadListener(account.id);
@@ -1839,7 +1864,7 @@ export class ViewManager {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: true,
-        additionalArguments: this.timezoneArgs(account),
+        additionalArguments: this.accountViewArgs(account),
         ...(fs.existsSync(hookPreload) ? { preload: hookPreload } : {}),
       },
     });
@@ -3010,7 +3035,7 @@ export class ViewManager {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: true,
-        additionalArguments: this.timezoneArgs(account),
+        additionalArguments: this.accountViewArgs(account),
         ...(fs.existsSync(path.join(__dirname, 'profileHookPreload.js'))
           ? { preload: path.join(__dirname, 'profileHookPreload.js') }
           : {}),
@@ -4179,6 +4204,28 @@ export class ViewManager {
         }
       }
       void this.refreshAllNativeQuota();
+    }
+    if ((prevSettings.autoApprove === true)
+        !== (nextSettings.autoApprove === true)) {
+      // Live-apply to open account pages (new views get the flag via
+      // additionalArguments at creation). Turning it on scans once,
+      // so a prompt already waiting is resolved immediately.
+      const script = autoApproveSetScript(
+        nextSettings.autoApprove === true);
+      for (const group of this.accountTabs.values()) {
+        for (const tab of group.tabs) {
+          const wc = tab.view.webContents;
+          if (!wc.isDestroyed()) {
+            void wc.executeJavaScript(script).catch(() => undefined);
+          }
+        }
+      }
+      for (const win of this.popoutWindows) {
+        if (!win.isDestroyed()) {
+          void win.webContents.executeJavaScript(script)
+            .catch(() => undefined);
+        }
+      }
     }
     this.enforceKeepalivePolicy();
     this.applyKeepAlivePolicy();

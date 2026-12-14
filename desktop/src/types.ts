@@ -266,6 +266,10 @@ export interface AppSettings {
   restoreSession?: boolean;
   globalShortcut: string;
   muteNotifications: boolean;
+  /** Auto-approve in-page tool/permission prompts (叠号 autoApprove).
+   *  Default off, device-local: never synced, stripped on import.
+   *  See lib/autoApprove.ts for the safety rules. */
+  autoApprove?: boolean;
   autoCheckUpdates: boolean;
   enableMica: boolean;
   pinHash: string;

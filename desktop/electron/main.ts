@@ -1342,6 +1342,11 @@ function scheduleAutoSync(): void {
 
 function registerIpcHandlers(): void {
   ipcMain.handle('app:get-snapshot', () => viewManager.getSnapshot());
+  // Account-view preload asks for the current auto-approve toggle at
+  // every navigation (creation-time argv would go stale on toggle).
+  ipcMain.on('settings:auto-approve', (e) => {
+    e.returnValue = store.getSettings().autoApprove === true;
+  });
 
   ipcMain.handle('account:create', (_e, draft: AccountDraft) =>
     viewManager.createAccount(draft)

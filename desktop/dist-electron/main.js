@@ -120,6 +120,1172 @@ function accountPlatform(account) {
   return "muse";
 }
 
+// src/lib/turbopackQuota.ts
+var TURBOPACK_QUOTA_SCRIPT = `
+  const __aiproTurbopackQuota = async (knownActionId) => {
+    const TP_TIMEOUT = 6000;
+    const withTimeout = (p, ms) => Promise.race([
+      Promise.resolve(p),
+      new Promise((unused, reject) =>
+        setTimeout(() => reject(new Error('turbopack timeout')), ms)),
+    ]);
+    const serialize = (result) => {
+      if (result == null) return '';
+      if (typeof result === 'string') return result;
+      try { return JSON.stringify(result) || ''; } catch (e) {
+        // Circular result: keep only the quota-shaped top-level keys.
+        try {
+          const picked = {};
+          ['subscription', 'usage', 'percentUsed', 'quotaStatus',
+            'state', 'resetsAt', 'topupLabel', 'topupBalance',
+            'topupTotal', 'usageRowValueLabel'].forEach((k) => {
+            if (result[k] != null) picked[k] = result[k];
+          });
+          return JSON.stringify(picked);
+        } catch (e2) { return ''; }
+      }
+    };
+    const hasSignal = (text) => /(percentUsed|quotaStatus|usageRowValueLabel|topup|resetsAt|"state"\\s*:\\s*"(UNLIMITED|ACTIVE|DEPLETED)")/
+      .test(text || '');
+    // ---- runtime discovery: Turbopack OR webpack ----
+    // TURBOPACK starts as a chunk queue array; after the runtime
+    // loads it is { push: registerChunk } (see header). Both count
+    // as a live runtime. Webpack builds expose webpackChunk_N_E /
+    // webpackChunk* arrays instead. Wait briefly for hydration.
+    const turbopackPush = () => {
+      const tp = globalThis.TURBOPACK;
+      return tp && typeof tp.push === 'function'
+        ? tp.push.bind(tp) : null;
+    };
+    const runtimePresent = () => Boolean(turbopackPush())
+      || runtimeArrays().length > 0;
+    const runtimeArrays = () => {
+      const out = [];
+      const seen = new Set();
+      const push = (v) => {
+        if (Array.isArray(v) && !seen.has(v)) { seen.add(v); out.push(v); }
+      };
+      push(globalThis.TURBOPACK);
+      push(globalThis.webpackChunk_N_E);
+      try {
+        for (const k of Object.keys(globalThis)) {
+          if (/^webpackChunk/.test(k)) push(globalThis[k]);
+        }
+      } catch (e) {}
+      return out;
+    };
+    const runtimeFingerprint = () => {
+      let names = [];
+      try {
+        names = Object.keys(globalThis)
+          .filter((k) => /turbopack|webpack|__next/i.test(k)).slice(0, 6);
+      } catch (e) {}
+      const ready = typeof document !== 'undefined'
+        ? document.readyState : '?';
+      const scripts = typeof document !== 'undefined'
+        && document.scripts ? document.scripts.length : 0;
+      const tp = globalThis.TURBOPACK;
+      const shape = Array.isArray(tp) ? 'array'
+        : tp && typeof tp.push === 'function' ? 'obj-push'
+        : tp ? typeof tp : 'none';
+      return (names.join('+') || 'none') + ':' + shape
+        + '/' + ready + '/' + scripts + 's';
+    };
+    const waitRuntime = async () => {
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        if (runtimePresent()) return true;
+        if (Date.now() >= deadline) return false;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    };
+    // ---- collect [moduleId, factory] pairs from chunk registrations ----
+    // Shapes: [script, id, factory, ...], several ids sharing one
+    // factory, [script, {id: factory}], nested groups, and entry
+    // objects {otherChunks, runtimeModuleIds} (no factories).
+    const collect = (tp) => {
+      const mods = new Map();
+      const add = (id, factory) => {
+        if ((typeof id !== 'number' && typeof id !== 'string')
+            || typeof factory !== 'function') return;
+        const key = String(id);
+        if (!mods.has(key)) mods.set(key, { id: id, factory: factory, src: null });
+      };
+      const walk = (items) => {
+        if (!Array.isArray(items)) return;
+        let pending = [];
+        for (const item of items) {
+          if (Array.isArray(item)) { walk(item); pending = []; continue; }
+          if (typeof item === 'function') {
+            pending.forEach((id) => add(id, item));
+            pending = [];
+            continue;
+          }
+          if (item && typeof item === 'object') {
+            if (!Array.isArray(item.otherChunks)
+                && !Array.isArray(item.runtimeModuleIds)) {
+              for (const k of Object.keys(item)) {
+                if (typeof item[k] === 'function') {
+                  add(/^\\d+$/.test(k) ? Number(k) : k, item[k]);
+                }
+              }
+            }
+            pending = [];
+            continue;
+          }
+          if (typeof item === 'number' || typeof item === 'string') {
+            pending.push(item);
+          }
+        }
+      };
+      for (const chunks of runtimeArrays()) {
+        for (const entry of chunks) {
+          if (Array.isArray(entry)) {
+            // Webpack: [[chunkIds], {id: factory}, runtimeFn?]
+            if (entry[1] && typeof entry[1] === 'object'
+                && !Array.isArray(entry[1])) walk([entry[1]]);
+            walk(entry.slice(1));
+          } else if (entry && typeof entry === 'object') walk([entry]);
+        }
+      }
+      // Turbopack ctx.M is the runtime moduleFactories Map \u2014 after
+      // the queue is drained this is the ONLY place factories live.
+      const factories = tp && tp.M;
+      if (factories && typeof factories.forEach === 'function') {
+        try {
+          factories.forEach((factory, id) => add(id, factory));
+        } catch (e) {}
+      } else if (factories && typeof factories === 'object') {
+        for (const k of Object.keys(factories)) {
+          add(/^d+$/.test(k) ? Number(k) : k, factories[k]);
+        }
+      }
+      // Webpack require.m holds every registered factory, including
+      // chunks whose registration entry was already drained.
+      const req = window.__aiproWebpackRequire;
+      if (req && req.m && typeof req.m === 'object') {
+        for (const k of Object.keys(req.m)) {
+          add(/^d+$/.test(k) ? Number(k) : k, req.m[k]);
+        }
+      }
+      return mods;
+    };
+    const srcOf = (mod) => {
+      if (mod.src == null) {
+        try { mod.src = Function.prototype.toString.call(mod.factory); }
+        catch (e) { mod.src = ''; }
+      }
+      return mod.src;
+    };
+    // ---- find the subscription action + settings preload modules ----
+    const scan = (mods) => {
+      // Exact Turbopack binding shape: the reference factory is
+      // invoked as (0, x.createServerReference)("id", callServer,
+      // ..., "fetchSubscriptionAction") \u2014 note the ")(" between
+      // the helper name and the id, which a plain
+      // createServerReference\\("id" search never matches.
+      const exact = /createServerReference\\)\\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\\)/i;
+      const loose = /createServerReference\\s*\\)\\s*\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
+      const direct = /createServerReference\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
+      const subs = [];
+      const preload = [];
+      let aid = null;
+      for (const mod of mods.values()) {
+        const src = srcOf(mod);
+        if (!src) continue;
+        if (src.includes('preloadHatchSettingsData')) {
+          // Export-list binding first, then a module whose preload
+          // function async-loads via .A(loaderId), then mere mentions.
+          const score = /["']preloadHatchSettingsData["']/.test(src) ? 0
+            : src.includes('.A(') ? 1 : 2;
+          preload.push({ mod: mod, score: score });
+        }
+        if (!src.includes('fetchSubscriptionAction')) continue;
+        const m = src.match(exact) || src.match(loose) || src.match(direct);
+        if (m && !/^(.)\\1+$/.test(m[1])) {
+          subs.push({ mod: mod, score: 0 });
+          if (!aid) aid = m[1];
+        } else if (/["']fetchSubscriptionAction["']/.test(src)) {
+          // Re-export / export-list module: tp.i(id) may still hand
+          // back the real action function.
+          subs.push({ mod: mod, score: 1 });
+        }
+      }
+      subs.sort((a, b) => a.score - b.score);
+      preload.sort((a, b) => a.score - b.score);
+      return {
+        subs: subs.map((s) => s.mod),
+        preload: preload.map((p) => p.mod),
+        aid: aid,
+      };
+    };
+    // ---- capture a Turbopack context (tp.i / tp.A / tp.c) ----
+    // Register a throwaway module, then ask the runtime to
+    // instantiate it via a runtimeModuleIds entry; the factory
+    // receives the context object as its first argument. Cached on
+    // window; a failed capture is negative-cached briefly so a
+    // page without the runtime does not stall every trigger.
+    const captureCtx = async (mods) => {
+      const cached = window.__aiproTurbopackCtx;
+      if (cached && typeof cached.i === 'function') return cached;
+      if (Date.now() - (window.__aiproTurbopackCtxFailAt || 0) < 30000) {
+        return null;
+      }
+      const push = turbopackPush();
+      if (!push) {
+        return captureWebpackCtx();
+      }
+      let fakeId = 1900000000 + Math.floor(Math.random() * 100000000);
+      while (mods.has(String(fakeId))) fakeId += 1;
+      let captured = null;
+      const factory = (ctx) => { captured = ctx; };
+      // registerChunk(registration): length 2 means the second item
+      // is runtimeParams {otherChunks, runtimeModuleIds}; any other
+      // length installs [id, factory, ...] from offset 1. The first
+      // item is the chunk: a string path is accepted as-is, a script
+      // element contributes its src. Newer shared-runtime builds
+      // also accept a bare push({otherChunks, runtimeModuleIds}).
+      const chunkPath = 'static/chunks/aipro-quota-probe.js';
+      const script = typeof document !== 'undefined'
+        && typeof document.querySelector === 'function'
+        ? document.querySelector('script[src*="/_next/static/"]')
+        : null;
+      const attempts = [
+        () => {
+          push([chunkPath, fakeId, factory]);
+          push([chunkPath,
+            { otherChunks: [], runtimeModuleIds: [fakeId] }]);
+        },
+        () => {
+          push({ otherChunks: [], runtimeModuleIds: [fakeId] });
+        },
+        () => {
+          if (!script) throw new Error('no script');
+          push([script, fakeId + 1, factory]);
+          push([script,
+            { otherChunks: [], runtimeModuleIds: [fakeId + 1] }]);
+        },
+      ];
+      for (const attempt of attempts) {
+        if (captured) break;
+        try { attempt(); } catch (e) { continue; }
+        const deadline = Date.now() + 800;
+        while (!captured && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      }
+      if (captured && typeof captured.i === 'function') {
+        window.__aiproTurbopackCtx = captured;
+        return captured;
+      }
+      window.__aiproTurbopackCtxFailAt = Date.now();
+      return null;
+    };
+    // Webpack: push a chunk whose runtime callback receives
+    // __webpack_require__; adapt it to the tp.i/tp.A/tp.c shape.
+    const captureWebpackCtx = async () => {
+      const cachedReq = window.__aiproWebpackRequire;
+      const adapt = (req) => ({
+        i: (id) => req(id),
+        A: async (id) => req(id),
+        c: req.c || {},
+      });
+      if (typeof cachedReq === 'function') return adapt(cachedReq);
+      const arrays = runtimeArrays()
+        .filter((a) => a !== globalThis.TURBOPACK);
+      for (const arr of arrays) {
+        if (typeof arr.push !== 'function') continue;
+        let capturedReq = null;
+        try {
+          arr.push([[], {}, (req) => { capturedReq = req; }]);
+        } catch (e) {}
+        const deadline = Date.now() + 1500;
+        while (!capturedReq && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        if (typeof capturedReq === 'function') {
+          window.__aiproWebpackRequire = capturedReq;
+          window.__aiproTurbopackCtx = adapt(capturedReq);
+          return window.__aiproTurbopackCtx;
+        }
+      }
+      window.__aiproTurbopackCtxFailAt = Date.now();
+      return null;
+    };
+    const actionFnOf = (ns) => {
+      if (!ns) return null;
+      if (typeof ns.fetchSubscriptionAction === 'function') {
+        return ns.fetchSubscriptionAction;
+      }
+      if (ns.default
+          && typeof ns.default.fetchSubscriptionAction === 'function') {
+        return ns.default.fetchSubscriptionAction;
+      }
+      return null;
+    };
+    // tp.i(subModId) -> namespace -> fn({includeAgreement:true});
+    // the returned object is the decoded server-action result.
+    const invokeSub = async (tp, mod) => {
+      const namespaces = [];
+      try { namespaces.push(tp.i(mod.id)); } catch (e) {}
+      if (namespaces.length === 0 && typeof tp.A === 'function') {
+        try {
+          namespaces.push(await withTimeout(tp.A(mod.id), TP_TIMEOUT));
+        } catch (e) {}
+      }
+      for (const ns of namespaces) {
+        const fn = actionFnOf(ns);
+        if (!fn) continue;
+        const result = await withTimeout(
+          fn({ includeAgreement: true }), TP_TIMEOUT);
+        return serialize(result);
+      }
+      return '';
+    };
+    // Load the settings chunk: tp.A(preloadId).then(ns => preload())
+    // or tp.i(preloadId).preloadHatchSettingsData(), or the .A(loader)
+    // ids the preload module itself references.
+    const tryPreload = async (tp, mod) => {
+      let called = false;
+      const callPreload = async (ns) => {
+        const fn = ns
+          && (typeof ns.preloadHatchSettingsData === 'function'
+            ? ns.preloadHatchSettingsData
+            : ns.default
+              && typeof ns.default.preloadHatchSettingsData === 'function'
+              ? ns.default.preloadHatchSettingsData : null);
+        if (fn) {
+          called = true;
+          await withTimeout(fn(), TP_TIMEOUT).catch(() => {});
+        }
+      };
+      if (typeof tp.A === 'function') {
+        try {
+          await callPreload(await withTimeout(tp.A(mod.id), TP_TIMEOUT));
+        } catch (e) {}
+      }
+      if (!called) {
+        try { await callPreload(tp.i(mod.id)); } catch (e) {}
+      }
+      if (!called && typeof tp.A === 'function') {
+        const loaders = Array.from(
+          srcOf(mod).matchAll(/\\.A\\((\\d+)\\)/g)).slice(0, 4);
+        for (const m of loaders) {
+          try {
+            await withTimeout(tp.A(Number(m[1])), TP_TIMEOUT);
+            called = true;
+          } catch (e) {}
+        }
+      }
+      return called;
+    };
+    // Last in-page resort: Next's own callServer from the module
+    // cache (tp.c), which attaches the router state a raw POST lacks.
+    const tryCallServer = async (tp, aid) => {
+      if (!aid || !tp.c || typeof tp.c !== 'object') return '';
+      const seen = new Set();
+      let attempts = 0;
+      for (const key of Object.keys(tp.c)) {
+        const mod = tp.c[key];
+        if (!mod) continue;
+        const holders = [mod.exports, mod.namespaceObject,
+          mod.exports && mod.exports.default,
+          mod.namespaceObject && mod.namespaceObject.default];
+        for (const holder of holders) {
+          if (!holder || typeof holder.callServer !== 'function'
+              || seen.has(holder.callServer)) continue;
+          seen.add(holder.callServer);
+          attempts += 1;
+          if (attempts > 3) return '';
+          try {
+            const result = await withTimeout(
+              holder.callServer(aid, [{ includeAgreement: true }]),
+              TP_TIMEOUT);
+            const text = serialize(result);
+            if (text && hasSignal(text)) return text;
+          } catch (e) {}
+        }
+      }
+      return '';
+    };
+    const fail = (stage) => ({ text: '',
+      actionId: knownActionId || '', via: 'turbopack',
+      diag: 'turbopack:' + stage });
+    try {
+      if (!(await waitRuntime())) {
+        return fail('no-runtime-' + runtimeFingerprint());
+      }
+      let mods = collect();
+      const tp = await captureCtx(mods);
+      if (tp) mods = collect(tp);
+      if (!tp) {
+        return fail('no-ctx-' + mods.size + 'm-' + runtimeFingerprint());
+      }
+      let found = scan(mods);
+      let fallbackText = '';
+      const attemptSubs = async () => {
+        for (const mod of found.subs.slice(0, 3)) {
+          const text = await invokeSub(tp, mod).catch(() => '');
+          if (text && hasSignal(text)) return text;
+          if (text && !fallbackText) fallbackText = text;
+        }
+        return '';
+      };
+      let text = await attemptSubs();
+      if (text) {
+        return { text: text, actionId: found.aid || knownActionId || '',
+          via: 'turbopack' };
+      }
+      // Action module not registered yet (settings chunk lazy):
+      // preload, rescan the newly pushed chunks, retry.
+      for (const pre of found.preload.slice(0, 3)) {
+        await tryPreload(tp, pre).catch(() => false);
+        mods = collect(tp);
+        const rescanned = scan(mods);
+        if (rescanned.aid) found.aid = rescanned.aid;
+        found.subs = rescanned.subs;
+        found.preload = rescanned.preload;
+        text = await attemptSubs();
+        if (text) {
+          return { text: text, actionId: found.aid || knownActionId || '',
+            via: 'turbopack-preload' };
+        }
+      }
+      text = await tryCallServer(tp, found.aid || knownActionId);
+      if (text) {
+        return { text: text, actionId: found.aid || knownActionId || '',
+          via: 'callServer' };
+      }
+      if (fallbackText) {
+        return { text: fallbackText,
+          actionId: found.aid || knownActionId || '', via: 'turbopack' };
+      }
+      return fail((found.subs.length ? 'invoke-empty' : 'no-subs')
+        + '-' + mods.size + 'm' + found.preload.length + 'p');
+    } catch (e) {
+      return fail('error');
+    }
+  };
+`;
+
+// src/lib/quota.ts
+var DEFAULT_MUSE_SUB_ACTION_ID = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
+var KEYWORD = /(剩余|额度|用量|配额|限额|可用次数|已用|quota|usage|remaining|limit|resets?|重置|恢复|刷新|weekly|additional tokens)/i;
+var NOISE = /(升级|开通|购买|会员价格|套餐价格|pricing|upgrade to|subscribe now)/i;
+function compact(line) {
+  return line.replace(/\s+/g, " ").trim();
+}
+var CHAT_LINE = /(用户消息|助手消息|系统消息|user message|assistant message)/i;
+var SENTENCE_PUNCT = /[。！？；;]/;
+var TIMESTAMP_PREFIX = /^\d{1,2}:\d{2}(?!\s*(重置|reset\b))/i;
+function normalizeQuotaLine(raw) {
+  const line = compact(raw);
+  if (line.length < 4 || line.length > 56) return null;
+  if (!KEYWORD.test(line) && !/%\s*(used|remaining|left)/i.test(line)) {
+    return null;
+  }
+  if (CHAT_LINE.test(line) || SENTENCE_PUNCT.test(line)) return null;
+  if (TIMESTAMP_PREFIX.test(line)) return null;
+  if (NOISE.test(line)) return null;
+  const joined = line.replace(
+    /\s+(?=(?:额度)?(?:将在|将于)\s*\d+\s*(?:天|小时|分钟)后(?:重置|恢复|刷新)$)/,
+    " \xB7 "
+  ).replace(
+    // Not the space inside 额度将在 3 小时后重置 itself.
+    /(?<!将在|将于)\s+(?=\d+\s*(?:天|小时|分钟)后(?:重置|恢复|刷新)$)/,
+    " \xB7 "
+  ).replace(
+    /\s+(?=resets?\s+(?:in|on|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b)/i,
+    " \xB7 "
+  ).replace(
+    /\s+(?=\d{1,2}月\d{1,2}日(?:\s*周[一二三四五六日天])?(?:\s*\d{1,2}:\d{2})?\s*(?:重置|恢复|刷新)$)/,
+    " \xB7 "
+  );
+  return isQuotaLabel(joined) ? joined : null;
+}
+function parseQuotaLabel(lines) {
+  const candidates = [
+    ...new Set(
+      lines.map(normalizeQuotaLine).filter((l) => l !== null)
+    )
+  ];
+  if (candidates.length === 0) return null;
+  const isResetOnly = (l) => /(重置|恢复|刷新|resets?)/i.test(l) && !/%|剩余|已用|用量|次|条|credits?|tokens?/i.test(l);
+  const score = (l) => (isResetOnly(l) ? 0 : 8) + (/(剩余|可用次数|remaining|tokens? left)/i.test(l) ? 4 : 0) + (/(用量|配额|额度|usage|quota|weekly|% used|已用)/i.test(l) ? 3 : 0) + (/(重置|恢复|刷新|resets?)/i.test(l) ? 2 : 0) + (/%|次|条|tokens?|credits?/i.test(l) ? 1 : 0);
+  candidates.sort((a, b) => score(b) - score(a) || a.length - b.length);
+  const best = candidates[0];
+  if (!/(重置|恢复|刷新|resets?)/i.test(best)) {
+    const reset = candidates.find((l) => l !== best && isResetOnly(l));
+    if (reset) {
+      const combined = `${best} \xB7 ${reset}`;
+      if (isQuotaLabel(combined)) return combined;
+    }
+  }
+  return isQuotaLabel(best) ? best : null;
+}
+function fmtReset(raw) {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  let d = null;
+  if (Number.isFinite(n) && n > 1e11) d = new Date(n);
+  else if (Number.isFinite(n) && n > 1e9) d = new Date(n * 1e3);
+  else if (typeof raw === "string") {
+    const t = Date.parse(raw);
+    if (Number.isFinite(t)) d = new Date(t);
+  }
+  if (!d || Number.isNaN(d.getTime())) return null;
+  const wd = ["\u5468\u65E5", "\u5468\u4E00", "\u5468\u4E8C", "\u5468\u4E09", "\u5468\u56DB", "\u5468\u4E94", "\u5468\u516D"][d.getDay()];
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${d.getMonth() + 1}\u6708${d.getDate()}\u65E5 ${wd} ${hh}:${mm} \u91CD\u7F6E`;
+}
+function fmtResetAfter(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} \u5206\u949F\u540E\u91CD\u7F6E`;
+  if (seconds < 48 * 3600) {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.round(seconds % 3600 / 60);
+    return m > 0 ? `${h} \u5C0F\u65F6 ${m} \u5206\u949F\u540E\u91CD\u7F6E` : `${h} \u5C0F\u65F6\u540E\u91CD\u7F6E`;
+  }
+  return `${Math.round(seconds / 86400)} \u5929\u540E\u91CD\u7F6E`;
+}
+var RESET_RAW_RE = /"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt|reset_time|dailyResetsAt|poolResetsAt)"\s*[:=]\s*"?([^",}\]]+)/i;
+function parseQuotaPayload(text) {
+  if (!text) return null;
+  const num2 = (re) => {
+    const m = text.match(re);
+    if (!m) return null;
+    const v = Number(m[1]);
+    return Number.isFinite(v) ? v : null;
+  };
+  const resetRaw = text.match(RESET_RAW_RE)?.[1] ?? null;
+  const resetSuffix = () => {
+    const r = resetRaw ? fmtReset(resetRaw.trim()) : null;
+    if (r) return ` \xB7 ${r}`;
+    const after = num2(/"(?:reset_after|resetAfter|resets_in|reset_in_seconds)"\s*[:=]\s*"?([\d.]+)/i);
+    const d = after != null ? fmtResetAfter(after) : null;
+    return d ? ` \xB7 ${d}` : "";
+  };
+  const clampPct = (v) => Math.max(0, Math.min(100, v));
+  let topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim() || null;
+  if (!topup) {
+    const n = num2(/"topupLabel"\s*[:=]\s*"?([\d.]+)/i);
+    if (n != null) topup = `\u5269\u4F59 ${Math.max(0, n)}`;
+  }
+  if (!topup) {
+    const bal = num2(/"(?:topupBalance|topup_balance)"\s*[:=]\s*"?(-?[\d.]+)/i);
+    const tot = num2(/"(?:topupTotal|topup_total)"\s*[:=]\s*"?([\d.]+)/i);
+    if (bal != null && tot != null && tot > 0) {
+      topup = `\u5269\u4F59 ${Math.max(0, bal)}/${tot}`;
+    } else if (bal != null) {
+      topup = `\u5269\u4F59 ${Math.max(0, bal)}`;
+    }
+  }
+  const topupSuffix = topup && isQuotaLabel(`\u9644\u52A0 ${topup}`) ? ` \xB7 \u9644\u52A0 ${topup}` : "";
+  const withTopup = (base) => base.length + topupSuffix.length <= 80 ? base + topupSuffix : base;
+  if (/"(?:quotaStatus|quota_status|state|status)"\s*[:=]\s*"DEPLETED"/i.test(text)) {
+    return withTopup(`\u5DF2\u7528\u5C3D${resetSuffix()}`);
+  }
+  let used = num2(/"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)"\s*[:=]\s*"?(-?[\d.]+)/i);
+  const remainingPct = num2(/"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)"\s*[:=]\s*"?(-?[\d.]+)/i);
+  if (used == null && remainingPct != null) used = 100 - clampPct(remainingPct);
+  if (used == null) {
+    const frac = num2(/"(?:usedRatio|usageRatio|usedFraction)"\s*[:=]\s*"?(-?[\d.]+)/i);
+    if (frac != null && frac >= -1 && frac <= 2) used = clampPct(frac * 100);
+  }
+  if (used != null) {
+    used = clampPct(used);
+    const left = Math.round(100 - used);
+    const label = `\u5269\u4F59 ${left}%\uFF08\u5DF2\u7528 ${Math.round(used)}%\uFF09${resetSuffix()}`;
+    return withTopup(label);
+  }
+  const utilPairs = [
+    ...text.matchAll(
+      /"utilization"\s*[:=]\s*"?(-?[\d.]+)"?(?:[^}]{0,160}?"resets_at"\s*[:=]\s*"?([^",}]+))?/gi
+    )
+  ];
+  if (utilPairs.length > 0) {
+    let best = null;
+    for (const m of utilPairs) {
+      let v = Number(m[1]);
+      if (!Number.isFinite(v)) continue;
+      if (v > 0 && v <= 1) v *= 100;
+      v = Math.max(0, Math.min(100, v));
+      if (!best || v > best.usedPct) best = { usedPct: v, reset: m[2] ?? null };
+    }
+    if (best) {
+      const left = Math.max(0, Math.min(100, Math.round(100 - best.usedPct)));
+      const r = best.reset ? fmtReset(best.reset.trim()) : null;
+      return `\u5269\u4F59 ${left}%\uFF08\u5DF2\u7528 ${Math.round(best.usedPct)}%\uFF09${r ? ` \xB7 ${r}` : resetSuffix()}`.slice(0, 72);
+    }
+  }
+  const limitsBlock = text.match(/"limits_progress"\s*[:=]\s*\[([^\]]{0,4000})\]/i)?.[1];
+  if (limitsBlock) {
+    const entries = [
+      ...limitsBlock.matchAll(
+        /"remaining"\s*[:=]\s*"?(-?\d+)"?(?:[^}]{0,160}?"reset_after"\s*[:=]\s*"?([\d.]+))?/gi
+      )
+    ];
+    if (entries.length > 0) {
+      let tightest = null;
+      for (const m of entries) {
+        const remaining = Math.max(0, Number(m[1]));
+        if (!Number.isFinite(remaining)) continue;
+        if (!tightest || remaining < tightest.remaining) {
+          tightest = { remaining, resetAfter: m[2] ? Number(m[2]) : null };
+        }
+      }
+      if (tightest) {
+        const d = tightest.resetAfter != null ? fmtResetAfter(tightest.resetAfter) : null;
+        return `\u5269\u4F59 ${tightest.remaining} \u6761${d ? ` \xB7 ${d}` : resetSuffix()}`.slice(0, 72);
+      }
+    }
+  }
+  const counter = text.match(
+    /"(remainingQueries|queriesRemaining|remaining_queries|remainingCredits|creditsRemaining|remaining_credits|remainingTokens|tokensRemaining|remaining_tokens|remainingMessages|messagesRemaining)"\s*[:=]\s*"?(\d[\d,]*)/i
+  );
+  if (counter) {
+    const n = Number(counter[2].replace(/,/g, ""));
+    const unit = /credit/i.test(counter[1]) ? "credits" : /token/i.test(counter[1]) ? "tokens" : "\u6761";
+    if (Number.isFinite(n)) return `\u5269\u4F59 ${n} ${unit}${resetSuffix()}`.slice(0, 72);
+  }
+  const pair = text.match(
+    /"(?:used|usage|consumed|usedCount|used_count)"\s*[:=]\s*"?([\d.]+)"?[^}]{0,100}?"(?:limit|total|quota|cap|allowance)"\s*[:=]\s*"?([\d.]+)/i
+  ) ?? (() => {
+    const m = text.match(
+      /"(?:limit|total|quota|cap|allowance)"\s*[:=]\s*"?([\d.]+)"?[^}]{0,100}?"(?:used|usage|consumed|usedCount|used_count)"\s*[:=]\s*"?([\d.]+)/i
+    );
+    return m ? [m[0], m[2], m[1]] : null;
+  })();
+  if (pair) {
+    const usedN = Number(pair[1]);
+    const limitN = Number(pair[2]);
+    if (Number.isFinite(usedN) && Number.isFinite(limitN) && limitN > 0) {
+      const usedClamped = Math.max(0, usedN);
+      const leftPct = Math.max(0, Math.min(100, Math.round((1 - usedClamped / limitN) * 100)));
+      return `\u5269\u4F59 ${leftPct}%\uFF08\u5DF2\u7528 ${usedClamped}/${limitN}\uFF09${resetSuffix()}`.slice(0, 72);
+    }
+  }
+  const rawRowValue = text.match(/"usageRowValueLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim();
+  const rowValue = rawRowValue && isQuotaLabel(rawRowValue) ? rawRowValue : void 0;
+  if (/"state"\s*[:=]\s*"UNLIMITED"/i.test(text)) {
+    return withTopup(rowValue || "\u65E0\u9650\u989D\u5EA6");
+  }
+  if (rowValue) return withTopup(`${rowValue}${resetSuffix()}`);
+  if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"LOW"/i.test(text)) return "\u989D\u5EA6\u504F\u4F4E";
+  const topupOnly = topup ? `\u9644\u52A0\u989D\u5EA6 ${topup}`.slice(0, 64) : null;
+  return topupOnly && isQuotaLabel(topupOnly) ? topupOnly : null;
+}
+function quotaReasonLabel(reason) {
+  switch (reason) {
+    case "ok":
+      return "\u5DF2\u83B7\u53D6";
+    case "not_logged_in":
+      return "\u672A\u767B\u5F55";
+    case "probe_error":
+      return "\u63A2\u9488\u51FA\u9519";
+    case "page_not_ready":
+      return "\u9875\u9762\u672A\u5C31\u7EEA";
+    default:
+      return "\u63A2\u9488\u65E0\u4FE1\u53F7";
+  }
+}
+function isQuotaLabel(label) {
+  if (!label) return false;
+  const q = label.trim();
+  if (!q || q.length > 80) return false;
+  if (CHAT_LINE.test(q) || SENTENCE_PUNCT.test(q)) return false;
+  if (TIMESTAMP_PREFIX.test(q)) return false;
+  const NUM = String.raw`\d[\d,]*(?:\.\d+)?`;
+  const UNIT = String.raw`(?:次|条|点|积分|credits?|tokens?)`;
+  return q.split(/\s*·\s*/).every((seg) => {
+    if (!seg || seg.length > 48) return false;
+    return (
+      // 剩余/已用/用量 N%（已用 N%|a/b）, 剩余 12 次, 剩余 120 credits,
+      // bare 剩余 30 (Hark/topup counters), 剩余额度 30.
+      new RegExp(
+        `^(?:\u6BCF\u5468|\u6BCF\u65E5|\u6BCF\u6708|\u672C\u5468|\u672C\u6708|\u4ECA\u65E5|\u4ECA\u5929)?\\s*(?:\u9650\u989D|\u914D\u989D)?\\s*(?:\u5DF2\u4F7F\u7528|\u5DF2\u7528|\u5269\u4F59|\u5DF2\u7528\u989D\u5EA6|\u5269\u4F59\u989D\u5EA6|\u989D\u5EA6\u5DF2\u7528|\u989D\u5EA6\u5269\u4F59|\u7528\u91CF|\u4F7F\u7528\u91CF)\\s*${NUM}\\s*(?:%(?:\uFF08\u5DF2\u7528\\s*${NUM}\\s*(?:%|\\/\\s*${NUM})\uFF09)?|${UNIT})?$`
+      ).test(seg) || new RegExp(`^\u5269\u4F59\\s*${NUM}\\s*\\/\\s*${NUM}(?:\\s*${UNIT})?$`).test(seg) || new RegExp(`^(?:\u5DF2\u7528|\u7528\u91CF)\\s*${NUM}\\s*\\/\\s*${NUM}$`).test(seg) || new RegExp(
+        `^(?:\u5269\u4F59\u6B21\u6570|\u53EF\u7528\u6B21\u6570|\u5269\u4F59\u6761\u6570)\\s*[:\uFF1A]?\\s*${NUM}(?:\\s*${UNIT})?$`
+      ).test(seg) || /^(额度充足|额度不足|额度偏低|已用尽|无限额度|额度无限|额度已用完|unlimited)$/i.test(seg) || /^(?:额度)?(?:将在|将于)?\s*约?\s*(?:\d{1,2}月\d{1,2}日(?:\s*周[一二三四五六日天])?(?:\s*\d{1,2}:\d{2})?|\d+\s*(?:天|小时|分钟)后|明天|明日|今日|今天|下周[一二三四五六日天]?|下月|周[一二三四五六日天])\s*(?:重置|恢复|刷新)$/.test(seg) || /^\d{1,2}:\d{2}\s*(?:重置|恢复|刷新)$/.test(seg) || /^(?:重置|恢复|刷新)(?:时间)?\s*[:：]?\s*(?:\d{1,2}月\d{1,2}日(?:\s*周[一二三四五六日天])?(?:\s*\d{1,2}:\d{2})?|\d{1,2}:\d{2}|\d+\s*(?:天|小时|分钟)后)$/.test(seg) || /^resets?\s+(?:in\s+\d+\s*(?:minutes?|hours?|days?)|(?:on\s+)?(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*(?:\s+\d{1,2}:\d{2}\s*(?:am|pm)?)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}(?:\s+at\s+\d{1,2}:\d{2}\s*(?:am|pm)?)?)$/i.test(seg) || new RegExp(
+        `^(?:\u57FA\u7840|\u9644\u52A0|\u52A0\u91CF\u5305|top-?up)(?:\u989D\u5EA6)?\\s+(?:\u5269\u4F59\\s*)?[$\xA5\u20AC]?${NUM}[kKmMbB]?\\s*(?:%|\\/\\s*${NUM}|${UNIT})?(?:\\s*(?:used|left|remaining))?(?:\\s*\\(${NUM}[kKmMbB]?\\s*tokens?\\s+left\\))?$`,
+        "i"
+      ).test(seg) || new RegExp(
+        `^(?:\u4ECA\u65E5|\u989D\u5EA6\u6C60|\u6BCF\u65E5|\u6BCF\u5468|\u6BCF\u6708)\u5269\u4F59\\s*${NUM}\\s*%(?:\uFF08\u5DF2\u7528\\s*${NUM}\\s*\\/\\s*${NUM}\uFF09)?$`
+      ).test(seg) || new RegExp(
+        `^(?:weekly|daily|monthly)?\\s*(?:limit|usage|quota)\\s*[:\uFF1A]?\\s*${NUM}\\s*%\\s*(?:used|remaining|left)?$`,
+        "i"
+      ).test(seg) || new RegExp(`^${NUM}\\s*%\\s*(?:used|remaining|left)$`, "i").test(seg) || new RegExp(
+        `^(?:remaining|left)\\s*[:\uFF1A]?\\s*${NUM}(?:\\s*(?:credits?|tokens?|messages?))?$`,
+        "i"
+      ).test(seg) || new RegExp(
+        `^${NUM}[kKmMbB]?\\s*(?:credits?|tokens?|messages?)\\s+(?:left|remaining)$`,
+        "i"
+      ).test(seg)
+    );
+  });
+}
+function quotaUnknownText(reason) {
+  return `\u989D\u5EA6\u672A\u77E5\xB7${quotaReasonLabel(reason)}`;
+}
+function quotaRemainingPercent(label) {
+  if (!label || !isQuotaLabel(label)) return null;
+  if (/已用尽|额度已用完|depleted/i.test(label)) return 0;
+  const left = label.match(/剩余\s*(\d+(?:\.\d+)?)\s*%/);
+  if (left) return Math.max(0, Math.min(100, Number(left[1])));
+  const frac = label.match(/剩余\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+  if (frac && Number(frac[2]) > 0) {
+    return Math.max(0, Math.min(100, Number(frac[1]) / Number(frac[2]) * 100));
+  }
+  const used = label.match(/已用\s*(\d+(?:\.\d+)?)\s*%/);
+  if (used) return Math.max(0, Math.min(100, 100 - Number(used[1])));
+  return null;
+}
+function quotaAlertLevel(label) {
+  const pct = quotaRemainingPercent(label);
+  if (pct === null) return null;
+  if (pct <= 0) return "exhausted";
+  return pct <= 20 ? "low" : null;
+}
+function formatQuotaDiagnostics(input) {
+  const diag = input.diag ?? null;
+  const at = diag?.at || input.checkedAt || 0;
+  const label = isQuotaLabel(input.label) ? input.label.trim() : null;
+  const reason = diag?.reason ?? input.reason;
+  const lines = [
+    `\u8D26\u53F7\uFF1A${input.accountName}\uFF08${input.platformLabel}\uFF09`,
+    `\u989D\u5EA6\uFF1A${label || quotaUnknownText(reason === "ok" ? void 0 : reason)}`,
+    `\u4E0A\u6B21\u68C0\u6D4B\uFF1A${at ? new Date(at).toLocaleString("zh-CN") : "\u5C1A\u672A\u68C0\u6D4B"}`
+  ];
+  if (diag) {
+    lines.push(
+      `\u6765\u6E90\uFF1A${diag.source === "native" ? "\u539F\u751F\u63A5\u53E3" : diag.source === "page" ? "\u9875\u9762\u63A2\u9488" : "\u672A\u77E5"}`,
+      `payload ${diag.payloadCount} / \u6587\u672C\u884C ${diag.lineCount}` + (diag.actionFound != null ? ` / \u8BA2\u9605 action ${diag.actionFound ? "\u5DF2\u627E\u5230" : "\u672A\u627E\u5230"}` : "")
+    );
+    if (diag.detail) lines.push(`\u8BE6\u60C5\uFF1A${diag.detail}`);
+    if (diag.endpointsTried.length > 0) {
+      lines.push(`\u5DF2\u8BD5\uFF1A${diag.endpointsTried.join("  ")}`);
+    }
+  }
+  return lines.join("\n");
+}
+function parseQuotaProbe(r) {
+  if (!r) return null;
+  for (const p of r.payloads ?? []) {
+    const label = parseQuotaPayload(p);
+    if (label && isQuotaLabel(label)) return label.trim();
+  }
+  const fromLines = parseQuotaLabel(r.lines ?? []);
+  if (fromLines && isQuotaLabel(fromLines)) return fromLines;
+  return r.hookLabel && isQuotaLabel(r.hookLabel) ? r.hookLabel.trim() : null;
+}
+function parseHookQuotaResult(raw) {
+  let obj = null;
+  if (typeof raw === "string") {
+    if (raw.length > 2e3) return null;
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  } else if (raw && typeof raw === "object") {
+    obj = raw;
+  }
+  if (!obj || obj.source !== "hook" || obj.reason !== "ok") return null;
+  const label = typeof obj.label === "string" ? obj.label.trim() : "";
+  if (!isQuotaLabel(label)) return null;
+  const cachedAt = typeof obj.cachedAt === "number" && obj.cachedAt > 0 ? obj.cachedAt : void 0;
+  return { label, cachedAt };
+}
+function shouldForceQuotaAfterLogin(hasLabel, reason) {
+  if (!hasLabel) return true;
+  return reason === "not_logged_in" || reason === "page_not_ready";
+}
+function diagnoseQuotaProbe(probe, label, ctx) {
+  const endpointsTried = (probe?.diag?.endpoints ?? []).slice(0, 20);
+  const base = {
+    at: ctx.at,
+    payloadCount: probe?.payloads?.length ?? 0,
+    lineCount: probe?.lines?.length ?? 0,
+    endpointsTried,
+    actionFound: probe?.diag?.actionFound
+  };
+  if (label && isQuotaLabel(label)) return { ...base, reason: "ok" };
+  if (probe?.diag?.loginRedirect) {
+    return { ...base, reason: "not_logged_in", detail: "\u63A5\u53E3\u8DF3\u8F6C\u5230\u767B\u5F55\u9875" };
+  }
+  if (ctx.error) {
+    return { ...base, reason: "probe_error", detail: ctx.error.slice(0, 120) };
+  }
+  if (ctx.loggedIn === false) return { ...base, reason: "not_logged_in" };
+  if (!probe) return { ...base, reason: "page_not_ready" };
+  return {
+    ...base,
+    reason: "no_signal",
+    detail: probe.diag?.retried ? "\u91CD\u8BD5\u540E\u4ECD\u65E0\u989D\u5EA6\u4FE1\u53F7" : void 0
+  };
+}
+var QUOTA_PLATFORM_ENDPOINTS = {
+  "chatgpt.com": [
+    "/backend-api/me",
+    "/backend-api/accounts/check/v4-2023-04-27",
+    "/backend-api/subscriptions",
+    "/backend-api/usage",
+    "/backend-api/accounts/usage"
+  ],
+  "grok.com": [
+    "/rest/user",
+    "/rest/subscriptions",
+    "/rest/rate-limits",
+    "/rest/usage",
+    "/api/user/usage"
+  ],
+  "claude.ai": ["/api/organizations", "/api/account"],
+  "muse.ai": [],
+  // app.hark.com pages: billing summary carries daily/pool quota.
+  "hark.com": ["/api/billing/summary", "/api/auth/get-session"]
+};
+var QUOTA_GENERIC_ENDPOINTS = [
+  "/api/usage",
+  "/api/account/usage",
+  "/api/subscription",
+  "/api/me/usage",
+  "/api/user/usage",
+  "/api/billing/usage",
+  "/api/quota",
+  "/api/entitlements"
+];
+var QUOTA_PROBE_SCRIPT = `(async () => {
+  const PLATFORM_ENDPOINTS = ${JSON.stringify(QUOTA_PLATFORM_ENDPOINTS)};
+  const GENERIC_ENDPOINTS = ${JSON.stringify(QUOTA_GENERIC_ENDPOINTS)};
+  const KNOWN_ACTION_ID = '${DEFAULT_MUSE_SUB_ACTION_ID}';
+  const out = { lines: [], payloads: [], diag: {
+    host: location.hostname, endpoints: [], actionFound: false,
+    actionCandidates: 0, retried: false, loginRedirect: false } };
+  const seen = new Set();
+  const payloadSeen = new Set();
+  const pushLine = (t) => {
+    t = String(t || '').replace(/\\s+/g, ' ').trim();
+    if (t.length < 4 || t.length > 56 || seen.has(t)) return;
+    // Chat transcript lines mention \u989D\u5EA6 too ("9:37 \u7528\u6237\u6D88\u606F\uFF1A\u2026\u989D\u5EA6
+    // \u8FD8\u662F\u4E0D\u884C"); drop them here so they cannot fill the candidate
+    // cap, and again in parseQuotaLabel (the trust boundary).
+    if (/(\u7528\u6237\u6D88\u606F|\u52A9\u624B\u6D88\u606F|\u7CFB\u7EDF\u6D88\u606F|user message|assistant message)/i.test(t)) return;
+    if (/^\\d{1,2}:\\d{2}(?!\\s*(\u91CD\u7F6E|reset\\b))/i.test(t)) return;
+    if (/[\u3002\uFF01\uFF1F\uFF1B;]/.test(t)) return;
+    if (!/\\d/.test(t)) return;
+    if (!/(\u5269\u4F59|\u989D\u5EA6|\u7528\u91CF|\u914D\u989D|\u9650\u989D|\u53EF\u7528|\u5DF2\u7528|quota|usage|remaining|limit|resets?|\u91CD\u7F6E|\u6062\u590D|weekly|additional tokens|tokens? left|utilization)/i.test(t)) return;
+    seen.add(t); if (out.lines.length < 80) out.lines.push(t);
+  };
+  const collectLines = () => {
+    try {
+      const raw = (document.body ? document.body.innerText : '').split(/\\n+/)
+        .map((x) => x.replace(/\\s+/g, ' ').trim()).filter(Boolean);
+      raw.forEach(pushLine);
+      for (let i = 0; i + 1 < raw.length; i++) pushLine(raw[i] + ' ' + raw[i + 1]);
+      document.querySelectorAll('[role=progressbar],[aria-valuenow]').forEach((el) => {
+        const now = el.getAttribute('aria-valuenow');
+        const lab = el.getAttribute('aria-label') || '';
+        if (now != null) pushLine((lab || 'usage') + ' ' + now + '%');
+      });
+    } catch (e) {}
+  };
+  collectLines();
+  // No payload keyword/content-type gate: DEPLETED / row-label /
+  // topup-only / state-only payloads carry none of the old keywords
+  // and were silently dropped. Any non-HTML body is kept (capped,
+  // deduped); the parser alone decides whether it is a reading.
+  // Priority payloads (muse action, claude usage, chatgpt init) go
+  // first so a generic endpoint can never shadow the real signal.
+  const scanJson = (s, priority) => {
+    if (!s || typeof s !== 'string') return false;
+    const trimmed = s.trim();
+    if (!trimmed || /^<!doctype|^<html[\\s>]/i.test(trimmed)) return false;
+    if (out.payloads.length >= 12 && !priority) return false;
+    const body = s.slice(0, 80000);
+    const key = body.slice(0, 200);
+    if (payloadSeen.has(key)) return false;
+    payloadSeen.add(key);
+    if (priority) out.payloads.unshift(body); else out.payloads.push(body);
+    if (out.payloads.length > 12) out.payloads.length = 12;
+    return true;
+  };
+  // Quota-hook cache (__muse_cached_quota__): read explicitly, fresh
+  // only, and kept OUT of the generic storage scan below so a stale
+  // cached reading can never shadow this probe's fresh fetches.
+  // parseQuotaProbe uses it strictly as the last fallback.
+  try {
+    let rec = window.__aiproCachedQuota || null;
+    if (!rec || !rec.label) {
+      try { rec = JSON.parse(localStorage.getItem('__muse_cached_quota__') || 'null'); } catch (e) {}
+    }
+    if (rec && typeof rec.label === 'string' && rec.label &&
+        Date.now() - (rec.at || 0) < 24 * 3600 * 1000) {
+      out.hookLabel = rec.label.slice(0, 80);
+    }
+  } catch (e) {}
+  try {
+    for (const store of [localStorage, sessionStorage]) {
+      for (let i = 0; i < store.length && i < 200; i++) {
+        const k = store.key(i);
+        if (k && k !== '__muse_cached_quota__' && /(usage|quota|subscription|billing|entitlement|plan|limit)/i.test(k)) scanJson(store.getItem(k));
+      }
+    }
+  } catch (e) {}
+  const pathOnly = (url) => {
+    try { return new URL(url, location.origin).pathname; }
+    catch (e) { return String(url).split('?')[0].slice(0, 80); }
+  };
+  const isLoginFinalUrl = (url) => {
+    try {
+      const u = new URL(url, location.origin);
+      if (/(^|\\.)accounts\\.google\\.com$/i.test(u.hostname)) return true;
+      return /\\/(login|signin|sign-in)(\\/|$)/i.test(u.pathname)
+        || /\\/auth\\/(login|signin|sign-in)(\\/|$)/i.test(u.pathname);
+    } catch (e) { return false; }
+  };
+  const fetchText = async (url, init, diagLabel) => {
+    const ctl = new AbortController();
+    // Timeout covers headers AND body: clearing it after fetch()
+    // resolves left a hanging r.text() hanging the whole probe.
+    const t = setTimeout(() => ctl.abort(), 5000);
+    try {
+      const opts = Object.assign({}, init || {});
+      // Marker: the session UA hook strips it and must not rewrite
+      // quota requests (UA/client-hints stay as sent here).
+      opts.headers = Object.assign({}, opts.headers || {}, { 'x-aipro-quota': '1' });
+      const r = await fetch(url, Object.assign(
+        { credentials: 'include', signal: ctl.signal }, opts));
+      const label = diagLabel || pathOnly(url);
+      // Redirect final URL: a login page answering 200 is \u672A\u767B\u5F55\uFF0C
+      // not an empty quota signal.
+      if (r.url && isLoginFinalUrl(r.url) && !isLoginFinalUrl(url)) {
+        out.diag.loginRedirect = true;
+        out.diag.endpoints.push(label + ':login');
+        return '';
+      }
+      out.diag.endpoints.push(label + ':' + r.status);
+      if (!r.ok) return '';
+      return (await r.text()).slice(0, 80000);
+    } catch (e) {
+      out.diag.endpoints.push((diagLabel || pathOnly(url)) + ':err');
+      return '';
+    } finally {
+      clearTimeout(t);
+    }
+  };
+  const fetchBatch = async (urls) => {
+    for (let i = 0; i < urls.length; i += 6) {
+      const texts = await Promise.all(urls.slice(i, i + 6).map((u) => fetchText(u)));
+      texts.forEach((t) => scanJson(t));
+      if (out.payloads.length >= 12) break;
+    }
+  };
+  try {
+    const urls = new Set();
+    performance.getEntriesByType('resource').forEach((e) => {
+      try {
+        const u = new URL(e.name);
+        if (u.origin === location.origin &&
+            /(usage|subscription|quota|billing|entitlement|rate-?limit|limits|organizations|backend-api\\/(me|accounts))/i.test(u.pathname)) {
+          urls.add(u.pathname + u.search);
+        }
+      } catch (err) {}
+    });
+    const hostKey = Object.keys(PLATFORM_ENDPOINTS).find(
+      (h) => location.hostname === h || location.hostname.endsWith('.' + h));
+    const platformPaths = hostKey ? PLATFORM_ENDPOINTS[hostKey] : [];
+    // Platform candidates first, then observed resource URLs.
+    // Generic REST guesses only on unknown hosts: on a known host
+    // (muse.ai above all) they only fill the payload list with
+    // noise and used to suppress the real subscription action.
+    const ordered = [];
+    const add = (u) => { if (!ordered.includes(u)) ordered.push(u); };
+    platformPaths.forEach(add);
+    Array.from(urls).forEach(add);
+    if (!hostKey) GENERIC_ENDPOINTS.forEach(add);
+    await fetchBatch(ordered.slice(0, 14));
+    // Claude: derive /api/organizations/{id}/usage from the org list.
+    if (/(^|\\.)claude\\.ai$/i.test(location.hostname)) {
+      const orgText = await fetchText('/api/organizations');
+      const uuid = orgText && orgText.match(
+        /"uuid"\\s*:\\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i);
+      if (uuid) {
+        const usage = await fetchText('/api/organizations/' + uuid[1] + '/usage');
+        if (!scanJson(usage, true)) {
+          scanJson(await fetchText(
+            '/api/organizations/' + uuid[1] + '/subscription_details'), true);
+        }
+      }
+    }
+    // ChatGPT: conversation init carries limits_progress/message_cap;
+    // it is the same call the page itself makes on load. Not gated on
+    // an empty payload list any more.
+    if (/(^|\\.)chatgpt\\.com$/i.test(location.hostname)) {
+      scanJson(await fetchText('/backend-api/conversation/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }), true);
+    }
+  } catch (e) {}
+  // muse.ai: quota lives behind fetchSubscriptionAction (Settings>Usage).
+  const MUSE_SIGNAL = /(percentUsed|quotaStatus|usageRowValueLabel|topup|resetsAt|"state"\\s*:\\s*"(UNLIMITED|ACTIVE|DEPLETED)")/;
+  // Turbopack in-page action call (409-proof; see turbopackQuota.ts).
+  ${TURBOPACK_QUOTA_SCRIPT}
+  const tryMuseActions = async (ids) => {
+    for (const id of ids.slice(0, 3)) {
+      // Same shape as the native protocol call: POST / (not the
+      // current chat path), includeAgreement body, RSC Accept.
+      const body = await fetchText('/', {
+        method: 'POST',
+        headers: {
+          'Next-Action': id,
+          'Content-Type': 'text/plain;charset=UTF-8',
+          Accept: 'text/x-component',
+        },
+        body: '[{"includeAgreement":true}]',
+      }, 'next-action');
+      if (body) scanJson(body, true);
+      if (body && MUSE_SIGNAL.test(body)) return id;
+    }
+    return null;
+  };
+  const discoverMuseActionIds = async () => {
+    const chunkUrls = new Set();
+    performance.getEntriesByType('resource').forEach((e) => {
+      if (/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name);
+    });
+    document.querySelectorAll('script[src]').forEach((s) => {
+      if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
+    });
+    // Validated extraction only: a createServerReference("<hex>")
+    // call bound near a subscription keyword (exact name argument
+    // best). Bare hex hashes near a keyword are never guessed.
+    const KEYWORDS = ['fetchSubscriptionAction', 'getSubscription',
+      'subscriptionAction', 'fetchUsageAction', 'getUsage', 'usageAction',
+      'fetchSubscription', 'subscription'];
+    const ranked = new Map();
+    const chunks = Array.from(chunkUrls).slice(0, 48);
+    for (let i = 0; i < chunks.length && ranked.size < 6; i += 8) {
+      const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 5000);
+        try {
+          const r = await fetch(u, {
+            credentials: 'include', signal: ctl.signal,
+            headers: { 'x-aipro-quota': '1' },
+          });
+          return r.ok ? (await r.text()).slice(0, 400000) : '';
+        } catch (e) { return ''; } finally { clearTimeout(t); }
+      }));
+      for (const txt of texts) {
+        if (!txt) continue;
+        const refs = [];
+        // Turbopack binding is (0, x.createServerReference)("id",
+        // ..., "fetchSubscriptionAction") \u2014 the ")(" form; the
+        // plain createServerReference("id" shape is the older one.
+        const re = /createServerReference\\)?\\(\\s*["']([a-f0-9]{32,64})["']([^)]{0,200})\\)/gi;
+        let m;
+        while ((m = re.exec(txt)) !== null) {
+          refs.push({ id: m[1], at: m.index, tail: m[2] || '' });
+        }
+        if (refs.length === 0) continue;
+        for (let k = 0; k < KEYWORDS.length; k++) {
+          let idx = txt.indexOf(KEYWORDS[k]);
+          let guard = 0;
+          while (idx !== -1 && guard < 8) {
+            guard++;
+            for (const ref of refs) {
+              const exactName = ref.tail.includes(KEYWORDS[k]);
+              const dist = Math.abs(ref.at - idx);
+              if (!exactName && dist > 600) continue;
+              const score = (exactName ? 0 : 100000) + k * 10000 + dist;
+              if (!ranked.has(ref.id) || ranked.get(ref.id) > score) {
+                ranked.set(ref.id, score);
+              }
+            }
+            idx = txt.indexOf(KEYWORDS[k], idx + KEYWORDS[k].length);
+          }
+        }
+      }
+    }
+    return Array.from(ranked.entries())
+      .sort((a, b) => a[1] - b[1]).map((e) => e[0]).slice(0, 3);
+  };
+  try {
+    if (/(^|\\.)muse\\.ai$/i.test(location.hostname)) {
+      const validId = (id) => typeof id === 'string'
+        && /^[a-f0-9]{32,64}$/i.test(id);
+      let cached = (Array.isArray(window.__aiproQuotaActionIds)
+        ? window.__aiproQuotaActionIds : []).filter(validId);
+      if (cached.length === 0 && validId(window.__aiproQuotaActionId)) {
+        cached = [window.__aiproQuotaActionId];
+      }
+      const tried = new Set();
+      let verified = null;
+      // Turbopack runtime first: the page's own action reference /
+      // callServer attaches the Next router state whose absence
+      // made raw Next-Action POSTs answer 409 "action not found".
+      // The result object arrives serialized as a JSON payload for
+      // the existing parsers.
+      const tpResult = await __aiproTurbopackQuota(KNOWN_ACTION_ID)
+        .catch(() => null);
+      if (tpResult && tpResult.diag) {
+        out.diag.endpoints.push(tpResult.diag);
+      }
+      if (tpResult && tpResult.text) {
+        out.diag.endpoints.push('turbopack-action:200');
+        out.diag.actionFound = true;
+        out.diag.actionCandidates = Math.max(out.diag.actionCandidates, 1);
+        scanJson(tpResult.text, true);
+        if (MUSE_SIGNAL.test(tpResult.text)) {
+          verified = validId(tpResult.actionId)
+            ? tpResult.actionId : KNOWN_ACTION_ID;
+        }
+      }
+      // Cached/known id first; a failure invalidates the cache and
+      // falls through to chunk discovery instead of trusting it
+      // forever. Only a signal-bearing response re-caches an id.
+      const firstIds = cached.length > 0 ? cached : [KNOWN_ACTION_ID];
+      firstIds.forEach((id) => tried.add(id));
+      if (!verified) verified = await tryMuseActions(firstIds);
+      if (!verified) {
+        window.__aiproQuotaActionIds = [];
+        window.__aiproQuotaActionId = undefined;
+        const fresh = (await discoverMuseActionIds())
+          .filter((id) => !tried.has(id));
+        out.diag.actionCandidates = fresh.length;
+        if (fresh.length > 0) verified = await tryMuseActions(fresh);
+        if (!verified && !tried.has(KNOWN_ACTION_ID)) {
+          verified = await tryMuseActions([KNOWN_ACTION_ID]);
+        }
+      }
+      out.diag.actionFound = Boolean(verified)
+        || Boolean(tpResult && tpResult.text)
+        || out.diag.actionCandidates > 0 || cached.length > 0;
+      if (verified) {
+        window.__aiproQuotaActionIds = [verified];
+        window.__aiproQuotaActionId = verified;
+        out.diag.actionCandidates = Math.max(out.diag.actionCandidates, 1);
+      }
+    }
+  } catch (e) {}
+  // Wait/retry once: SPA usage data often lands after first paint.
+  if (out.payloads.length === 0 && !out.diag.loginRedirect) {
+    try {
+      out.diag.retried = true;
+      await new Promise((r) => setTimeout(r, 1500));
+      collectLines();
+      if (/(^|\\.)muse\\.ai$/i.test(location.hostname) &&
+          Array.isArray(window.__aiproQuotaActionIds) &&
+          window.__aiproQuotaActionIds.length > 0) {
+        await tryMuseActions(window.__aiproQuotaActionIds);
+      }
+    } catch (e) {}
+  }
+  return out;
+})()`;
+
 // electron/menu.ts
 function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
   const account = store2.getAccount(accountId);
@@ -167,6 +1333,24 @@ function showAccountContextMenu(mainWindow2, store2, viewManager2, accountId) {
     {
       label: account.pinned ? "\u53D6\u6D88\u9632\u4F11\u7720\u7F6E\u9876" : "\u7F6E\u9876\u9632\u4F11\u7720",
       click: () => void viewManager2.updateAccount(accountId, { pinned: !account.pinned })
+    },
+    {
+      label: "\u7ACB\u5373\u5237\u65B0\u989D\u5EA6",
+      click: () => void viewManager2.refreshQuota(accountId, true)
+    },
+    {
+      label: "\u590D\u5236\u989D\u5EA6\u8BCA\u65AD",
+      click: () => {
+        const rt = viewManager2.getSnapshot().runtime[accountId];
+        import_electron.clipboard.writeText(formatQuotaDiagnostics({
+          accountName: account.note?.trim() || account.name,
+          platformLabel: PLATFORM_LABEL[accountPlatform(account)],
+          label: rt?.quotaLabel ?? account.quotaLabel,
+          diag: rt?.quotaDiag ?? account.quotaDiag ?? null,
+          reason: account.quotaUnknownReason,
+          checkedAt: rt?.quotaCheckedAt ?? account.quotaCheckedAt
+        }));
+      }
     },
     {
       label: "\u989D\u5EA6\u51B7\u5374\u5012\u8BA1\u65F6",
@@ -721,6 +1905,552 @@ async function restoreEnvironment(mainWindow2) {
 
 // electron/proxyTest.ts
 var import_electron3 = require("electron");
+
+// src/lib/proxyRules.ts
+function normalizeProxyRules(raw) {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let url;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    return null;
+  }
+  const scheme = url.protocol.replace(/:$/, "").toLowerCase();
+  if (!url.hostname) return null;
+  const host = url.port ? `${url.hostname}:${url.port}` : url.hostname;
+  const username = url.username ? decodeURIComponent(url.username) : void 0;
+  const password = url.password ? decodeURIComponent(url.password) : void 0;
+  if (scheme === "http" || scheme === "https") {
+    return {
+      rules: `http=${host};https=${host}`,
+      username,
+      password,
+      scheme,
+      needsBridge: scheme === "https" || Boolean(username) || password !== void 0
+    };
+  }
+  if (scheme === "socks5" || scheme === "socks5h" || scheme === "socks") {
+    return {
+      rules: `socks5://${host}`,
+      username,
+      password,
+      scheme: scheme === "socks" ? "socks5" : scheme,
+      needsBridge: true
+    };
+  }
+  if (scheme === "socks4") {
+    return {
+      rules: `socks4://${host}`,
+      username,
+      password,
+      scheme,
+      needsBridge: false
+    };
+  }
+  return null;
+}
+
+// electron/proxyBridge.ts
+var import_node_net = __toESM(require("node:net"));
+var import_node_tls = __toESM(require("node:tls"));
+var import_node_crypto3 = __toESM(require("node:crypto"));
+var CONNECT_TIMEOUT_MS = 1e4;
+var MAX_HEADER_BYTES = 32 * 1024;
+var MAX_BRIDGE_ENTRIES = 48;
+function parseUpstreamProxy(raw) {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let url;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    return null;
+  }
+  const schemeRaw = url.protocol.replace(/:$/, "").toLowerCase();
+  const scheme = schemeRaw === "socks" ? "socks5" : schemeRaw;
+  if (scheme !== "http" && scheme !== "https" && scheme !== "socks5" && scheme !== "socks5h") {
+    return null;
+  }
+  if (!url.hostname) return null;
+  const defaultPort = scheme === "https" ? 443 : scheme.startsWith("socks") ? 1080 : 8080;
+  const port = url.port ? Number(url.port) : defaultPort;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const dec = (v) => {
+    if (!v) return void 0;
+    try {
+      return decodeURIComponent(v);
+    } catch {
+      return v;
+    }
+  };
+  return {
+    scheme,
+    host: url.hostname.replace(/^\[|\]$/g, ""),
+    port,
+    username: dec(url.username),
+    password: dec(url.password),
+    raw: trimmed
+  };
+}
+function expandRand(raw) {
+  if (!/\{(rand|RAND)\}/.test(raw) && !/%7b(rand|RAND)%7d/i.test(raw)) return raw;
+  const rand = import_node_crypto3.default.randomUUID().replace(/-/g, "").slice(0, 8);
+  return raw.replace(/%7B/gi, "{").replace(/%7D/gi, "}").replace(/\{rand\}/g, rand).replace(/\{RAND\}/g, rand);
+}
+function basicAuth(p) {
+  if (!p.username && p.password === void 0) return null;
+  const token = Buffer.from(
+    `${p.username ?? ""}:${p.password ?? ""}`,
+    "utf8"
+  ).toString("base64");
+  return `Basic ${token}`;
+}
+function splitHostPort(authority, defaultPort) {
+  const t = authority.trim();
+  if (t.startsWith("[")) {
+    const end = t.indexOf("]");
+    if (end < 0) return null;
+    const host = t.slice(1, end);
+    const rest = t.slice(end + 1);
+    if (!rest) return { host, port: defaultPort };
+    if (!rest.startsWith(":")) return null;
+    const port = Number(rest.slice(1));
+    return Number.isInteger(port) && port > 0 && port <= 65535 ? { host, port } : null;
+  }
+  const idx = t.lastIndexOf(":");
+  if (idx > 0) {
+    const port = Number(t.slice(idx + 1));
+    if (Number.isInteger(port) && port > 0 && port <= 65535) {
+      return { host: t.slice(0, idx), port };
+    }
+    return null;
+  }
+  return t ? { host: t, port: defaultPort } : null;
+}
+var SocketReader = class {
+  buf = Buffer.alloc(0);
+  waiters = [];
+  failed = null;
+  sock;
+  constructor(sock) {
+    this.sock = sock;
+    sock.on("data", (chunk) => {
+      this.buf = Buffer.concat([this.buf, chunk]);
+      this.wake();
+    });
+    sock.on("error", (e) => {
+      this.failed = e;
+      this.wake();
+    });
+    sock.on("end", () => {
+      this.failed = this.failed ?? new Error("proxy closed connection");
+      this.wake();
+    });
+  }
+  wake() {
+    const waiters = this.waiters;
+    this.waiters = [];
+    for (const w of waiters) w();
+  }
+  async waitFor(cond) {
+    const deadline = Date.now() + CONNECT_TIMEOUT_MS;
+    while (!cond()) {
+      if (this.failed) throw this.failed;
+      const remain = deadline - Date.now();
+      if (remain <= 0) throw new Error("proxy handshake timeout");
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, remain);
+        this.waiters.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+  }
+  async readExact(n) {
+    await this.waitFor(() => this.buf.length >= n);
+    const out = this.buf.subarray(0, n);
+    this.buf = this.buf.subarray(n);
+    return out;
+  }
+  async readHttpHead() {
+    await this.waitFor(() => {
+      if (this.buf.indexOf("\r\n\r\n") >= 0) return true;
+      if (this.buf.length > MAX_HEADER_BYTES) {
+        throw new Error("proxy head too large");
+      }
+      return false;
+    });
+    const pos = this.buf.indexOf("\r\n\r\n");
+    const head = this.buf.subarray(0, pos + 4).toString("latin1");
+    this.buf = this.buf.subarray(pos + 4);
+    return head;
+  }
+  /** Bytes already read past the handshake; forward to the peer. */
+  drain() {
+    const out = this.buf;
+    this.buf = Buffer.alloc(0);
+    return out;
+  }
+  /** Stop consuming; the socket goes back to pipe() ownership. */
+  detach() {
+    this.sock.removeAllListeners("data");
+    this.sock.pause();
+  }
+};
+function connectTcp(host, port) {
+  return new Promise((resolve, reject2) => {
+    const sock = import_node_net.default.connect({ host, port });
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject2(new Error("\u8FDE\u63A5\u4EE3\u7406\u670D\u52A1\u5668\u8D85\u65F6"));
+    }, CONNECT_TIMEOUT_MS);
+    sock.once("connect", () => {
+      clearTimeout(timer);
+      sock.setNoDelay(true);
+      resolve(sock);
+    });
+    sock.once("error", (e) => {
+      clearTimeout(timer);
+      reject2(new Error(`\u8FDE\u63A5\u4EE3\u7406\u670D\u52A1\u5668\u5931\u8D25: ${e.message}`));
+    });
+  });
+}
+async function connectUpstream(p) {
+  const sock = await connectTcp(p.host, p.port);
+  if (p.scheme !== "https") return sock;
+  return new Promise((resolve, reject2) => {
+    const secure = import_node_tls.default.connect(
+      { socket: sock, servername: import_node_net.default.isIP(p.host) ? void 0 : p.host },
+      () => resolve(secure)
+    );
+    const timer = setTimeout(() => {
+      secure.destroy();
+      reject2(new Error("HTTPS \u4EE3\u7406\u63E1\u624B\u8D85\u65F6"));
+    }, CONNECT_TIMEOUT_MS);
+    secure.once("secureConnect", () => clearTimeout(timer));
+    secure.once("error", (e) => {
+      clearTimeout(timer);
+      reject2(new Error(`HTTPS \u4EE3\u7406\u63E1\u624B\u5931\u8D25: ${e.message}`));
+    });
+  });
+}
+async function socks5Connect(sock, reader, p, host, port) {
+  const hasAuth = Boolean(p.username) || p.password !== void 0;
+  sock.write(hasAuth ? Buffer.from([5, 2, 0, 2]) : Buffer.from([5, 1, 0]));
+  const method = await reader.readExact(2);
+  if (method[0] !== 5) throw new Error("SOCKS5 \u534F\u8BAE\u7248\u672C\u4E0D\u5339\u914D");
+  if (method[1] === 2) {
+    if (!hasAuth) throw new Error("SOCKS5 \u4EE3\u7406\u9700\u8981\u8BA4\u8BC1\uFF0C\u8BF7\u63D0\u4F9B\u7528\u6237\u540D\u548C\u5BC6\u7801");
+    const user = Buffer.from(p.username ?? "", "utf8");
+    const pass = Buffer.from(p.password ?? "", "utf8");
+    if (user.length > 255 || pass.length > 255) {
+      throw new Error("SOCKS5 \u7528\u6237\u540D\u6216\u5BC6\u7801\u8FC7\u957F");
+    }
+    sock.write(Buffer.concat([
+      Buffer.from([1, user.length]),
+      user,
+      Buffer.from([pass.length]),
+      pass
+    ]));
+    const auth = await reader.readExact(2);
+    if (auth[1] !== 0) throw new Error("SOCKS5 \u7528\u6237\u540D\u6216\u5BC6\u7801\u9519\u8BEF");
+  } else if (method[1] === 255) {
+    throw new Error("SOCKS5 \u670D\u52A1\u7AEF\u62D2\u7EDD\u4E86\u6240\u6709\u8BA4\u8BC1\u65B9\u5F0F");
+  } else if (method[1] !== 0) {
+    throw new Error(`\u4E0D\u652F\u6301\u7684 SOCKS5 \u8BA4\u8BC1\u65B9\u5F0F: ${method[1]}`);
+  }
+  const clean = host.replace(/^\[|\]$/g, "");
+  let addr;
+  if (import_node_net.default.isIPv4(clean)) {
+    addr = Buffer.concat([
+      Buffer.from([1]),
+      Buffer.from(clean.split(".").map(Number))
+    ]);
+  } else if (import_node_net.default.isIPv6(clean)) {
+    const groups = expandIpv6(clean);
+    if (!groups) throw new Error("\u76EE\u6807 IPv6 \u5730\u5740\u65E0\u6548");
+    addr = Buffer.concat([Buffer.from([4]), groups]);
+  } else {
+    const h = Buffer.from(clean, "utf8");
+    if (h.length === 0 || h.length > 255) {
+      throw new Error("\u76EE\u6807\u57DF\u540D\u957F\u5EA6\u65E0\u6548");
+    }
+    addr = Buffer.concat([Buffer.from([3, h.length]), h]);
+  }
+  const portBuf = Buffer.alloc(2);
+  portBuf.writeUInt16BE(port);
+  sock.write(Buffer.concat([
+    Buffer.from([5, 1, 0]),
+    addr,
+    portBuf
+  ]));
+  const head = await reader.readExact(4);
+  if (head[0] !== 5 || head[1] !== 0) {
+    throw new Error(`SOCKS5 CONNECT \u5931\u8D25\uFF0C\u72B6\u6001\u7801: ${head[1]}`);
+  }
+  if (head[3] === 1) await reader.readExact(6);
+  else if (head[3] === 3) {
+    const len = await reader.readExact(1);
+    await reader.readExact(len[0] + 2);
+  } else if (head[3] === 4) await reader.readExact(18);
+  else throw new Error("SOCKS5 \u8FD4\u56DE\u672A\u77E5\u5730\u5740\u7C7B\u578B");
+}
+function expandIpv6(ip) {
+  const halves = ip.split("::");
+  if (halves.length > 2) return null;
+  const parse = (s) => {
+    if (!s) return [];
+    const out = [];
+    for (const g of s.split(":")) {
+      if (g.includes(".")) {
+        if (!import_node_net.default.isIPv4(g)) return null;
+        const o = g.split(".").map(Number);
+        out.push(o[0] << 8 | o[1], o[2] << 8 | o[3]);
+      } else {
+        const v = parseInt(g, 16);
+        if (!/^[0-9a-f]{1,4}$/i.test(g) || v > 65535) return null;
+        out.push(v);
+      }
+    }
+    return out;
+  };
+  const left = parse(halves[0]);
+  const right = halves.length === 2 ? parse(halves[1]) : [];
+  if (!left || !right) return null;
+  const missing = 8 - left.length - right.length;
+  if (halves.length === 1 && missing !== 0) return null;
+  if (missing < 0) return null;
+  const groups = [...left, ...Array(missing).fill(0), ...right];
+  const buf = Buffer.alloc(16);
+  groups.forEach((g, i) => buf.writeUInt16BE(g, i * 2));
+  return buf;
+}
+async function tunnel(p, host, port) {
+  const sock = await connectUpstream(p);
+  const reader = new SocketReader(sock);
+  try {
+    if (p.scheme === "http" || p.scheme === "https") {
+      const authority = import_node_net.default.isIPv6(host) ? `[${host}]:${port}` : `${host}:${port}`;
+      let req = `CONNECT ${authority} HTTP/1.1\r
+Host: ${authority}\r
+`;
+      const auth = basicAuth(p);
+      if (auth) req += `Proxy-Authorization: ${auth}\r
+`;
+      req += "\r\n";
+      sock.write(req);
+      const head = await reader.readHttpHead();
+      const code = Number(head.split(" ")[1] ?? 0);
+      if (code < 200 || code >= 300) {
+        throw new Error(
+          `\u4E0A\u6E38 HTTP \u4EE3\u7406\u62D2\u7EDD CONNECT: ${head.split("\r\n")[0]}`
+        );
+      }
+      const extra2 = reader.drain();
+      reader.detach();
+      return { sock, extra: extra2 };
+    }
+    await socks5Connect(sock, reader, p, host, port);
+    const extra = reader.drain();
+    reader.detach();
+    return { sock, extra };
+  } catch (e) {
+    sock.destroy();
+    throw e;
+  }
+}
+async function handleClient(client, upstreamRaw) {
+  client.setNoDelay(true);
+  const clientReader = new SocketReader(client);
+  const head = await clientReader.readHttpHead();
+  const rest = clientReader.drain();
+  clientReader.detach();
+  const lines = head.split("\r\n");
+  const [method = "", target = "", version = "HTTP/1.1"] = (lines[0] ?? "").split(" ");
+  const p = parseUpstreamProxy(expandRand(upstreamRaw));
+  if (!p) throw new Error("\u4EE3\u7406\u5730\u5740\u683C\u5F0F\u4E0D\u652F\u6301");
+  if (method.toUpperCase() === "CONNECT") {
+    const hp = splitHostPort(target, 443);
+    if (!hp) throw new Error("CONNECT \u76EE\u6807\u65E0\u6548");
+    const { sock: sock2, extra: extra2 } = await tunnel(p, hp.host, hp.port);
+    client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    if (rest.length) sock2.write(rest);
+    if (extra2.length) client.write(extra2);
+    pipeBoth(client, sock2);
+    return;
+  }
+  let url;
+  try {
+    url = new URL(target);
+  } catch {
+    throw new Error("\u4E0D\u652F\u6301\u7684\u660E\u6587\u4EE3\u7406\u8BF7\u6C42\u76EE\u6807");
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const port = url.port ? Number(url.port) : 80;
+  const sock = await connectUpstream(p);
+  const reader = new SocketReader(sock);
+  try {
+    const headerLines = lines.slice(1).filter((l) => l.length > 0);
+    if (p.scheme === "http" || p.scheme === "https") {
+      let rebuilt = `${method} ${target} ${version}\r
+`;
+      for (const line of headerLines) {
+        if (/^proxy-authorization:/i.test(line)) continue;
+        rebuilt += `${line}\r
+`;
+      }
+      const auth = basicAuth(p);
+      if (auth) rebuilt += `Proxy-Authorization: ${auth}\r
+`;
+      rebuilt += "\r\n";
+      sock.write(rebuilt);
+    } else {
+      await socks5Connect(sock, reader, p, host, port);
+      let rebuilt = `${method} ${url.pathname}${url.search} ${version}\r
+`;
+      for (const line of headerLines) {
+        if (/^proxy-connection:/i.test(line)) continue;
+        rebuilt += `${line}\r
+`;
+      }
+      rebuilt += "\r\n";
+      sock.write(rebuilt);
+    }
+  } catch (e) {
+    sock.destroy();
+    throw e;
+  }
+  const extra = reader.drain();
+  reader.detach();
+  if (rest.length) sock.write(rest);
+  if (extra.length) client.write(extra);
+  pipeBoth(client, sock);
+}
+function pipeBoth(a, b) {
+  a.resume();
+  b.resume();
+  a.pipe(b);
+  b.pipe(a);
+  const kill = () => {
+    a.destroy();
+    b.destroy();
+  };
+  a.on("error", kill);
+  b.on("error", kill);
+  a.on("close", () => b.destroy());
+  b.on("close", () => a.destroy());
+}
+var bridges = /* @__PURE__ */ new Map();
+var bridgeStarts = /* @__PURE__ */ new Map();
+var TRANSIENT_ACCEPT_CODES = /* @__PURE__ */ new Set([
+  "EAGAIN",
+  "EWOULDBLOCK",
+  "EINTR",
+  "ECONNABORTED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EMFILE",
+  "ENFILE",
+  "ENOBUFS",
+  "ENOMEM"
+]);
+var MAX_TRANSIENT_ACCEPT_ERRS = 32;
+function isTransientAcceptError(err) {
+  const code = err?.code;
+  return typeof code === "string" && TRANSIENT_ACCEPT_CODES.has(code);
+}
+function isLocalProxyBridgeAlive(upstreamRaw) {
+  const entry = bridges.get((upstreamRaw ?? "").trim());
+  return Boolean(entry?.alive && entry.server.listening);
+}
+async function resolveLocalHttpProxy(upstreamRaw) {
+  const parsed = parseUpstreamProxy(upstreamRaw);
+  if (!parsed) throw new Error("\u4EE3\u7406\u5730\u5740\u683C\u5F0F\u4E0D\u652F\u6301");
+  const key = upstreamRaw.trim();
+  const existing = bridges.get(key);
+  if (existing?.alive && existing.server.listening) {
+    existing.lastUsedMs = Date.now();
+    return existing.localUrl;
+  }
+  if (existing) bridges.delete(key);
+  const starting = bridgeStarts.get(key);
+  if (starting) return starting;
+  const start = startBridge(key).finally(() => {
+    if (bridgeStarts.get(key) === start) bridgeStarts.delete(key);
+  });
+  bridgeStarts.set(key, start);
+  return start;
+}
+async function startBridge(key) {
+  const entry = {
+    server: null,
+    localUrl: "",
+    lastUsedMs: Date.now(),
+    alive: true,
+    acceptErrs: 0
+  };
+  const server = import_node_net.default.createServer((client) => {
+    entry.acceptErrs = 0;
+    handleClient(client, key).catch(() => client.destroy());
+  });
+  entry.server = server;
+  const markDead = () => {
+    entry.alive = false;
+    if (bridges.get(key) === entry) bridges.delete(key);
+  };
+  await new Promise((resolve, reject2) => {
+    const onError = (err) => {
+      markDead();
+      reject2(err);
+    };
+    server.once("error", onError);
+    server.listen(0, "127.0.0.1", () => {
+      server.removeListener("error", onError);
+      resolve();
+    });
+  });
+  server.on("error", (err) => {
+    if (isTransientAcceptError(err) && entry.acceptErrs < MAX_TRANSIENT_ACCEPT_ERRS) {
+      entry.acceptErrs += 1;
+      return;
+    }
+    markDead();
+    server.close();
+  });
+  server.on("close", markDead);
+  server.unref?.();
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    markDead();
+    server.close();
+    throw new Error("\u542F\u52A8\u672C\u5730\u4EE3\u7406\u8F6C\u53D1\u5931\u8D25");
+  }
+  entry.localUrl = `http://127.0.0.1:${addr.port}`;
+  entry.lastUsedMs = Date.now();
+  while (bridges.size >= MAX_BRIDGE_ENTRIES) {
+    let oldestKey = null;
+    let oldest = Infinity;
+    for (const [k, v] of bridges) {
+      if (v.lastUsedMs < oldest) {
+        oldest = v.lastUsedMs;
+        oldestKey = k;
+      }
+    }
+    if (!oldestKey) break;
+    const evicted = bridges.get(oldestKey);
+    if (evicted) evicted.alive = false;
+    evicted?.server.close();
+    bridges.delete(oldestKey);
+  }
+  bridges.set(key, entry);
+  return entry.localUrl;
+}
+
+// electron/proxyTest.ts
 var proxyTestQueue = Promise.resolve();
 function testProxy(proxyUrl2) {
   const run = proxyTestQueue.then(() => testProxyInner(proxyUrl2));
@@ -733,7 +2463,16 @@ async function testProxyInner(proxyUrl2) {
   try {
     const trimmed = proxyUrl2.trim();
     if (trimmed) {
-      await ses.setProxy({ proxyRules: trimmed });
+      const normalized = normalizeProxyRules(trimmed);
+      if (!normalized) {
+        return { ok: false, error: "\u4EE3\u7406\u5730\u5740\u683C\u5F0F\u4E0D\u652F\u6301" };
+      }
+      let rules = normalized.rules;
+      if (normalized.needsBridge) {
+        const bridge = (await resolveLocalHttpProxy(trimmed)).replace(/^https?:\/\//, "");
+        rules = `http=${bridge};https=${bridge}`;
+      }
+      await ses.setProxy({ proxyRules: rules });
     } else {
       await ses.setProxy({ mode: "system" });
     }
@@ -900,6 +2639,8 @@ var IMPORT_FORBIDDEN_SETTING_KEYS = [
   "syncMode",
   "pinHash",
   "globalShortcut",
+  // Auto-approve must be opted into on this device, never by a file.
+  "autoApprove",
   "hasWebdavPassword",
   "hasSyncPassword",
   "hasNasToken"
@@ -1482,7 +3223,7 @@ function isSafeExternalUrl(url) {
 
 // electron/store.ts
 var import_electron4 = require("electron");
-var import_node_crypto3 = __toESM(require("node:crypto"));
+var import_node_crypto4 = __toESM(require("node:crypto"));
 var import_node_fs2 = __toESM(require("node:fs"));
 var import_node_path2 = __toESM(require("node:path"));
 
@@ -1525,7 +3266,11 @@ function normalizeCookie(raw, fallbackDomain) {
   if (!name) return null;
   const value = typeof raw.value === "string" ? raw.value : String(raw.value ?? "");
   const domain = typeof raw.domain === "string" && raw.domain.trim() ? raw.domain.trim().toLowerCase() : fallbackDomain;
-  const exp = typeof raw.expirationDate === "number" && raw.expirationDate > 0 ? Math.floor(raw.expirationDate) : void 0;
+  const expNum = typeof raw.expirationDate === "number" ? raw.expirationDate : typeof raw.expirationDate === "string" ? Number(raw.expirationDate) : NaN;
+  const session3 = raw.session === true;
+  const exp = !session3 && Number.isFinite(expNum) && expNum > 0 ? Math.floor(expNum) : void 0;
+  const sameSiteRaw = typeof raw.sameSite === "string" ? raw.sameSite.toLowerCase() : "";
+  const sameSite = sameSiteRaw === "lax" || sameSiteRaw === "strict" || sameSiteRaw === "no_restriction" ? sameSiteRaw : sameSiteRaw === "none" ? "no_restriction" : void 0;
   return {
     name,
     value,
@@ -1533,13 +3278,16 @@ function normalizeCookie(raw, fallbackDomain) {
     path: typeof raw.path === "string" && raw.path ? raw.path : "/",
     secure: Boolean(raw.secure),
     httpOnly: Boolean(raw.httpOnly),
-    expirationDate: exp
+    expirationDate: exp,
+    ...sameSite ? { sameSite } : {},
+    ...typeof raw.hostOnly === "boolean" ? { hostOnly: raw.hostOnly } : {},
+    ...session3 ? { session: true } : {}
   };
 }
-function parseCookies(text, allowedDomains) {
+function parseCookies(text, allowedDomains, fallbackHost) {
   const trimmed = (text ?? "").trim();
   if (!trimmed) return { cookies: [], skipped: 0, format: "empty" };
-  const fallbackDomain = allowedDomains[0] ?? "";
+  const fallbackDomain = fallbackHost?.trim().toLowerCase() || allowedDomains[0] || "";
   const finish = (list, format) => {
     const cookies = [];
     let skipped = 0;
@@ -1556,7 +3304,8 @@ function parseCookies(text, allowedDomains) {
   if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed);
-      const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed.cookies) ? parsed.cookies : null;
+      const wrapped = parsed;
+      const arr = Array.isArray(parsed) ? parsed : Array.isArray(wrapped.cookies) ? wrapped.cookies : Array.isArray(wrapped.data) ? wrapped.data : null;
       if (arr) {
         return finish(
           arr.map(
@@ -1852,6 +3601,7 @@ var DEFAULT_SETTINGS = {
   restoreSession: true,
   globalShortcut: "Alt+Shift+M",
   muteNotifications: false,
+  autoApprove: false,
   autoCheckUpdates: true,
   enableMica: true,
   pinHash: "",
@@ -1898,7 +3648,7 @@ function createStarterAccounts() {
   const now = Date.now();
   return [
     {
-      id: import_node_crypto3.default.randomUUID(),
+      id: import_node_crypto4.default.randomUUID(),
       platform: "muse",
       name: "Muse 1",
       url: "https://muse.ai",
@@ -1912,7 +3662,7 @@ function createStarterAccounts() {
       createdAt: now
     },
     {
-      id: import_node_crypto3.default.randomUUID(),
+      id: import_node_crypto4.default.randomUUID(),
       platform: "muse",
       name: "Muse 2",
       url: "https://muse.ai",
@@ -2117,7 +3867,7 @@ var ConfigStore = class {
     const account = {
       ...draft,
       platform: accountPlatform(draft),
-      id: import_node_crypto3.default.randomUUID(),
+      id: import_node_crypto4.default.randomUUID(),
       createdAt: Date.now()
     };
     this.data.accounts = [...this.data.accounts, account];
@@ -2274,7 +4024,7 @@ var ConfigStore = class {
       body: draft.body ?? "",
       tags: Array.isArray(draft.tags) ? draft.tags : [],
       pinned: Boolean(draft.pinned),
-      id: import_node_crypto3.default.randomUUID(),
+      id: import_node_crypto4.default.randomUUID(),
       createdAt: now,
       updatedAt: now
     };
@@ -2311,7 +4061,7 @@ var ConfigStore = class {
     const now = Date.now();
     const ext = {
       ...draft,
-      id: import_node_crypto3.default.randomUUID(),
+      id: import_node_crypto4.default.randomUUID(),
       createdAt: now,
       updatedAt: now
     };
@@ -2370,7 +4120,7 @@ var ConfigStore = class {
       } else {
         current.push({
           ...draft,
-          id: import_node_crypto3.default.randomUUID(),
+          id: import_node_crypto4.default.randomUUID(),
           installedAccountIds: [accountId],
           sourceAccountId: accountId,
           createdAt: now,
@@ -2524,7 +4274,7 @@ var ConfigStore = class {
         return { ok: false, error: "\u914D\u7F6E\u6587\u4EF6\u4E2D\u7F3A\u5C11 accounts \u6570\u7EC4\uFF1A\u82E5\u8FD9\u662F .maam \u5907\u4EFD\uFF0C\u8BF7\u586B\u5165\u539F\u540C\u6B65\u53E3\u4EE4\u540E\u7528\u300C\u5BFC\u5165\u914D\u7F6E / \u5907\u4EFD\u300D\uFF08\u6216\u76F4\u63A5\u7528\u300C\u5BFC\u5165\u914D\u7F6E JSON\u300D\u9009\u8BE5\u6587\u4EF6\uFF0C\u4F1A\u81EA\u52A8\u8BC6\u522B\uFF09\uFF1B\u82E5\u662F AI Pro \u914D\u7F6E\uFF0C\u8BF7\u786E\u8BA4\u6587\u4EF6\u5B8C\u6574\u672A\u635F\u574F" };
       }
       const imported = dedupeById(parsed.accounts.slice(0, IMPORT_CAPS.accounts).map((item, idx) => ({
-        id: typeof item.id === "string" && item.id ? item.id : import_node_crypto3.default.randomUUID(),
+        id: typeof item.id === "string" && item.id ? item.id : import_node_crypto4.default.randomUUID(),
         platform: accountPlatform({
           platform: item.platform,
           url: typeof item.url === "string" ? item.url : ""
@@ -2587,7 +4337,7 @@ var ConfigStore = class {
         this.data.notes = dedupeById(parsed.notes.filter(
           (n) => n && typeof n.title === "string" && typeof n.body === "string"
         ).map((n) => ({
-          id: typeof n.id === "string" && n.id ? n.id : import_node_crypto3.default.randomUUID(),
+          id: typeof n.id === "string" && n.id ? n.id : import_node_crypto4.default.randomUUID(),
           title: n.title,
           body: n.body,
           tags: Array.isArray(n.tags) ? n.tags.filter((t) => typeof t === "string") : [],
@@ -2615,7 +4365,7 @@ var ConfigStore = class {
 };
 
 // electron/maamImport.ts
-var import_node_crypto4 = __toESM(require("node:crypto"));
+var import_node_crypto5 = __toESM(require("node:crypto"));
 var MAAM_MAGIC = "MAAM_SYNC";
 var MAX_TEXT_BYTES = 16 * 1024 * 1024;
 var MAX_ACCOUNTS = 500;
@@ -2833,7 +4583,7 @@ function validatePassphrase(raw) {
 }
 function pbkdf2Async2(pass, salt, iterations) {
   return new Promise((resolve, reject2) => {
-    import_node_crypto4.default.pbkdf2(pass, salt, iterations, 32, "sha256", (err, key) => err ? reject2(err) : resolve(key));
+    import_node_crypto5.default.pbkdf2(pass, salt, iterations, 32, "sha256", (err, key) => err ? reject2(err) : resolve(key));
   });
 }
 function decodeBase64Loose(raw) {
@@ -2887,7 +4637,7 @@ async function decryptMaamBundle(text, passphrase) {
     throw new Error("\u5907\u4EFD\u6570\u636E\u635F\u574F");
   }
   const key = await pbkdf2Async2(pass, salt, iterations);
-  const decipher = import_node_crypto4.default.createDecipheriv("aes-256-gcm", key, nonce);
+  const decipher = import_node_crypto5.default.createDecipheriv("aes-256-gcm", key, nonce);
   decipher.setAuthTag(raw.subarray(raw.length - 16));
   let plain;
   try {
@@ -2936,7 +4686,7 @@ var PROVIDER_MAP = {
 function safeIdPart(raw) {
   const clean = raw.trim();
   if (/^[A-Za-z0-9._-]{1,128}$/.test(clean)) return clean;
-  return import_node_crypto4.default.createHash("sha256").update(clean).digest("hex").slice(0, 32);
+  return import_node_crypto5.default.createHash("sha256").update(clean).digest("hex").slice(0, 32);
 }
 function maamAccountId(providerId, uuid) {
   return `maam-${safeIdPart(providerId.toLowerCase())}-${safeIdPart(uuid)}`.slice(0, 160);
@@ -3524,7 +5274,7 @@ var UpdateService = class {
 
 // electron/viewManager.ts
 var import_electron8 = require("electron");
-var import_node_crypto5 = __toESM(require("node:crypto"));
+var import_node_crypto6 = __toESM(require("node:crypto"));
 var import_node_fs3 = __toESM(require("node:fs"));
 var import_node_path3 = __toESM(require("node:path"));
 var import_node_os2 = __toESM(require("node:os"));
@@ -4083,615 +5833,10 @@ function parseAccountTimezone(raw) {
   }
 }
 
-// src/lib/proxyRules.ts
-function normalizeProxyRules(raw) {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) return null;
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-  let url;
-  try {
-    url = new URL(withScheme);
-  } catch {
-    return null;
-  }
-  const scheme = url.protocol.replace(/:$/, "").toLowerCase();
-  if (!url.hostname) return null;
-  const host = url.port ? `${url.hostname}:${url.port}` : url.hostname;
-  const username = url.username ? decodeURIComponent(url.username) : void 0;
-  const password = url.password ? decodeURIComponent(url.password) : void 0;
-  if (scheme === "http" || scheme === "https") {
-    return { rules: `http=${host};https=${host}`, username, password };
-  }
-  if (scheme === "socks5" || scheme === "socks5h" || scheme === "socks") {
-    return { rules: `socks5://${host}`, username, password };
-  }
-  if (scheme === "socks4") {
-    return { rules: `socks4://${host}`, username, password };
-  }
-  return null;
+// src/lib/autoApprove.ts
+function autoApproveSetScript(enabled) {
+  return `(function(){try{window.__aiproAutoApprove=${enabled ? "true" : "false"};if(window.__aiproAutoApprove&&window.__aiproScanAutoApprove)window.__aiproScanAutoApprove();}catch(e){}})()`;
 }
-
-// src/lib/quota.ts
-var DEFAULT_MUSE_SUB_ACTION_ID = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
-var KEYWORD = /(剩余|额度|用量|配额|限额|可用次数|已用|quota|usage|remaining|limit|resets?|重置|恢复|刷新|weekly|additional tokens)/i;
-var HAS_NUMBER = /\d/;
-var NOISE = /(升级|开通|购买|会员价格|套餐价格|pricing|upgrade to|subscribe now)/i;
-function compact(line) {
-  return line.replace(/\s+/g, " ").trim().slice(0, 64);
-}
-function parseQuotaLabel(lines) {
-  const candidates = lines.map(compact).filter((l) => l.length >= 4 && l.length <= 64).filter((l) => KEYWORD.test(l) && HAS_NUMBER.test(l)).filter((l) => !NOISE.test(l));
-  if (candidates.length === 0) return null;
-  const score = (l) => (/(剩余|可用次数|remaining|tokens? left)/i.test(l) ? 4 : 0) + (/(用量|配额|额度|usage|quota|weekly|% used|已用)/i.test(l) ? 3 : 0) + (/(重置|恢复|刷新|resets?)/i.test(l) ? 2 : 0) + (/%|次|条|tokens?|credits?/i.test(l) ? 1 : 0);
-  candidates.sort((a, b) => score(b) - score(a) || a.length - b.length);
-  const best = candidates[0];
-  if (!/(重置|恢复|刷新|resets?)/i.test(best)) {
-    const reset = candidates.find(
-      (l) => l !== best && /(重置|恢复|刷新|resets?)/i.test(l)
-    );
-    if (reset) return `${best} \xB7 ${reset}`.slice(0, 64);
-  }
-  return best;
-}
-function fmtReset(raw) {
-  const n = typeof raw === "number" ? raw : Number(raw);
-  let d = null;
-  if (Number.isFinite(n) && n > 1e11) d = new Date(n);
-  else if (Number.isFinite(n) && n > 1e9) d = new Date(n * 1e3);
-  else if (typeof raw === "string") {
-    const t = Date.parse(raw);
-    if (Number.isFinite(t)) d = new Date(t);
-  }
-  if (!d || Number.isNaN(d.getTime())) return null;
-  const wd = ["\u5468\u65E5", "\u5468\u4E00", "\u5468\u4E8C", "\u5468\u4E09", "\u5468\u56DB", "\u5468\u4E94", "\u5468\u516D"][d.getDay()];
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${d.getMonth() + 1}\u6708${d.getDate()}\u65E5 ${wd} ${hh}:${mm} \u91CD\u7F6E`;
-}
-function fmtResetAfter(seconds) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return null;
-  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} \u5206\u949F\u540E\u91CD\u7F6E`;
-  if (seconds < 48 * 3600) {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.round(seconds % 3600 / 60);
-    return m > 0 ? `${h} \u5C0F\u65F6 ${m} \u5206\u949F\u540E\u91CD\u7F6E` : `${h} \u5C0F\u65F6\u540E\u91CD\u7F6E`;
-  }
-  return `${Math.round(seconds / 86400)} \u5929\u540E\u91CD\u7F6E`;
-}
-var RESET_RAW_RE = /"(?:resetsAt|resetAt|resets_at|reset_at|resetsAtMs|resetTime|nextResetAt|reset_time|dailyResetsAt|poolResetsAt)"\s*[:=]\s*"?([^",}\]]+)/i;
-function parseQuotaPayload(text) {
-  if (!text) return null;
-  const num2 = (re) => {
-    const m = text.match(re);
-    if (!m) return null;
-    const v = Number(m[1]);
-    return Number.isFinite(v) ? v : null;
-  };
-  const resetRaw = text.match(RESET_RAW_RE)?.[1] ?? null;
-  const resetSuffix = () => {
-    const r = resetRaw ? fmtReset(resetRaw.trim()) : null;
-    if (r) return ` \xB7 ${r}`;
-    const after = num2(/"(?:reset_after|resetAfter|resets_in|reset_in_seconds)"\s*[:=]\s*"?([\d.]+)/i);
-    const d = after != null ? fmtResetAfter(after) : null;
-    return d ? ` \xB7 ${d}` : "";
-  };
-  const clampPct = (v) => Math.max(0, Math.min(100, v));
-  let topup = text.match(/"topupLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim() || null;
-  if (!topup) {
-    const n = num2(/"topupLabel"\s*[:=]\s*"?([\d.]+)/i);
-    if (n != null) topup = `\u5269\u4F59 ${Math.max(0, n)}`;
-  }
-  if (!topup) {
-    const bal = num2(/"(?:topupBalance|topup_balance)"\s*[:=]\s*"?(-?[\d.]+)/i);
-    const tot = num2(/"(?:topupTotal|topup_total)"\s*[:=]\s*"?([\d.]+)/i);
-    if (bal != null && tot != null && tot > 0) {
-      topup = `\u5269\u4F59 ${Math.max(0, bal)}/${tot}`;
-    } else if (bal != null) {
-      topup = `\u5269\u4F59 ${Math.max(0, bal)}`;
-    }
-  }
-  if (/"(?:quotaStatus|quota_status|state|status)"\s*[:=]\s*"DEPLETED"/i.test(text)) {
-    return `\u5DF2\u7528\u5C3D${resetSuffix()}${topup ? ` \xB7 \u9644\u52A0 ${topup}` : ""}`.slice(0, 72);
-  }
-  let used = num2(/"(?:percentUsed|usedPercent|usagePercent|percent_used|used_percent)"\s*[:=]\s*"?(-?[\d.]+)/i);
-  const remainingPct = num2(/"(?:percentRemaining|remainingPercent|percent_remaining|remaining_percent)"\s*[:=]\s*"?(-?[\d.]+)/i);
-  if (used == null && remainingPct != null) used = 100 - clampPct(remainingPct);
-  if (used == null) {
-    const frac = num2(/"(?:usedRatio|usageRatio|usedFraction)"\s*[:=]\s*"?(-?[\d.]+)/i);
-    if (frac != null && frac >= -1 && frac <= 2) used = clampPct(frac * 100);
-  }
-  if (used != null) {
-    used = clampPct(used);
-    const left = Math.round(100 - used);
-    let label = `\u5269\u4F59 ${left}%\uFF08\u5DF2\u7528 ${Math.round(used)}%\uFF09${resetSuffix()}`;
-    if (topup) label += ` \xB7 \u9644\u52A0 ${topup}`;
-    return label.slice(0, 72);
-  }
-  const utilPairs = [
-    ...text.matchAll(
-      /"utilization"\s*[:=]\s*"?(-?[\d.]+)"?(?:[^}]{0,160}?"resets_at"\s*[:=]\s*"?([^",}]+))?/gi
-    )
-  ];
-  if (utilPairs.length > 0) {
-    let best = null;
-    for (const m of utilPairs) {
-      let v = Number(m[1]);
-      if (!Number.isFinite(v)) continue;
-      if (v > 0 && v <= 1) v *= 100;
-      v = Math.max(0, Math.min(100, v));
-      if (!best || v > best.usedPct) best = { usedPct: v, reset: m[2] ?? null };
-    }
-    if (best) {
-      const left = Math.max(0, Math.min(100, Math.round(100 - best.usedPct)));
-      const r = best.reset ? fmtReset(best.reset.trim()) : null;
-      return `\u5269\u4F59 ${left}%\uFF08\u5DF2\u7528 ${Math.round(best.usedPct)}%\uFF09${r ? ` \xB7 ${r}` : resetSuffix()}`.slice(0, 72);
-    }
-  }
-  const limitsBlock = text.match(/"limits_progress"\s*[:=]\s*\[([^\]]{0,4000})\]/i)?.[1];
-  if (limitsBlock) {
-    const entries = [
-      ...limitsBlock.matchAll(
-        /"remaining"\s*[:=]\s*"?(-?\d+)"?(?:[^}]{0,160}?"reset_after"\s*[:=]\s*"?([\d.]+))?/gi
-      )
-    ];
-    if (entries.length > 0) {
-      let tightest = null;
-      for (const m of entries) {
-        const remaining = Math.max(0, Number(m[1]));
-        if (!Number.isFinite(remaining)) continue;
-        if (!tightest || remaining < tightest.remaining) {
-          tightest = { remaining, resetAfter: m[2] ? Number(m[2]) : null };
-        }
-      }
-      if (tightest) {
-        const d = tightest.resetAfter != null ? fmtResetAfter(tightest.resetAfter) : null;
-        return `\u5269\u4F59 ${tightest.remaining} \u6761${d ? ` \xB7 ${d}` : resetSuffix()}`.slice(0, 72);
-      }
-    }
-  }
-  const counter = text.match(
-    /"(remainingQueries|queriesRemaining|remaining_queries|remainingCredits|creditsRemaining|remaining_credits|remainingTokens|tokensRemaining|remaining_tokens|remainingMessages|messagesRemaining)"\s*[:=]\s*"?(\d[\d,]*)/i
-  );
-  if (counter) {
-    const n = Number(counter[2].replace(/,/g, ""));
-    const unit = /credit/i.test(counter[1]) ? "credits" : /token/i.test(counter[1]) ? "tokens" : "\u6761";
-    if (Number.isFinite(n)) return `\u5269\u4F59 ${n} ${unit}${resetSuffix()}`.slice(0, 72);
-  }
-  const pair = text.match(
-    /"(?:used|usage|consumed|usedCount|used_count)"\s*[:=]\s*"?([\d.]+)"?[^}]{0,100}?"(?:limit|total|quota|cap|allowance)"\s*[:=]\s*"?([\d.]+)/i
-  ) ?? (() => {
-    const m = text.match(
-      /"(?:limit|total|quota|cap|allowance)"\s*[:=]\s*"?([\d.]+)"?[^}]{0,100}?"(?:used|usage|consumed|usedCount|used_count)"\s*[:=]\s*"?([\d.]+)/i
-    );
-    return m ? [m[0], m[2], m[1]] : null;
-  })();
-  if (pair) {
-    const usedN = Number(pair[1]);
-    const limitN = Number(pair[2]);
-    if (Number.isFinite(usedN) && Number.isFinite(limitN) && limitN > 0) {
-      const usedClamped = Math.max(0, usedN);
-      const leftPct = Math.max(0, Math.min(100, Math.round((1 - usedClamped / limitN) * 100)));
-      return `\u5269\u4F59 ${leftPct}%\uFF08\u5DF2\u7528 ${usedClamped}/${limitN}\uFF09${resetSuffix()}`.slice(0, 72);
-    }
-  }
-  const rowValue = text.match(/"usageRowValueLabel"\s*[:=]\s*"([^"]{1,60})"/i)?.[1]?.trim();
-  if (/"state"\s*[:=]\s*"UNLIMITED"/i.test(text)) {
-    return `${rowValue || "\u65E0\u9650\u989D\u5EA6"}${topup ? ` \xB7 \u9644\u52A0 ${topup}` : ""}`.slice(0, 72);
-  }
-  if (rowValue) return `${rowValue}${resetSuffix()}${topup ? ` \xB7 \u9644\u52A0 ${topup}` : ""}`.slice(0, 72);
-  if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"LOW"/i.test(text)) return "\u989D\u5EA6\u504F\u4F4E";
-  return topup ? `\u9644\u52A0\u989D\u5EA6 ${topup}`.slice(0, 64) : null;
-}
-function isQuotaLabel(label) {
-  if (!label) return false;
-  const q = label.trim();
-  if (!q || q.length > 80) return false;
-  return q.split(/\s*·\s*/).every((seg) => /^(已使用|已用|剩余|已用额度|剩余额度|额度已用|额度剩余)\s*\d+(?:\.\d+)?\s*%(（已用\s*\d+(?:\.\d+)?\s*%）)?$/.test(seg) || /^剩余\s*\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?(\s*条)?$/.test(seg) || /^剩余\s*\d+\s*条(\s*·.*)?$/.test(seg) || /^(额度充足|额度不足|额度偏低|已用尽|无限额度|额度已用完)$/.test(seg) || /^(\d{1,2}月\d{1,2}日|\d{1,2}:\d{2}|\d+\s*(天|小时|分钟)后|明天|今日|下周|下月).*重置.*$/.test(seg) || /^重置(时间)?\s*[:：]?.*\d.*$/.test(seg) || /^(基础|附加|加量包|Top-?up)\s*剩余.*\d.*$/i.test(seg) || /^(今日|额度池|每日|每周|每月)剩余\s*\d+(?:\.\d+)?\s*%(（已用\s*[\d.]+\/[\d.]+）)?$/.test(seg) || /^剩余额度\s*[\d.]+$/.test(seg));
-}
-function quotaRemainingPercent(label) {
-  if (!label) return null;
-  if (/已用尽|额度已用完|depleted/i.test(label)) return 0;
-  const left = label.match(/剩余\s*(\d+(?:\.\d+)?)\s*%/);
-  if (left) return Math.max(0, Math.min(100, Number(left[1])));
-  const frac = label.match(/剩余\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
-  if (frac && Number(frac[2]) > 0) {
-    return Math.max(0, Math.min(100, Number(frac[1]) / Number(frac[2]) * 100));
-  }
-  const used = label.match(/已用\s*(\d+(?:\.\d+)?)\s*%/);
-  if (used) return Math.max(0, Math.min(100, 100 - Number(used[1])));
-  return null;
-}
-function quotaAlertLevel(label) {
-  const pct = quotaRemainingPercent(label);
-  if (pct === null) return null;
-  if (pct <= 0) return "exhausted";
-  return pct <= 20 ? "low" : null;
-}
-function parseQuotaProbe(r) {
-  if (!r) return null;
-  for (const p of r.payloads ?? []) {
-    const label = parseQuotaPayload(p);
-    if (label) return label;
-  }
-  const fromLines = parseQuotaLabel(r.lines ?? []);
-  if (fromLines) return fromLines;
-  return r.hookLabel && isQuotaLabel(r.hookLabel) ? r.hookLabel.trim() : null;
-}
-function parseHookQuotaResult(raw) {
-  let obj = null;
-  if (typeof raw === "string") {
-    if (raw.length > 2e3) return null;
-    try {
-      obj = JSON.parse(raw);
-    } catch {
-      return null;
-    }
-  } else if (raw && typeof raw === "object") {
-    obj = raw;
-  }
-  if (!obj || obj.source !== "hook" || obj.reason !== "ok") return null;
-  const label = typeof obj.label === "string" ? obj.label.trim() : "";
-  if (!isQuotaLabel(label)) return null;
-  const cachedAt = typeof obj.cachedAt === "number" && obj.cachedAt > 0 ? obj.cachedAt : void 0;
-  return { label, cachedAt };
-}
-function shouldForceQuotaAfterLogin(hasLabel, reason) {
-  if (!hasLabel) return true;
-  return reason === "not_logged_in" || reason === "page_not_ready";
-}
-function diagnoseQuotaProbe(probe, label, ctx) {
-  const endpointsTried = (probe?.diag?.endpoints ?? []).slice(0, 20);
-  const base = {
-    at: ctx.at,
-    payloadCount: probe?.payloads?.length ?? 0,
-    lineCount: probe?.lines?.length ?? 0,
-    endpointsTried,
-    actionFound: probe?.diag?.actionFound
-  };
-  if (label) return { ...base, reason: "ok" };
-  if (probe?.diag?.loginRedirect) {
-    return { ...base, reason: "not_logged_in", detail: "\u63A5\u53E3\u8DF3\u8F6C\u5230\u767B\u5F55\u9875" };
-  }
-  if (ctx.error) {
-    return { ...base, reason: "probe_error", detail: ctx.error.slice(0, 120) };
-  }
-  if (ctx.loggedIn === false) return { ...base, reason: "not_logged_in" };
-  if (!probe) return { ...base, reason: "page_not_ready" };
-  return {
-    ...base,
-    reason: "no_signal",
-    detail: probe.diag?.retried ? "\u91CD\u8BD5\u540E\u4ECD\u65E0\u989D\u5EA6\u4FE1\u53F7" : void 0
-  };
-}
-var QUOTA_PLATFORM_ENDPOINTS = {
-  "chatgpt.com": [
-    "/backend-api/me",
-    "/backend-api/accounts/check/v4-2023-04-27",
-    "/backend-api/subscriptions",
-    "/backend-api/usage",
-    "/backend-api/accounts/usage"
-  ],
-  "grok.com": [
-    "/rest/user",
-    "/rest/subscriptions",
-    "/rest/rate-limits",
-    "/rest/usage",
-    "/api/user/usage"
-  ],
-  "claude.ai": ["/api/organizations", "/api/account"],
-  "muse.ai": [],
-  // app.hark.com pages: billing summary carries daily/pool quota.
-  "hark.com": ["/api/billing/summary", "/api/auth/get-session"]
-};
-var QUOTA_GENERIC_ENDPOINTS = [
-  "/api/usage",
-  "/api/account/usage",
-  "/api/subscription",
-  "/api/me/usage",
-  "/api/user/usage",
-  "/api/billing/usage",
-  "/api/quota",
-  "/api/entitlements"
-];
-var QUOTA_PROBE_SCRIPT = `(async () => {
-  const PLATFORM_ENDPOINTS = ${JSON.stringify(QUOTA_PLATFORM_ENDPOINTS)};
-  const GENERIC_ENDPOINTS = ${JSON.stringify(QUOTA_GENERIC_ENDPOINTS)};
-  const KNOWN_ACTION_ID = '${DEFAULT_MUSE_SUB_ACTION_ID}';
-  const out = { lines: [], payloads: [], diag: {
-    host: location.hostname, endpoints: [], actionFound: false,
-    actionCandidates: 0, retried: false, loginRedirect: false } };
-  const seen = new Set();
-  const payloadSeen = new Set();
-  const pushLine = (t) => {
-    t = String(t || '').replace(/\\s+/g, ' ').trim();
-    if (t.length < 4 || t.length > 90 || seen.has(t)) return;
-    if (!/\\d/.test(t)) return;
-    if (!/(\u5269\u4F59|\u989D\u5EA6|\u7528\u91CF|\u914D\u989D|\u9650\u989D|\u53EF\u7528|\u5DF2\u7528|quota|usage|remaining|limit|resets?|\u91CD\u7F6E|\u6062\u590D|weekly|additional tokens|tokens? left|utilization)/i.test(t)) return;
-    seen.add(t); if (out.lines.length < 80) out.lines.push(t);
-  };
-  const collectLines = () => {
-    try {
-      const raw = (document.body ? document.body.innerText : '').split(/\\n+/)
-        .map((x) => x.replace(/\\s+/g, ' ').trim()).filter(Boolean);
-      raw.forEach(pushLine);
-      for (let i = 0; i + 1 < raw.length; i++) pushLine(raw[i] + ' ' + raw[i + 1]);
-      document.querySelectorAll('[role=progressbar],[aria-valuenow]').forEach((el) => {
-        const now = el.getAttribute('aria-valuenow');
-        const lab = el.getAttribute('aria-label') || '';
-        if (now != null) pushLine((lab || 'usage') + ' ' + now + '%');
-      });
-    } catch (e) {}
-  };
-  collectLines();
-  // No payload keyword/content-type gate: DEPLETED / row-label /
-  // topup-only / state-only payloads carry none of the old keywords
-  // and were silently dropped. Any non-HTML body is kept (capped,
-  // deduped); the parser alone decides whether it is a reading.
-  // Priority payloads (muse action, claude usage, chatgpt init) go
-  // first so a generic endpoint can never shadow the real signal.
-  const scanJson = (s, priority) => {
-    if (!s || typeof s !== 'string') return false;
-    const trimmed = s.trim();
-    if (!trimmed || /^<!doctype|^<html[\\s>]/i.test(trimmed)) return false;
-    if (out.payloads.length >= 12 && !priority) return false;
-    const body = s.slice(0, 80000);
-    const key = body.slice(0, 200);
-    if (payloadSeen.has(key)) return false;
-    payloadSeen.add(key);
-    if (priority) out.payloads.unshift(body); else out.payloads.push(body);
-    if (out.payloads.length > 12) out.payloads.length = 12;
-    return true;
-  };
-  // Quota-hook cache (__muse_cached_quota__): read explicitly, fresh
-  // only, and kept OUT of the generic storage scan below so a stale
-  // cached reading can never shadow this probe's fresh fetches.
-  // parseQuotaProbe uses it strictly as the last fallback.
-  try {
-    let rec = window.__aiproCachedQuota || null;
-    if (!rec || !rec.label) {
-      try { rec = JSON.parse(localStorage.getItem('__muse_cached_quota__') || 'null'); } catch (e) {}
-    }
-    if (rec && typeof rec.label === 'string' && rec.label &&
-        Date.now() - (rec.at || 0) < 24 * 3600 * 1000) {
-      out.hookLabel = rec.label.slice(0, 80);
-    }
-  } catch (e) {}
-  try {
-    for (const store of [localStorage, sessionStorage]) {
-      for (let i = 0; i < store.length && i < 200; i++) {
-        const k = store.key(i);
-        if (k && k !== '__muse_cached_quota__' && /(usage|quota|subscription|billing|entitlement|plan|limit)/i.test(k)) scanJson(store.getItem(k));
-      }
-    }
-  } catch (e) {}
-  const pathOnly = (url) => {
-    try { return new URL(url, location.origin).pathname; }
-    catch (e) { return String(url).split('?')[0].slice(0, 80); }
-  };
-  const isLoginFinalUrl = (url) => {
-    try {
-      const u = new URL(url, location.origin);
-      if (/(^|\\.)accounts\\.google\\.com$/i.test(u.hostname)) return true;
-      return /\\/(login|signin|sign-in)(\\/|$)/i.test(u.pathname)
-        || /\\/auth\\/(login|signin|sign-in)(\\/|$)/i.test(u.pathname);
-    } catch (e) { return false; }
-  };
-  const fetchText = async (url, init, diagLabel) => {
-    const ctl = new AbortController();
-    // Timeout covers headers AND body: clearing it after fetch()
-    // resolves left a hanging r.text() hanging the whole probe.
-    const t = setTimeout(() => ctl.abort(), 5000);
-    try {
-      const opts = Object.assign({}, init || {});
-      // Marker: the session UA hook strips it and must not rewrite
-      // quota requests (UA/client-hints stay as sent here).
-      opts.headers = Object.assign({}, opts.headers || {}, { 'x-aipro-quota': '1' });
-      const r = await fetch(url, Object.assign(
-        { credentials: 'include', signal: ctl.signal }, opts));
-      const label = diagLabel || pathOnly(url);
-      // Redirect final URL: a login page answering 200 is \u672A\u767B\u5F55\uFF0C
-      // not an empty quota signal.
-      if (r.url && isLoginFinalUrl(r.url) && !isLoginFinalUrl(url)) {
-        out.diag.loginRedirect = true;
-        out.diag.endpoints.push(label + ':login');
-        return '';
-      }
-      out.diag.endpoints.push(label + ':' + r.status);
-      if (!r.ok) return '';
-      return (await r.text()).slice(0, 80000);
-    } catch (e) {
-      out.diag.endpoints.push((diagLabel || pathOnly(url)) + ':err');
-      return '';
-    } finally {
-      clearTimeout(t);
-    }
-  };
-  const fetchBatch = async (urls) => {
-    for (let i = 0; i < urls.length; i += 6) {
-      const texts = await Promise.all(urls.slice(i, i + 6).map((u) => fetchText(u)));
-      texts.forEach((t) => scanJson(t));
-      if (out.payloads.length >= 12) break;
-    }
-  };
-  try {
-    const urls = new Set();
-    performance.getEntriesByType('resource').forEach((e) => {
-      try {
-        const u = new URL(e.name);
-        if (u.origin === location.origin &&
-            /(usage|subscription|quota|billing|entitlement|rate-?limit|limits|organizations|backend-api\\/(me|accounts))/i.test(u.pathname)) {
-          urls.add(u.pathname + u.search);
-        }
-      } catch (err) {}
-    });
-    const hostKey = Object.keys(PLATFORM_ENDPOINTS).find(
-      (h) => location.hostname === h || location.hostname.endsWith('.' + h));
-    const platformPaths = hostKey ? PLATFORM_ENDPOINTS[hostKey] : [];
-    // Platform candidates first, then observed resource URLs.
-    // Generic REST guesses only on unknown hosts: on a known host
-    // (muse.ai above all) they only fill the payload list with
-    // noise and used to suppress the real subscription action.
-    const ordered = [];
-    const add = (u) => { if (!ordered.includes(u)) ordered.push(u); };
-    platformPaths.forEach(add);
-    Array.from(urls).forEach(add);
-    if (!hostKey) GENERIC_ENDPOINTS.forEach(add);
-    await fetchBatch(ordered.slice(0, 14));
-    // Claude: derive /api/organizations/{id}/usage from the org list.
-    if (/(^|\\.)claude\\.ai$/i.test(location.hostname)) {
-      const orgText = await fetchText('/api/organizations');
-      const uuid = orgText && orgText.match(
-        /"uuid"\\s*:\\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i);
-      if (uuid) {
-        const usage = await fetchText('/api/organizations/' + uuid[1] + '/usage');
-        if (!scanJson(usage, true)) {
-          scanJson(await fetchText(
-            '/api/organizations/' + uuid[1] + '/subscription_details'), true);
-        }
-      }
-    }
-    // ChatGPT: conversation init carries limits_progress/message_cap;
-    // it is the same call the page itself makes on load. Not gated on
-    // an empty payload list any more.
-    if (/(^|\\.)chatgpt\\.com$/i.test(location.hostname)) {
-      scanJson(await fetchText('/backend-api/conversation/init', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      }), true);
-    }
-  } catch (e) {}
-  // muse.ai: quota lives behind fetchSubscriptionAction (Settings>Usage).
-  const MUSE_SIGNAL = /(percentUsed|quotaStatus|usageRowValueLabel|topup|resetsAt|"state"\\s*:\\s*"(UNLIMITED|ACTIVE|DEPLETED)")/;
-  const tryMuseActions = async (ids) => {
-    for (const id of ids.slice(0, 3)) {
-      // Same shape as the native protocol call: POST / (not the
-      // current chat path), includeAgreement body, RSC Accept.
-      const body = await fetchText('/', {
-        method: 'POST',
-        headers: {
-          'Next-Action': id,
-          'Content-Type': 'text/plain;charset=UTF-8',
-          Accept: 'text/x-component',
-        },
-        body: '[{"includeAgreement":true}]',
-      }, 'next-action');
-      if (body) scanJson(body, true);
-      if (body && MUSE_SIGNAL.test(body)) return id;
-    }
-    return null;
-  };
-  const discoverMuseActionIds = async () => {
-    const chunkUrls = new Set();
-    performance.getEntriesByType('resource').forEach((e) => {
-      if (/static\\/(immutable\\/)?chunks\\//.test(e.name)) chunkUrls.add(e.name);
-    });
-    document.querySelectorAll('script[src]').forEach((s) => {
-      if (/static\\/(immutable\\/)?chunks\\//.test(s.src)) chunkUrls.add(s.src);
-    });
-    // Validated extraction only: a createServerReference("<hex>")
-    // call bound near a subscription keyword (exact name argument
-    // best). Bare hex hashes near a keyword are never guessed.
-    const KEYWORDS = ['fetchSubscriptionAction', 'getSubscription',
-      'subscriptionAction', 'fetchUsageAction', 'getUsage', 'usageAction',
-      'fetchSubscription', 'subscription'];
-    const ranked = new Map();
-    const chunks = Array.from(chunkUrls).slice(0, 48);
-    for (let i = 0; i < chunks.length && ranked.size < 6; i += 8) {
-      const texts = await Promise.all(chunks.slice(i, i + 8).map(async (u) => {
-        const ctl = new AbortController();
-        const t = setTimeout(() => ctl.abort(), 5000);
-        try {
-          const r = await fetch(u, {
-            credentials: 'include', signal: ctl.signal,
-            headers: { 'x-aipro-quota': '1' },
-          });
-          return r.ok ? (await r.text()).slice(0, 400000) : '';
-        } catch (e) { return ''; } finally { clearTimeout(t); }
-      }));
-      for (const txt of texts) {
-        if (!txt) continue;
-        const refs = [];
-        const re = /createServerReference\\(\\s*["']([a-f0-9]{40,64})["']([^)]{0,200})\\)/gi;
-        let m;
-        while ((m = re.exec(txt)) !== null) {
-          refs.push({ id: m[1], at: m.index, tail: m[2] || '' });
-        }
-        if (refs.length === 0) continue;
-        for (let k = 0; k < KEYWORDS.length; k++) {
-          let idx = txt.indexOf(KEYWORDS[k]);
-          let guard = 0;
-          while (idx !== -1 && guard < 8) {
-            guard++;
-            for (const ref of refs) {
-              const exactName = ref.tail.includes(KEYWORDS[k]);
-              const dist = Math.abs(ref.at - idx);
-              if (!exactName && dist > 600) continue;
-              const score = (exactName ? 0 : 100000) + k * 10000 + dist;
-              if (!ranked.has(ref.id) || ranked.get(ref.id) > score) {
-                ranked.set(ref.id, score);
-              }
-            }
-            idx = txt.indexOf(KEYWORDS[k], idx + KEYWORDS[k].length);
-          }
-        }
-      }
-    }
-    return Array.from(ranked.entries())
-      .sort((a, b) => a[1] - b[1]).map((e) => e[0]).slice(0, 3);
-  };
-  try {
-    if (/(^|\\.)muse\\.ai$/i.test(location.hostname)) {
-      const validId = (id) => typeof id === 'string'
-        && /^[a-f0-9]{40,64}$/i.test(id);
-      let cached = (Array.isArray(window.__aiproQuotaActionIds)
-        ? window.__aiproQuotaActionIds : []).filter(validId);
-      if (cached.length === 0 && validId(window.__aiproQuotaActionId)) {
-        cached = [window.__aiproQuotaActionId];
-      }
-      const tried = new Set();
-      let verified = null;
-      // Cached/known id first; a failure invalidates the cache and
-      // falls through to chunk discovery instead of trusting it
-      // forever. Only a signal-bearing response re-caches an id.
-      const firstIds = cached.length > 0 ? cached : [KNOWN_ACTION_ID];
-      firstIds.forEach((id) => tried.add(id));
-      verified = await tryMuseActions(firstIds);
-      if (!verified) {
-        window.__aiproQuotaActionIds = [];
-        window.__aiproQuotaActionId = undefined;
-        const fresh = (await discoverMuseActionIds())
-          .filter((id) => !tried.has(id));
-        out.diag.actionCandidates = fresh.length;
-        if (fresh.length > 0) verified = await tryMuseActions(fresh);
-        if (!verified && !tried.has(KNOWN_ACTION_ID)) {
-          verified = await tryMuseActions([KNOWN_ACTION_ID]);
-        }
-      }
-      out.diag.actionFound = Boolean(verified)
-        || out.diag.actionCandidates > 0 || cached.length > 0;
-      if (verified) {
-        window.__aiproQuotaActionIds = [verified];
-        window.__aiproQuotaActionId = verified;
-        out.diag.actionCandidates = Math.max(out.diag.actionCandidates, 1);
-      }
-    }
-  } catch (e) {}
-  // Wait/retry once: SPA usage data often lands after first paint.
-  if (out.payloads.length === 0 && !out.diag.loginRedirect) {
-    try {
-      out.diag.retried = true;
-      await new Promise((r) => setTimeout(r, 1500));
-      collectLines();
-      if (/(^|\\.)muse\\.ai$/i.test(location.hostname) &&
-          Array.isArray(window.__aiproQuotaActionIds) &&
-          window.__aiproQuotaActionIds.length > 0) {
-        await tryMuseActions(window.__aiproQuotaActionIds);
-      }
-    } catch (e) {}
-  }
-  return out;
-})()`;
 
 // src/lib/quotaHook.ts
 var QUOTA_HOOK_SCRIPT = `(function(){try{
@@ -4826,7 +5971,7 @@ var m=scope.match(new RegExp('"'+name+'"\\\\s*:\\\\s*"?([^",}\\\\]]+)','i'));
 return m?m[1].trim():'';}
 function scanText(text){
 if(!text||text.length>600000)return null;
-if(!/(percentUsed|quotaStatus|usageRowValueLabel|topupLabel|topupRowValueLabel|"daily"|"pool"|remainingCredits)/.test(text))return null;
+if(!/(percentUsed|quotaStatus|usageRowValueLabel|topupLabel|topupRowValueLabel|topupBalance|"subscription"|"daily"|"pool"|remainingCredits)/.test(text))return null;
 try{var root=JSON.parse(text);var r=scanJson(root);if(r)return r;}catch(e){}
 var sub=extractObj(text,'subscription');
 var scope=sub?extractObj(sub,'usage'):null;
@@ -4883,6 +6028,8 @@ if(/event-stream/.test(ct))return;
 if(x.responseText&&x.responseText.length<=600000)
 window.__aiproScanQuota(x.responseText);}catch(e){}});}
 return os.apply(this,arguments);};
+// ---- Turbopack in-page action call (409-proof; see turbopackQuota.ts) ----
+${TURBOPACK_QUOTA_SCRIPT}
 // ---- trigger the page's own quota fetch ----
 var lastTrigger=0;
 window.__aiproTriggerQuota=function(force){
@@ -4898,13 +6045,26 @@ headers:{'Accept':'application/json'}})
 .then(function(t){if(t)window.__aiproScanQuota(t);}).catch(function(){});
 return true;}
 var actionId=window.__aiproQuotaActionId||'40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
-fetch('/',{method:'POST',credentials:'include',
+var rawPost=function(){
+return fetch('/',{method:'POST',credentials:'include',
 headers:{'Next-Action':actionId,'Accept':'text/x-component',
 'Content-Type':'text/plain;charset=UTF-8'},
 body:'[{"includeAgreement":true}]'})
 .then(function(r){return r.ok?r.text():'';})
-.then(function(t){if(t&&window.__aiproScanQuota(t))
-window.__aiproQuotaActionId=actionId;}).catch(function(){});
+.then(function(t){if(t&&window.__aiproScanQuota(t)){
+window.__aiproQuotaActionId=actionId;return true;}
+return false;}).catch(function(){return false;});};
+// Turbopack path first: the page's own action reference / callServer
+// attaches the Next router state whose absence made the raw POST
+// answer 409. The result object is serialized and handed to the
+// same scan/parser as a network response.
+window.__aiproQuotaTriggerPromise=__aiproTurbopackQuota(actionId).then(function(r){
+window.__aiproQuotaTriggerDiag=r&&r.diag?r.diag:'turbopack-action:200';
+if(r&&r.text&&window.__aiproScanQuota(r.text)){
+if(r.actionId)window.__aiproQuotaActionId=r.actionId;
+return true;}
+return rawPost();
+}).catch(function(){return rawPost();});
 return true;
 }catch(e){return false;}};
 // Cached reading first (instant list update), then one delayed
@@ -4932,8 +6092,8 @@ payload=JSON.stringify(o);}catch(e){}
 window.postMessage({__aiproQuotaResult:payload},window.location.origin);
 }catch(e){}}};
 }catch(e){}})()`;
-function quotaTriggerScript(force) {
-  return `(function(){try{return typeof window.__aiproTriggerQuota==='function'?window.__aiproTriggerQuota(${force ? "true" : "false"})===true:false;}catch(e){return false;}})()`;
+function quotaTriggerScript(force, wait = false) {
+  return `(function(){try{if(typeof window.__aiproTriggerQuota!=='function')return false;var fired=window.__aiproTriggerQuota(${force ? "true" : "false"})===true;` + (wait ? `var p=window.__aiproQuotaTriggerPromise;return fired&&p&&typeof p.then==='function'?Promise.race([p,new Promise(function(r){setTimeout(function(){r(false);},10000);})]).then(function(){return true;},function(){return true;}):fired;` : `return fired;`) + `}catch(e){return false;}})()`;
 }
 
 // src/lib/userAgent.ts
@@ -4988,6 +6148,13 @@ function alignClientHintHeaders(headers, cleanUa) {
   );
   if (markerKey) {
     delete out[markerKey];
+    for (const key of Object.keys(out)) {
+      const lower = key.toLowerCase();
+      if (lower === "accept-language" || lower === "priority" || lower.startsWith("sec-ch-ua-") && lower !== "sec-ch-ua-mobile" && lower !== "sec-ch-ua-platform") {
+        delete out[key];
+      }
+    }
+    out["Accept-Encoding"] = "gzip, deflate";
     return out;
   }
   const version = chromeVersionFromUa(cleanUa);
@@ -5035,6 +6202,7 @@ var NATIVE_QUOTA_ORIGIN = {
   chatgpt: "https://chatgpt.com"
 };
 var NATIVE_QUOTA_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+var NATIVE_QUOTA_MAX_CHUNKS = 48;
 var discoveredActionId = null;
 function museHeaders() {
   return {
@@ -5047,6 +6215,18 @@ function museHeaders() {
     "sec-fetch-site": "same-origin",
     "sec-fetch-mode": "cors",
     "sec-fetch-dest": "empty"
+  };
+}
+var NEXT_ROUTER_STATE_TREE = encodeURIComponent(JSON.stringify(
+  ["", { children: ["__PAGE__", {}] }, null, null, true]
+));
+function museActionHeaders(actionId, routerState = false) {
+  return {
+    ...museHeaders(),
+    Accept: "text/x-component",
+    "Content-Type": "text/plain;charset=UTF-8",
+    "next-action": actionId,
+    ...routerState ? { "Next-Router-State-Tree": NEXT_ROUTER_STATE_TREE, RSC: "1" } : {}
   };
 }
 function harkHeaders() {
@@ -5099,11 +6279,12 @@ function buildEntryCookieHeader(cookies, entryUrl, nowSec = Math.floor(Date.now(
     count: pairs.length
   };
 }
-function extractNextStaticChunks(html, baseUrl, limit = 12) {
+function extractNextStaticChunks(html, baseUrl, limit = NATIVE_QUOTA_MAX_CHUNKS) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
-  const re = /["'(=\s](\/_next\/static\/[^\s"'<>\\]+\.js(?:\?[^\s"'<>\\]*)?)/g;
-  for (const m of (html ?? "").matchAll(re)) {
+  const unescaped = (html ?? "").replace(/\\\//g, "/").replace(/\\u002f/gi, "/");
+  const re = /(?<![A-Za-z0-9.-])(\/_next\/static\/[^\s"'<>\\]+?\.js(?![\w.-])(?:\?[^\s"'<>\\]*)?)/g;
+  for (const m of unescaped.matchAll(re)) {
     let abs;
     try {
       const u = new URL(m[1], baseUrl);
@@ -5121,9 +6302,34 @@ function extractNextStaticChunks(html, baseUrl, limit = 12) {
   }
   return out;
 }
-var ACTION_ID_RE = /^[a-f0-9]{40,64}$/i;
+var ACTION_ID_RE = /^[a-f0-9]{32,64}$/i;
 function extractFetchSubscriptionActionId(chunkTexts) {
   const NAME = "fetchSubscriptionAction";
+  const exactRe = /createServerReference\)\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\)/i;
+  const looseRe = /createServerReference\s*\)\s*\(\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\s*\)/i;
+  for (const text of chunkTexts ?? []) {
+    if (!text || !text.includes(NAME)) continue;
+    const m = text.match(exactRe) ?? text.match(looseRe);
+    if (m && !/^(.)\1+$/.test(m[1])) return m[1];
+  }
+  for (const text of chunkTexts ?? []) {
+    if (!text) continue;
+    const pos = text.indexOf(NAME);
+    if (pos < 0) continue;
+    const slice = text.slice(Math.max(0, pos - 220), pos);
+    const refIdx = slice.lastIndexOf("createServerReference");
+    const windowText = slice.slice(refIdx < 0 ? 0 : refIdx);
+    const quoted = [...windowText.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+    const lastQuoted = quoted[quoted.length - 1];
+    if (quoted.length >= 2 && lastQuoted !== NAME && /^[A-Za-z_$][\w$]*$/.test(lastQuoted ?? "")) continue;
+    const parts = windowText.split('"');
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const part = parts[i];
+      if (/^[a-f0-9]{32,64}$/i.test(part) && !/^(.)\1+$/.test(part)) {
+        return part;
+      }
+    }
+  }
   let best = null;
   const consider = (id, score) => {
     if (!ACTION_ID_RE.test(id)) return;
@@ -5133,10 +6339,14 @@ function extractFetchSubscriptionActionId(chunkTexts) {
   for (const text of chunkTexts ?? []) {
     if (!text || !text.includes(NAME)) continue;
     const refs = [];
-    const re = /createServerReference\(\s*["']([a-f0-9]{40,64})["']([^)]{0,240})\)/gi;
+    const re = /createServerReference\)?\(\s*["']([a-f0-9]{32,64})["']([^)]{0,240})\)/gi;
     let m;
     while ((m = re.exec(text)) !== null) {
-      refs.push({ id: m[1], at: m.index, tail: m[2] ?? "" });
+      const tail = m[2] ?? "";
+      const quoted = [...tail.matchAll(/["']([^"']*)["']/g)].map((q) => q[1]);
+      const lastQuoted = quoted[quoted.length - 1];
+      if (lastQuoted && lastQuoted !== NAME && /^[A-Za-z_$][\w$]*$/.test(lastQuoted)) continue;
+      refs.push({ id: m[1], at: m.index, tail });
     }
     if (refs.length === 0) continue;
     let idx = text.indexOf(NAME);
@@ -5170,16 +6380,21 @@ function deepFindSubscriptionUsage(node, depth) {
     const usage = sub.usage;
     if (usage && typeof usage === "object") {
       const s = sub;
+      const u = usage;
       return {
-        ...usage,
-        topupBalance: s.topupBalance,
-        topupTotal: s.topupTotal,
-        topupLabel: s.topupLabel ?? s.topupRowValueLabel
+        ...u,
+        usageRowValueLabel: u.usageRowValueLabel ?? s.usageRowValueLabel ?? s.usage_row_value_label,
+        usageRowLabel: u.usageRowLabel ?? s.usageRowLabel ?? s.usage_row_label,
+        statusSubtitle: u.statusSubtitle ?? s.statusSubtitle ?? s.status_subtitle ?? s.usageRowFooter ?? s.usage_row_footer,
+        subscriptionType: s.subscriptionType ?? s.subscription_type,
+        topupBalance: s.topupBalance ?? s.topup_balance,
+        topupTotal: s.topupTotal ?? s.topup_total,
+        topupLabel: s.topupLabel ?? s.topupRowValueLabel ?? s.topup_row_value_label
       };
     }
     if ("percentUsed" in sub) return sub;
   }
-  if ("percentUsed" in obj || "topupLabel" in obj || "usageRowValueLabel" in obj || obj.state === "UNLIMITED" || "quotaStatus" in obj) return obj;
+  if ("percentUsed" in obj && ("quotaStatus" in obj || "quota_status" in obj || "state" in obj || "resetsAt" in obj || "resets_at" in obj) || "usageRowValueLabel" in obj || obj.state === "UNLIMITED" || "quotaStatus" in obj || "quota_status" in obj) return obj;
   for (const v of Object.values(obj)) {
     const found = deepFindSubscriptionUsage(v, depth + 1);
     if (found) return found;
@@ -5226,17 +6441,25 @@ function parseMuseSubscriptionRsc(text) {
     }
     const depleted = usage.quotaStatus === "DEPLETED" || usage.state === "DEPLETED";
     const label = parseQuotaPayload(JSON.stringify(norm));
-    if (label) return label;
-    if (depleted) return "\u5DF2\u7528\u5C3D";
-    const rowValue = typeof usage.usageRowValueLabel === "string" ? usage.usageRowValueLabel.trim() : "";
-    if (usage.state === "UNLIMITED") {
-      return (rowValue || "\u65E0\u9650\u989D\u5EA6").slice(0, 72);
+    if (label) {
+      const sub = typeof usage.statusSubtitle === "string" ? usage.statusSubtitle.trim() : "";
+      if (sub && sub.length <= 40 && !label.includes("\u91CD\u7F6E") && !label.includes(sub) && isQuotaLabel(`${label} \xB7 ${sub}`)) {
+        return `${label} \xB7 ${sub}`;
+      }
+      return label;
     }
-    if (rowValue) return rowValue.slice(0, 72);
+    if (depleted) return "\u5DF2\u7528\u5C3D";
+    const rawRowValue = typeof usage.usageRowValueLabel === "string" ? usage.usageRowValueLabel.trim() : "";
+    const rowValue = isQuotaLabel(rawRowValue) ? rawRowValue : "";
+    if (usage.state === "UNLIMITED") {
+      return rowValue || "\u65E0\u9650\u989D\u5EA6";
+    }
+    if (rowValue) return rowValue;
     if (usage.quotaStatus === "LOW") return "\u989D\u5EA6\u504F\u4F4E";
     if (usage.state) return "\u989D\u5EA6\u5145\u8DB3";
   }
-  return parseQuotaPayload(text);
+  const scoped = text.split(/\r?\n/).filter((l) => /subscription|usage/i.test(l)).join("\n");
+  return scoped ? parseQuotaPayload(scoped) : null;
 }
 function fmtReset2(raw) {
   if (raw == null) return null;
@@ -5302,9 +6525,61 @@ function parseHarkBillingSummary(text) {
     return parseQuotaPayload(text);
   }
   if (!root) return null;
-  const daily = harkWindow(root, "daily");
-  const pool = harkWindow(root, "pool");
-  if (!daily && !pool) return parseQuotaPayload(text);
+  const metersRaw = root.meters;
+  const meters = metersRaw && typeof metersRaw === "object" ? metersRaw.harkTokens ?? metersRaw : root.harkTokens && typeof root.harkTokens === "object" ? root.harkTokens : null;
+  const winRoot = meters && (harkWindow(meters, "daily") || harkWindow(meters, "pool")) ? meters : root;
+  const daily = harkWindow(winRoot, "daily");
+  const pool = harkWindow(winRoot, "pool");
+  if (!daily && !pool) {
+    const node = ["usage", "billing", "credits", "subscription"].map((k) => root[k]).find((v) => v && typeof v === "object") ?? root;
+    const numOf = (...keys) => {
+      for (const k of keys) {
+        const v = node[k];
+        if (typeof v === "number" && Number.isFinite(v)) return v;
+      }
+      return null;
+    };
+    const rem = numOf(
+      "remaining",
+      "remaining_credits",
+      "remainingCredits",
+      "credits_remaining",
+      "creditsRemaining",
+      "balance",
+      "creditBalance",
+      "left"
+    );
+    const tot = numOf(
+      "total",
+      "limit",
+      "total_credits",
+      "totalCredits",
+      "max",
+      "allowance"
+    );
+    const usedN = numOf(
+      "used",
+      "used_credits",
+      "usedCredits",
+      "consumed"
+    );
+    if (tot != null && tot > 0 && (usedN != null || rem != null)) {
+      const used = Math.max(
+        0,
+        usedN ?? Math.max(0, tot - (rem ?? 0))
+      );
+      const leftPct = Math.max(0, Math.min(
+        100,
+        Math.round((1 - used / tot) * 100)
+      ));
+      let label2 = `\u5269\u4F59 ${leftPct}%\uFF08\u5DF2\u7528 ${used}/${tot}\uFF09`;
+      const reset2 = fmtReset2(node.resets_at ?? node.resetsAt);
+      if (reset2) label2 += ` \xB7 ${reset2}`;
+      return label2.slice(0, 80);
+    }
+    if (rem != null) return `\u5269\u4F59 ${Math.round(rem)}`;
+    return parseQuotaPayload(text);
+  }
   const part = (label2, w) => {
     const used = Math.max(0, w.used);
     const leftPct = Math.max(
@@ -5404,21 +6679,20 @@ function sessionVerdict(platform, text) {
   return Object.keys(obj).length === 0 ? "out" : "unknown";
 }
 async function postMuseSubAction(ctx, actionId) {
-  const res = await request(
+  const post = (routerState) => request(
     ctx,
     `${NATIVE_QUOTA_ORIGIN.muse}/`,
     {
       method: "POST",
-      headers: {
-        ...museHeaders(),
-        Accept: "text/x-component",
-        "Content-Type": "text/plain;charset=UTF-8",
-        "next-action": actionId
-      },
+      headers: museActionHeaders(actionId, routerState),
       body: '[{"includeAgreement":true}]'
     },
-    "next-action"
+    routerState ? "next-action-router" : "next-action"
   );
+  let res = await post(false);
+  if (res.status === 409 && !res.loginRedirect) {
+    res = await post(true);
+  }
   if (res.loginRedirect || res.status === 401) {
     return { label: null, unauthenticated: true };
   }
@@ -5467,7 +6741,11 @@ async function fetchMuseQuota(ctx) {
   }
   let freshId = null;
   if (home.text) {
-    const chunks = extractNextStaticChunks(home.text, origin, 12);
+    const chunks = extractNextStaticChunks(
+      home.text,
+      origin,
+      NATIVE_QUOTA_MAX_CHUNKS
+    );
     const texts = [];
     for (let i = 0; i < chunks.length; i += 6) {
       const batch = await Promise.all(
@@ -5565,9 +6843,21 @@ async function fetchChatGptQuota(ctx) {
   });
 }
 function done(ctx, label, extra = {}) {
+  const endpoints = [];
+  for (const entry of ctx.endpointsTried) {
+    const last = endpoints[endpoints.length - 1];
+    const m = last?.match(/^(.*)x(\d+)$/);
+    if (last === entry) {
+      endpoints[endpoints.length - 1] = `${entry}x2`;
+    } else if (m && m[1] === entry) {
+      endpoints[endpoints.length - 1] = `${entry}x${Number(m[2]) + 1}`;
+    } else {
+      endpoints.push(entry);
+    }
+  }
   return {
     label,
-    endpointsTried: ctx.endpointsTried.slice(0, 20),
+    endpointsTried: endpoints.slice(0, 24),
     cookieCount: ctx.cookieCount,
     ...extra
   };
@@ -5579,7 +6869,7 @@ async function fetchNativeQuota(opts) {
     cookieCount: opts.cookieCount,
     userAgent: opts.userAgent,
     endpointsTried: [],
-    timeoutMs: opts.timeoutMs ?? 12e3
+    timeoutMs: opts.timeoutMs ?? 15e3
   };
   if (!opts.cookieHeader || opts.cookieCount === 0) {
     return done(ctx, null, {
@@ -7258,13 +8548,13 @@ var ViewManager = class {
       profileSyncing: false,
       quotaLabel: account.quotaLabel,
       quotaCheckedAt: account.quotaCheckedAt,
-      quotaDiag: account.quotaUnknownReason ? {
+      quotaDiag: account.quotaDiag ?? (account.quotaUnknownReason ? {
         at: account.quotaCheckedAt ?? 0,
         reason: account.quotaUnknownReason,
         payloadCount: 0,
         lineCount: 0,
         endpointsTried: []
-      } : void 0
+      } : void 0)
     };
   }
   getPartition(accountId) {
@@ -7609,6 +8899,8 @@ var ViewManager = class {
     if (!account || !rt) return;
     const platform = accountPlatform(account);
     if (platform !== "muse" && platform !== "hark") return;
+    const existingHookLabel = rt.quotaLabel ?? account.quotaLabel;
+    if (parsed.label === "\u989D\u5EA6\u5145\u8DB3" && existingHookLabel && existingHookLabel !== "\u989D\u5EA6\u5145\u8DB3") return;
     const capturedAt = parsed.cachedAt ?? Date.now();
     const ageMs = Date.now() - capturedAt;
     if (ageMs > 24 * 36e5) return;
@@ -7627,7 +8919,7 @@ var ViewManager = class {
       detail: "\u9875\u9762\u989D\u5EA6\u63A2\u9488\uFF08hook\uFF09"
     };
     this.lastQuotaAt.set(accountId, capturedAt);
-    const patch = { quotaCheckedAt: capturedAt };
+    const patch = { quotaCheckedAt: capturedAt, quotaDiag: rt.quotaDiag };
     if (accountQuotaChanged(account, parsed.label)) {
       patch.quotaLabel = parsed.label;
     }
@@ -7672,7 +8964,7 @@ var ViewManager = class {
       }
       if (wc.isDestroyed()) return false;
       return Boolean(await wc.executeJavaScript(
-        quotaTriggerScript(force),
+        quotaTriggerScript(force, force),
         true
       ));
     } catch {
@@ -7738,7 +9030,7 @@ var ViewManager = class {
         const timer = setTimeout(() => {
           req.abort();
           reject2(new Error("quota request timeout"));
-        }, 1e4);
+        }, 15e3);
         req.on("login", (authInfo, callback) => {
           const cred = this.proxyCredentials.get(
             this.getPartition(account.id)
@@ -7835,11 +9127,24 @@ var ViewManager = class {
   async doRefreshQuota(accountId, account, rt, force, isRetry) {
     const now = Date.now();
     const platform = accountPlatform(account);
-    const tab = this.getActiveTab(accountId);
+    let tab = this.getActiveTab(accountId);
     const record = (diag, label) => {
+      if (label && !isQuotaLabel(label)) {
+        label = null;
+        if (diag.reason === "ok") diag = { ...diag, reason: "no_signal" };
+      }
+      const stored = this.store.getAccount(accountId);
+      const rtBadLabel = Boolean(rt.quotaLabel) && !isQuotaLabel(rt.quotaLabel);
+      const storedBadLabel = Boolean(stored?.quotaLabel) && !isQuotaLabel(stored?.quotaLabel);
+      const existingLabel = (!rtBadLabel ? rt.quotaLabel : void 0) ?? (!storedBadLabel ? stored?.quotaLabel : void 0);
+      if (label && label === "\u989D\u5EA6\u5145\u8DB3" && existingLabel && existingLabel !== label && existingLabel !== "\u989D\u5EA6\u5145\u8DB3") {
+        label = null;
+        if (diag.reason === "ok") diag = { ...diag, reason: "no_signal" };
+      }
       rt.quotaDiag = diag;
-      const patch = {};
-      const labelChanged = Boolean(label) && accountQuotaChanged(this.store.getAccount(accountId), label);
+      const patch = { quotaDiag: diag };
+      let clearedBadLabel = false;
+      const labelChanged = Boolean(label) && accountQuotaChanged(stored, label);
       if (label) {
         rt.quotaCheckedAt = diag.at;
         this.lastQuotaAt.set(accountId, diag.at);
@@ -7847,11 +9152,26 @@ var ViewManager = class {
         patch.quotaCheckedAt = diag.at;
         if (labelChanged) patch.quotaLabel = label;
         if (account.quotaUnknownReason) patch.quotaUnknownReason = void 0;
+      } else if (rtBadLabel || storedBadLabel) {
+        if (rtBadLabel) {
+          rt.quotaLabel = void 0;
+          rt.quotaCheckedAt = void 0;
+        }
+        if (storedBadLabel) {
+          patch.quotaLabel = void 0;
+          patch.quotaCheckedAt = void 0;
+        }
+        clearedBadLabel = storedBadLabel;
+        if (!existingLabel) patch.quotaUnknownReason = diag.reason;
       } else if (!rt.quotaLabel && !account.quotaLabel && account.quotaUnknownReason !== diag.reason) {
         patch.quotaUnknownReason = diag.reason;
       }
       if (Object.keys(patch).length > 0) {
-        this.store.updateAccount(accountId, patch, { touch: labelChanged });
+        this.store.updateAccount(accountId, patch, {
+          // Clearing a bad stored label must sync too, so other
+          // ends drop the mis-captured chat text as well.
+          touch: labelChanged || clearedBadLabel
+        });
       }
       if (labelChanged) this.maybeQuotaAlert(account, label);
       this.emitSnapshot();
@@ -7859,7 +9179,8 @@ var ViewManager = class {
     };
     const finish = (diag, label) => {
       const recorded = record(diag, label);
-      if (!label && diag.reason === "no_signal" && !isRetry) {
+      const effectiveLabel = label && isQuotaLabel(label) ? label : null;
+      if (!effectiveLabel && recorded.reason === "no_signal" && !isRetry) {
         this.scheduleQuotaRetry(accountId);
       }
       return recorded;
@@ -7911,6 +9232,13 @@ var ViewManager = class {
           null
         );
       }
+      if (force && (platform === "muse" || platform === "hark") && (!tab || tab.view.webContents.isDestroyed())) {
+        tab = await this.ensureAccountHasTab(account).catch(() => tab);
+        const deadline = Date.now() + 12e3;
+        while (tab && tab.loading && Date.now() < deadline && !tab.view.webContents.isDestroyed()) {
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) {
         if (!isRetry && !native?.unauthenticated) {
           this.scheduleQuotaRetry(accountId);
@@ -7937,7 +9265,7 @@ var ViewManager = class {
           force
         );
         if (triggered && !tab.view.webContents.isDestroyed()) {
-          await new Promise((r) => setTimeout(r, 1200));
+          await new Promise((r) => setTimeout(r, force ? 300 : 1200));
         }
         if (tab.view.webContents.isDestroyed()) {
           return finish(
@@ -7965,8 +9293,13 @@ var ViewManager = class {
           source: "page",
           // Keep the native attempt visible in diagnostics.
           endpointsTried: [
+            ...diag.endpointsTried.filter(
+              (e) => e.startsWith("turbopack")
+            ),
             ...nativeDiag?.endpointsTried ?? [],
-            ...diag.endpointsTried
+            ...diag.endpointsTried.filter(
+              (e) => !e.startsWith("turbopack")
+            )
           ].slice(0, 20),
           actionFound: diag.actionFound ?? nativeDiag?.actionFound,
           detail: label ? diag.detail : [nativeDiag?.detail, diag.detail].filter(Boolean).join("\uFF1B") || void 0
@@ -8132,7 +9465,10 @@ var ViewManager = class {
     const partition = this.getPartition(account.id);
     const effectiveProxy = account.proxyUrl.trim() || this.store.getSettings().globalProxyUrl.trim();
     if (this.appliedProxies.get(partition) === effectiveProxy) {
-      return;
+      const needsBridge = effectiveProxy && normalizeProxyRules(effectiveProxy)?.needsBridge;
+      if (!needsBridge || isLocalProxyBridgeAlive(effectiveProxy)) {
+        return;
+      }
     }
     const ses = import_electron8.session.fromPartition(partition);
     if (effectiveProxy) {
@@ -8140,7 +9476,12 @@ var ViewManager = class {
       if (!normalized) {
         throw new Error(`\u4EE3\u7406\u5730\u5740\u683C\u5F0F\u4E0D\u652F\u6301\uFF1A${effectiveProxy.slice(0, 64)}`);
       }
-      await ses.setProxy({ proxyRules: normalized.rules });
+      let rules = normalized.rules;
+      if (normalized.needsBridge) {
+        const bridge = (await resolveLocalHttpProxy(effectiveProxy)).replace(/^https?:\/\//, "");
+        rules = `http=${bridge};https=${bridge}`;
+      }
+      await ses.setProxy({ proxyRules: rules });
       if (normalized.username) {
         this.proxyCredentials.set(partition, {
           username: normalized.username,
@@ -8207,7 +9548,7 @@ var ViewManager = class {
       }, 5e3));
     });
     ses.on("will-download", (_event, item) => {
-      const id = import_node_crypto5.default.randomUUID();
+      const id = import_node_crypto6.default.randomUUID();
       const sendUpdate = (state) => {
         const sp = item.getSavePath();
         if (sp) this.knownDownloadPaths.add(sp);
@@ -8368,6 +9709,16 @@ var ViewManager = class {
     const tz = parseAccountTimezone(account.timezone);
     return tz ? [`--aipro-timezone=${tz}`] : [];
   }
+  /** Account-view preload args: timezone + auto-approve opt-in.
+   *  Auth/OAuth popups use timezoneArgs only — consent prompts in a
+   *  login popup are never auto-approved. */
+  accountViewArgs(account) {
+    const args = this.timezoneArgs(account);
+    if (this.store.getSettings().autoApprove === true) {
+      args.push("--aipro-auto-approve=1");
+    }
+    return args;
+  }
   async spawnTabView(account, targetUrl) {
     const partition = this.getPartition(account.id);
     this.ensureDownloadListener(account.id);
@@ -8380,12 +9731,12 @@ var ViewManager = class {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: true,
-        additionalArguments: this.timezoneArgs(account),
+        additionalArguments: this.accountViewArgs(account),
         ...import_node_fs3.default.existsSync(hookPreload) ? { preload: hookPreload } : {}
       }
     });
     const tab = {
-      id: import_node_crypto5.default.randomUUID(),
+      id: import_node_crypto6.default.randomUUID(),
       spawnedAt: Date.now(),
       view,
       title: account.name,
@@ -9343,7 +10694,7 @@ var ViewManager = class {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: true,
-        additionalArguments: this.timezoneArgs(account),
+        additionalArguments: this.accountViewArgs(account),
         ...import_node_fs3.default.existsSync(import_node_path3.default.join(__dirname, "profileHookPreload.js")) ? { preload: import_node_path3.default.join(__dirname, "profileHookPreload.js") } : {}
       }
     });
@@ -9679,7 +11030,7 @@ var ViewManager = class {
     }));
   }
   sessionHash(cookies) {
-    return import_node_crypto5.default.createHash("sha256").update(canonicalSessionCookies(cookies)).digest("hex");
+    return import_node_crypto6.default.createHash("sha256").update(canonicalSessionCookies(cookies)).digest("hex");
   }
   /** Cookie change -> bump session updatedAt + dirty flag if content
    *  really changed (drives auto-sync upload of the fresh login). */
@@ -9898,7 +11249,12 @@ var ViewManager = class {
       return { ok: false, error: "\u8D26\u53F7\u7F51\u5740\u65E0\u6548\uFF0C\u65E0\u6CD5\u786E\u5B9A Cookie \u57DF\u540D" };
     }
     const allowed = platformCookieDomains(platform, def?.cookieDomain ?? "", account.url);
-    const { cookies, skipped } = parseCookies(cookieText, allowed);
+    let fallbackHost = "";
+    try {
+      fallbackHost = new URL(account.url).hostname;
+    } catch {
+    }
+    const { cookies, skipped } = parseCookies(cookieText, allowed, fallbackHost);
     if (cookies.length === 0) {
       return {
         ok: false,
@@ -9924,16 +11280,19 @@ var ViewManager = class {
     for (const cookie of cookies) {
       try {
         const host = cookie.domain.replace(/^\./, "");
+        const isDomainCookie = cookie.hostOnly === false || cookie.domain.startsWith(".");
         await ses.cookies.set({
-          url: `https://${host}${cookie.path || "/"}`,
+          url: `${cookie.secure || account.url.startsWith("https:") ? "https" : "http"}://${host}${cookie.path || "/"}`,
           name: cookie.name,
           value: cookie.value,
-          ...cookie.domain.startsWith(".") ? { domain: cookie.domain } : {},
+          ...isDomainCookie ? { domain: cookie.domain.startsWith(".") ? cookie.domain : `.${host}` } : {},
           path: cookie.path || "/",
-          secure: cookie.secure || account.url.startsWith("https:"),
+          secure: cookie.secure || cookie.sameSite === "no_restriction",
           httpOnly: cookie.httpOnly,
           ...cookie.sameSite ? { sameSite: cookie.sameSite } : {},
-          expirationDate: cookie.expirationDate ?? Math.floor(Date.now() / 1e3) + 180 * 24 * 3600
+          ...cookie.session ? {} : {
+            expirationDate: cookie.expirationDate ?? Math.floor(Date.now() / 1e3) + 180 * 24 * 3600
+          }
         });
         count += 1;
       } catch {
@@ -10163,6 +11522,7 @@ var ViewManager = class {
     if (group) {
       if (prev.proxyUrl !== updated.proxyUrl) {
         await this.applyProxyForAccount(updated).catch(() => void 0);
+        this.triggerQuotaRefresh(id);
       }
       for (const tab of group.tabs) {
         if (tab.view.webContents.isDestroyed()) continue;
@@ -10344,8 +11704,31 @@ var ViewManager = class {
     }
     if (prevSettings.globalProxyUrl !== nextSettings.globalProxyUrl) {
       for (const acct of this.store.getAccounts()) {
-        if (!acct.proxyUrl.trim() && this.accountTabs.has(acct.id)) {
-          await this.applyProxyForAccount(acct).catch(() => void 0);
+        if (!acct.proxyUrl.trim()) {
+          if (this.accountTabs.has(acct.id)) {
+            await this.applyProxyForAccount(acct).catch(() => void 0);
+          }
+          this.lastQuotaAt.delete(acct.id);
+          this.lastQuotaAttemptAt.delete(acct.id);
+        }
+      }
+      void this.refreshAllNativeQuota();
+    }
+    if (prevSettings.autoApprove === true !== (nextSettings.autoApprove === true)) {
+      const script = autoApproveSetScript(
+        nextSettings.autoApprove === true
+      );
+      for (const group of this.accountTabs.values()) {
+        for (const tab of group.tabs) {
+          const wc = tab.view.webContents;
+          if (!wc.isDestroyed()) {
+            void wc.executeJavaScript(script).catch(() => void 0);
+          }
+        }
+      }
+      for (const win of this.popoutWindows) {
+        if (!win.isDestroyed()) {
+          void win.webContents.executeJavaScript(script).catch(() => void 0);
         }
       }
     }
@@ -11512,6 +12895,9 @@ function scheduleAutoSync() {
 }
 function registerIpcHandlers() {
   import_electron9.ipcMain.handle("app:get-snapshot", () => viewManager.getSnapshot());
+  import_electron9.ipcMain.on("settings:auto-approve", (e) => {
+    e.returnValue = store.getSettings().autoApprove === true;
+  });
   import_electron9.ipcMain.handle(
     "account:create",
     (_e, draft) => viewManager.createAccount(draft)

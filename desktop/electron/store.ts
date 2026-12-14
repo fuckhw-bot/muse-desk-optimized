@@ -59,6 +59,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   restoreSession: true,
   globalShortcut: 'Alt+Shift+M',
   muteNotifications: false,
+  autoApprove: false,
   autoCheckUpdates: true,
   enableMica: true,
   pinHash: '',

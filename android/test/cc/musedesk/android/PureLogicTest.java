@@ -364,6 +364,13 @@ public class PureLogicTest {
         check("sheet nav padding", InsetMath.sheetBottomPadding(72, 144, 0), 216);
         check("sheet ime padding", InsetMath.sheetBottomPadding(72, 144, 900), 972);
         check("sheet no inset", InsetMath.sheetBottomPadding(0, 0, 0), 0);
+        // Floating capsule nav clearance: capsule + gap + extra + breath.
+        check("capsule clearance gesture",
+                InsetMath.capsuleClearance(192, 30, 72, 48), 342);
+        check("capsule clearance keyboard",
+                InsetMath.capsuleClearance(192, 30, 0, 48), 270);
+        check("capsule clearance clamped",
+                InsetMath.capsuleClearance(-1, -1, -1, -1), 0);
         // IME animation translation: layout keeps start padding, the
         // screen rides the keyboard by translation only (no per-frame
         // WebView resize); settled state is translation 0.
@@ -1185,6 +1192,94 @@ public class PureLogicTest {
                 "[/api/auth/check:200, next-action:409, /:200, "
                         + "/_next/static/*.js:200x3, "
                         + "next-action-router:200]");
+        // Proxy head total deadline (diehao v0.8.0 proxy_bridge:
+        // read_http_head wrapped in CONNECT_TIMEOUT). A slow-drip
+        // peer must time out on the total budget, not hang on a
+        // per-read SoTimeout that each byte resets.
+        try {
+            // ::1 first: some sandboxes route 127.0.0.1 off-box.
+            java.net.InetAddress loop;
+            java.net.ServerSocket dripServer;
+            try {
+                loop = java.net.InetAddress.getByName("::1");
+                dripServer = new java.net.ServerSocket(0, 1, loop);
+            } catch (Exception e) {
+                loop = java.net.InetAddress.getLoopbackAddress();
+                dripServer = new java.net.ServerSocket(0, 1, loop);
+            }
+            final java.net.ServerSocket dripSrv = dripServer;
+            Thread drip = new Thread(() -> {
+                try (java.net.Socket s = dripSrv.accept()) {
+                    for (int i = 0; i < 50; i++) {
+                        s.getOutputStream().write('X');
+                        s.getOutputStream().flush();
+                        Thread.sleep(100);
+                    }
+                } catch (Exception ignored) { }
+            });
+            drip.setDaemon(true);
+            drip.start();
+            long t0 = System.currentTimeMillis();
+            String outcome;
+            try (java.net.Socket client = new java.net.Socket(
+                    loop, dripServer.getLocalPort())) {
+                NativeQuota.readHttpHead(client, t0 + 350);
+                outcome = "no-throw";
+            } catch (Exception e) {
+                outcome = String.valueOf(e.getMessage());
+            }
+            long elapsed = System.currentTimeMillis() - t0;
+            check("proxy head slow-drip times out",
+                    outcome.contains("超时") && elapsed < 3000, true);
+            dripServer.close();
+
+            java.net.ServerSocket okServer =
+                    new java.net.ServerSocket(0, 1, loop);
+            Thread ok = new Thread(() -> {
+                try (java.net.Socket s = okServer.accept()) {
+                    s.getOutputStream().write(
+                            "HTTP/1.1 200 OK\r\n\r\n"
+                                    .getBytes("ISO-8859-1"));
+                    s.getOutputStream().flush();
+                    Thread.sleep(200);
+                } catch (Exception ignored) { }
+            });
+            ok.setDaemon(true);
+            ok.start();
+            String head;
+            try (java.net.Socket client = new java.net.Socket(
+                    loop, okServer.getLocalPort())) {
+                head = NativeQuota.readHttpHead(client,
+                        System.currentTimeMillis() + 5000);
+                check("proxy head restores body SoTimeout",
+                        client.getSoTimeout(), 15000);
+            }
+            check("proxy head ok", head.startsWith("HTTP/1.1 200"), true);
+            okServer.close();
+        } catch (Exception e) {
+            check("proxy head deadline harness", e.toString(), "ok");
+        }
+        // Auto-approve watcher (叠号 autoApprove): shape + safety gates.
+        // Behaviour is covered by desktop test/autoApprove.test.mjs
+        // (identical script); here pin the Android copy's contract.
+        check("autoApprove pref key", AutoApprove.PREF_KEY, "autoApprove");
+        check("autoApprove script on",
+                AutoApprove.script(true).startsWith(
+                        "window.__aiproAutoApprove=true;"), true);
+        check("autoApprove script off",
+                AutoApprove.script(false).startsWith(
+                        "window.__aiproAutoApprove=false;"), true);
+        check("autoApprove setScript scans",
+                AutoApprove.setScript(true).contains("__aiproScanAutoApprove"),
+                true);
+        check("autoApprove host+dangergates",
+                AutoApprove.script(true).contains("muse.ai")
+                        && AutoApprove.script(true).contains("hark.com")
+                        && AutoApprove.script(true).contains("始终")
+                        && AutoApprove.script(true).contains("password")
+                        && AutoApprove.script(true).contains("MAX_CLICKS=20"),
+                true);
+
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }

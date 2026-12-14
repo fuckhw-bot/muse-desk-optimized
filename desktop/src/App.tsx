@@ -52,7 +52,7 @@ import type {
 const ModalLoading: React.FC = () => (
   <div role="status" aria-label="正在打开"
     className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--wf-scrim)] backdrop-blur-[2px]">
-    <span className="inline-flex items-center gap-2 rounded-full bg-[var(--wf-page)] border border-[var(--wf-hairline)] px-4 py-2.5 text-[13px] text-[var(--wf-secondary)] shadow-[var(--wf-shadow-card)]">
+    <span className="wf-glass inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[13px] text-[var(--wf-secondary)]">
       <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
       正在打开…
     </span>
@@ -853,7 +853,7 @@ export const App: React.FC = () => {
       </React.Suspense>)}
 
       {toast && !snapshot.isLocked && (
-        <div role="status" className="fixed left-1/2 top-14 z-[70] -translate-x-1/2 max-w-[80vw] truncate rounded-full bg-[#2B2B2B]/92 px-4 py-2 text-[13px] text-white shadow-lg">
+        <div role="status" className="fixed left-1/2 top-14 z-[70] -translate-x-1/2 max-w-[80vw] truncate rounded-full bg-[#2B2B2B]/85 backdrop-blur-[16px] backdrop-saturate-150 border border-white/15 px-4 py-2 text-[13px] text-white shadow-lg">
           {toast}
         </div>
       )}

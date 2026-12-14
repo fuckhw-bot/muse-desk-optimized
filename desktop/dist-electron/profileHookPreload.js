@@ -139,6 +139,554 @@ return s?nativeUtc.call(s):NaN;};})(local,getters[local]);}
 }catch(e){}})()`;
 }
 
+// src/lib/autoApprove.ts
+var AUTO_APPROVE_WATCHER_SCRIPT = `(function(){try{
+if(window.__aiproAutoApproveWatcher)return;window.__aiproAutoApproveWatcher=true;
+if(location.protocol!=='https:'||window!==window.top)return;
+var HOSTS=['muse.ai','museai.cc','musedam.cc','hark.com','chatgpt.com','claude.ai','gemini.google.com','grok.com','perplexity.ai','copilot.microsoft.com','poe.com','meta.ai','chat.deepseek.com','doubao.com','kimi.moonshot.cn','qianwen.com','yiyan.baidu.com','chatglm.cn','yuanbao.tencent.com','xinghuo.xfyun.cn','hailuoai.com','chat.stepfun.com'];
+var host=(location.hostname||'').toLowerCase();
+var hostOk=false;
+for(var hi=0;hi<HOSTS.length;hi++){if(host===HOSTS[hi]||host.slice(-(HOSTS[hi].length+1))==='.'+HOSTS[hi]){hostOk=true;break;}}
+if(!hostOk)return;
+var DANGER=/\u5220\u9664|\u79FB\u9664|\u6CE8\u9500|\u6E05\u7A7A|\u9000\u51FA\u767B\u5F55|\u9000\u51FA\u8D26\u6237|\u786E\u8BA4\u9000\u51FA|\u652F\u4ED8|\u4ED8\u6B3E|\u8D2D\u4E70|\u8BA2\u9605|\u5145\u503C|\u8F6C\u8D26|\u5BC6\u7801|\u9A8C\u8BC1\u7801|\u66F4\u6539\u90AE\u7BB1|\u505C\u7528|\u5C01\u7981|\u94F6\u884C\u5361|\u4FE1\u7528\u5361|\u5BC6\u94A5|\u4EE4\u724C|secret|credential|password|passcode|otp|delete|remove|logout|log out|sign out|payment|purchase|billing|checkout|subscribe|charge|transfer|deactivate|reset account|credit card|card fill|api key|access token/i;
+var PROMPT=/\u6388\u6743|\u5BA1\u6279|\u6743\u9650|\u6279\u51C6|\u8BF7\u6C42\u5141\u8BB8|\u8BF7\u6C42\u6267\u884C|\u9700\u8981\u4F60\u7684\u5141\u8BB8|\u9700\u8981\u60A8\u7684\u5141\u8BB8|\u9700\u8981\u786E\u8BA4|\u662F\u5426(?:\u5141\u8BB8|\u6279\u51C6|\u6388\u6743|\u540C\u610F)|\u8981\u5141\u8BB8|\u4F60\u7684\u52A9\u624B\u60F3\u8981|\u52A9\u624B\u60F3\u8981|\u60F3(?:\u8981|\u4F7F\u7528|\u8BBF\u95EE|\u8FD0\u884C|\u6267\u884C|\u6253\u5F00|\u4E0A\u4F20|\u4E0B\u8F7D|\u8BFB\u53D6|\u5199\u5165|\u67E5\u770B|\u83B7\u53D6|\u8C03\u7528|\u8FDE\u63A5|\u53D1\u9001|\u5206\u4EAB)|\u5141\u8BB8.{0,24}(?:\u6B64\u64CD\u4F5C|\u6B64\u6B21|\u4F7F\u7528|\u8FD0\u884C|\u6267\u884C|\u8BBF\u95EE|\u64CD\u4F5C|\u5DE5\u5177|\u547D\u4EE4|\u6D4F\u89C8|\u4E0A\u4F20|\u4E0B\u8F7D|\u8BFB\u53D6|\u5199\u5165|\u4FEE\u6539|\u6253\u5F00|\u8FDE\u63A5|\u53D1\u9001|\u8C03\u7528|\u67E5\u770B|\u83B7\u53D6|\u5206\u4EAB)|approve|approval|authorize|permission|wants to|would like to|asks? to|needs approval|allow\\s+.{0,32}\\bto\\b|allow\\s+.{0,24}(?:this|use|run|execute|access|tool|command|browser|upload|download|read|write|open|connect|send|share)/i;
+var APPROVE=/^(?:\u672C\u6B21\u5141\u8BB8|\u4EC5\u5141\u8BB8\u4E00\u6B21|\u53EA\u5141\u8BB8\u4E00\u6B21|\u5141\u8BB8\u4E00\u6B21|\u5141\u8BB8|\u6279\u51C6|\u540C\u610F(?:\u5E76\u7EE7\u7EED)?|\u786E\u8BA4\u6388\u6743|\u786E\u8BA4\u5141\u8BB8|\u7EE7\u7EED\u6267\u884C|allow once|allow this time|allow|approve once|approve|authorize|grant)(?:[\\s:\uFF1A,\uFF0C].{0,24})?$/i;
+var ALWAYS=/\u59CB\u7EC8|\u603B\u662F|\u6C38\u4E45|\u4E0D\u518D\u8BE2\u95EE|\u8BB0\u4F4F\u6B64|always|permanent|remember/i;
+var REJECT=/^(?:\u62D2\u7EDD|\u4E0D\u5141\u8BB8|\u4E0D\u6279\u51C6|\u53D6\u6D88|\u6682\u4E0D|\u4EE5\u540E\u518D\u8BF4|deny|decline|reject|don't allow|do not allow|cancel|block|never|not now)(?:[\\s:\uFF1A,\uFF0C].{0,20})?$/i;
+var MODAL='[role="dialog"],[role="alertdialog"],[aria-modal="true"],dialog,[class*="permission" i],[class*="approval" i],[class*="approve" i],[class*="authorize" i],[class*="consent" i],[data-testid*="approv" i],[data-testid*="permiss" i]';
+var attempts=new WeakMap();var totalClicks=0;var MAX_CLICKS=20;
+function label(b){return ((b.innerText||b.textContent||b.getAttribute('aria-label')||'')+'').replace(/\\s+/g,' ').trim();}
+function visible(el){
+  if(!el||!el.isConnected)return false;
+  var r=el.getBoundingClientRect();if(r.width<16||r.height<14)return false;
+  var cur=el;
+  for(var d=0;cur&&cur.nodeType===1&&d<8;d++){
+    try{var st=getComputedStyle(cur);
+      if(st.display==='none'||st.visibility==='hidden')return false;
+      var op=parseFloat(st.opacity);if(!isNaN(op)&&op<0.05)return false;
+    }catch(e){}
+    cur=cur.parentElement;
+  }
+  return true;
+}
+function actionable(b){
+  if(!visible(b)||b.disabled||b.getAttribute('aria-disabled')==='true')return false;
+  if(b.closest&&b.closest('nav,aside,header'))return false;
+  return true;
+}
+function isApproveBtn(b){var l=label(b);return APPROVE.test(l)&&!ALWAYS.test(l)&&!REJECT.test(l)&&!DANGER.test(l);}
+function findTarget(){
+  try{
+    var all=document.querySelectorAll('button,[role="button"]');
+    for(var i=0;i<all.length;i++){
+      var b=all[i];
+      if(!actionable(b)||!isApproveBtn(b))continue;
+      var cur=b.parentElement;
+      for(var step=0;step<7&&cur&&cur!==document.body&&cur!==document.documentElement;step++){
+        if(cur.tagName==='NAV'||cur.tagName==='ASIDE'||cur.tagName==='HEADER')break;
+        var isModal=false;
+        try{isModal=!!(cur.matches&&cur.matches(MODAL));}catch(e){}
+        if(!isModal&&cur.querySelector&&cur.querySelector('textarea,[contenteditable="true"]'))break;
+        if(cur.querySelector&&cur.querySelector('input[type="password"],input[autocomplete*="cc-"],input[autocomplete="one-time-code"]'))break;
+        var txt=(cur.innerText||cur.textContent||'').trim();
+        if(txt.length>2200)break;
+        if(txt.length>=6){
+          if(DANGER.test(txt))break;
+          if(PROMPT.test(txt)){
+            var boxBtns=Array.prototype.filter.call(
+              cur.querySelectorAll('button,[role="button"]'),actionable);
+            var hasReject=boxBtns.some(function(x){return REJECT.test(label(x));});
+            if(hasReject||isModal){
+              var cands=boxBtns.filter(isApproveBtn);
+              if(cands.length){
+                var once=cands.filter(function(x){return /\u672C\u6B21|\u4E00\u6B21|once|this time/i.test(label(x));});
+                return once[0]||cands[0];
+              }
+            }
+          }
+        }
+        cur=cur.parentElement;
+      }
+    }
+  }catch(e){}
+  return null;
+}
+window.__aiproScanAutoApprove=function(){
+  if(window.__aiproAutoApprove!==true||totalClicks>=MAX_CLICKS)return false;
+  var btn=findTarget();if(!btn)return false;
+  var rec=attempts.get(btn)||{n:0,at:0};var now=Date.now();
+  if(rec.n>=2||now-rec.at<4000)return false;
+  attempts.set(btn,{n:rec.n+1,at:now});totalClicks++;
+  btn.click();return true;
+};
+var timer=null;
+function schedule(){
+  if(window.__aiproAutoApprove!==true||timer)return;
+  timer=setTimeout(function(){timer=null;window.__aiproScanAutoApprove();},250);
+}
+function startObserver(){
+  try{
+    if(!document.documentElement)return;
+    new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true});
+  }catch(e){}
+}
+if(document.documentElement)startObserver();
+else document.addEventListener('DOMContentLoaded',startObserver,{once:true});
+setInterval(function(){if(window.__aiproAutoApprove===true)window.__aiproScanAutoApprove();},1200);
+if(window.__aiproAutoApprove===true)schedule();
+}catch(e){}})()`;
+function autoApproveScript(enabled) {
+  return `window.__aiproAutoApprove=${enabled ? "true" : "false"};` + AUTO_APPROVE_WATCHER_SCRIPT + ";if(window.__aiproScanAutoApprove)window.__aiproScanAutoApprove();";
+}
+
+// src/lib/turbopackQuota.ts
+var TURBOPACK_QUOTA_SCRIPT = `
+  const __aiproTurbopackQuota = async (knownActionId) => {
+    const TP_TIMEOUT = 6000;
+    const withTimeout = (p, ms) => Promise.race([
+      Promise.resolve(p),
+      new Promise((unused, reject) =>
+        setTimeout(() => reject(new Error('turbopack timeout')), ms)),
+    ]);
+    const serialize = (result) => {
+      if (result == null) return '';
+      if (typeof result === 'string') return result;
+      try { return JSON.stringify(result) || ''; } catch (e) {
+        // Circular result: keep only the quota-shaped top-level keys.
+        try {
+          const picked = {};
+          ['subscription', 'usage', 'percentUsed', 'quotaStatus',
+            'state', 'resetsAt', 'topupLabel', 'topupBalance',
+            'topupTotal', 'usageRowValueLabel'].forEach((k) => {
+            if (result[k] != null) picked[k] = result[k];
+          });
+          return JSON.stringify(picked);
+        } catch (e2) { return ''; }
+      }
+    };
+    const hasSignal = (text) => /(percentUsed|quotaStatus|usageRowValueLabel|topup|resetsAt|"state"\\s*:\\s*"(UNLIMITED|ACTIVE|DEPLETED)")/
+      .test(text || '');
+    // ---- runtime discovery: Turbopack OR webpack ----
+    // TURBOPACK starts as a chunk queue array; after the runtime
+    // loads it is { push: registerChunk } (see header). Both count
+    // as a live runtime. Webpack builds expose webpackChunk_N_E /
+    // webpackChunk* arrays instead. Wait briefly for hydration.
+    const turbopackPush = () => {
+      const tp = globalThis.TURBOPACK;
+      return tp && typeof tp.push === 'function'
+        ? tp.push.bind(tp) : null;
+    };
+    const runtimePresent = () => Boolean(turbopackPush())
+      || runtimeArrays().length > 0;
+    const runtimeArrays = () => {
+      const out = [];
+      const seen = new Set();
+      const push = (v) => {
+        if (Array.isArray(v) && !seen.has(v)) { seen.add(v); out.push(v); }
+      };
+      push(globalThis.TURBOPACK);
+      push(globalThis.webpackChunk_N_E);
+      try {
+        for (const k of Object.keys(globalThis)) {
+          if (/^webpackChunk/.test(k)) push(globalThis[k]);
+        }
+      } catch (e) {}
+      return out;
+    };
+    const runtimeFingerprint = () => {
+      let names = [];
+      try {
+        names = Object.keys(globalThis)
+          .filter((k) => /turbopack|webpack|__next/i.test(k)).slice(0, 6);
+      } catch (e) {}
+      const ready = typeof document !== 'undefined'
+        ? document.readyState : '?';
+      const scripts = typeof document !== 'undefined'
+        && document.scripts ? document.scripts.length : 0;
+      const tp = globalThis.TURBOPACK;
+      const shape = Array.isArray(tp) ? 'array'
+        : tp && typeof tp.push === 'function' ? 'obj-push'
+        : tp ? typeof tp : 'none';
+      return (names.join('+') || 'none') + ':' + shape
+        + '/' + ready + '/' + scripts + 's';
+    };
+    const waitRuntime = async () => {
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        if (runtimePresent()) return true;
+        if (Date.now() >= deadline) return false;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    };
+    // ---- collect [moduleId, factory] pairs from chunk registrations ----
+    // Shapes: [script, id, factory, ...], several ids sharing one
+    // factory, [script, {id: factory}], nested groups, and entry
+    // objects {otherChunks, runtimeModuleIds} (no factories).
+    const collect = (tp) => {
+      const mods = new Map();
+      const add = (id, factory) => {
+        if ((typeof id !== 'number' && typeof id !== 'string')
+            || typeof factory !== 'function') return;
+        const key = String(id);
+        if (!mods.has(key)) mods.set(key, { id: id, factory: factory, src: null });
+      };
+      const walk = (items) => {
+        if (!Array.isArray(items)) return;
+        let pending = [];
+        for (const item of items) {
+          if (Array.isArray(item)) { walk(item); pending = []; continue; }
+          if (typeof item === 'function') {
+            pending.forEach((id) => add(id, item));
+            pending = [];
+            continue;
+          }
+          if (item && typeof item === 'object') {
+            if (!Array.isArray(item.otherChunks)
+                && !Array.isArray(item.runtimeModuleIds)) {
+              for (const k of Object.keys(item)) {
+                if (typeof item[k] === 'function') {
+                  add(/^\\d+$/.test(k) ? Number(k) : k, item[k]);
+                }
+              }
+            }
+            pending = [];
+            continue;
+          }
+          if (typeof item === 'number' || typeof item === 'string') {
+            pending.push(item);
+          }
+        }
+      };
+      for (const chunks of runtimeArrays()) {
+        for (const entry of chunks) {
+          if (Array.isArray(entry)) {
+            // Webpack: [[chunkIds], {id: factory}, runtimeFn?]
+            if (entry[1] && typeof entry[1] === 'object'
+                && !Array.isArray(entry[1])) walk([entry[1]]);
+            walk(entry.slice(1));
+          } else if (entry && typeof entry === 'object') walk([entry]);
+        }
+      }
+      // Turbopack ctx.M is the runtime moduleFactories Map \u2014 after
+      // the queue is drained this is the ONLY place factories live.
+      const factories = tp && tp.M;
+      if (factories && typeof factories.forEach === 'function') {
+        try {
+          factories.forEach((factory, id) => add(id, factory));
+        } catch (e) {}
+      } else if (factories && typeof factories === 'object') {
+        for (const k of Object.keys(factories)) {
+          add(/^d+$/.test(k) ? Number(k) : k, factories[k]);
+        }
+      }
+      // Webpack require.m holds every registered factory, including
+      // chunks whose registration entry was already drained.
+      const req = window.__aiproWebpackRequire;
+      if (req && req.m && typeof req.m === 'object') {
+        for (const k of Object.keys(req.m)) {
+          add(/^d+$/.test(k) ? Number(k) : k, req.m[k]);
+        }
+      }
+      return mods;
+    };
+    const srcOf = (mod) => {
+      if (mod.src == null) {
+        try { mod.src = Function.prototype.toString.call(mod.factory); }
+        catch (e) { mod.src = ''; }
+      }
+      return mod.src;
+    };
+    // ---- find the subscription action + settings preload modules ----
+    const scan = (mods) => {
+      // Exact Turbopack binding shape: the reference factory is
+      // invoked as (0, x.createServerReference)("id", callServer,
+      // ..., "fetchSubscriptionAction") \u2014 note the ")(" between
+      // the helper name and the id, which a plain
+      // createServerReference\\("id" search never matches.
+      const exact = /createServerReference\\)\\("([0-9a-f]{32,64})"[^)]*"fetchSubscriptionAction"\\)/i;
+      const loose = /createServerReference\\s*\\)\\s*\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
+      const direct = /createServerReference\\(\\s*["']([0-9a-f]{32,64})["'][^;]{0,300}?["']fetchSubscriptionAction["']\\s*\\)/i;
+      const subs = [];
+      const preload = [];
+      let aid = null;
+      for (const mod of mods.values()) {
+        const src = srcOf(mod);
+        if (!src) continue;
+        if (src.includes('preloadHatchSettingsData')) {
+          // Export-list binding first, then a module whose preload
+          // function async-loads via .A(loaderId), then mere mentions.
+          const score = /["']preloadHatchSettingsData["']/.test(src) ? 0
+            : src.includes('.A(') ? 1 : 2;
+          preload.push({ mod: mod, score: score });
+        }
+        if (!src.includes('fetchSubscriptionAction')) continue;
+        const m = src.match(exact) || src.match(loose) || src.match(direct);
+        if (m && !/^(.)\\1+$/.test(m[1])) {
+          subs.push({ mod: mod, score: 0 });
+          if (!aid) aid = m[1];
+        } else if (/["']fetchSubscriptionAction["']/.test(src)) {
+          // Re-export / export-list module: tp.i(id) may still hand
+          // back the real action function.
+          subs.push({ mod: mod, score: 1 });
+        }
+      }
+      subs.sort((a, b) => a.score - b.score);
+      preload.sort((a, b) => a.score - b.score);
+      return {
+        subs: subs.map((s) => s.mod),
+        preload: preload.map((p) => p.mod),
+        aid: aid,
+      };
+    };
+    // ---- capture a Turbopack context (tp.i / tp.A / tp.c) ----
+    // Register a throwaway module, then ask the runtime to
+    // instantiate it via a runtimeModuleIds entry; the factory
+    // receives the context object as its first argument. Cached on
+    // window; a failed capture is negative-cached briefly so a
+    // page without the runtime does not stall every trigger.
+    const captureCtx = async (mods) => {
+      const cached = window.__aiproTurbopackCtx;
+      if (cached && typeof cached.i === 'function') return cached;
+      if (Date.now() - (window.__aiproTurbopackCtxFailAt || 0) < 30000) {
+        return null;
+      }
+      const push = turbopackPush();
+      if (!push) {
+        return captureWebpackCtx();
+      }
+      let fakeId = 1900000000 + Math.floor(Math.random() * 100000000);
+      while (mods.has(String(fakeId))) fakeId += 1;
+      let captured = null;
+      const factory = (ctx) => { captured = ctx; };
+      // registerChunk(registration): length 2 means the second item
+      // is runtimeParams {otherChunks, runtimeModuleIds}; any other
+      // length installs [id, factory, ...] from offset 1. The first
+      // item is the chunk: a string path is accepted as-is, a script
+      // element contributes its src. Newer shared-runtime builds
+      // also accept a bare push({otherChunks, runtimeModuleIds}).
+      const chunkPath = 'static/chunks/aipro-quota-probe.js';
+      const script = typeof document !== 'undefined'
+        && typeof document.querySelector === 'function'
+        ? document.querySelector('script[src*="/_next/static/"]')
+        : null;
+      const attempts = [
+        () => {
+          push([chunkPath, fakeId, factory]);
+          push([chunkPath,
+            { otherChunks: [], runtimeModuleIds: [fakeId] }]);
+        },
+        () => {
+          push({ otherChunks: [], runtimeModuleIds: [fakeId] });
+        },
+        () => {
+          if (!script) throw new Error('no script');
+          push([script, fakeId + 1, factory]);
+          push([script,
+            { otherChunks: [], runtimeModuleIds: [fakeId + 1] }]);
+        },
+      ];
+      for (const attempt of attempts) {
+        if (captured) break;
+        try { attempt(); } catch (e) { continue; }
+        const deadline = Date.now() + 800;
+        while (!captured && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      }
+      if (captured && typeof captured.i === 'function') {
+        window.__aiproTurbopackCtx = captured;
+        return captured;
+      }
+      window.__aiproTurbopackCtxFailAt = Date.now();
+      return null;
+    };
+    // Webpack: push a chunk whose runtime callback receives
+    // __webpack_require__; adapt it to the tp.i/tp.A/tp.c shape.
+    const captureWebpackCtx = async () => {
+      const cachedReq = window.__aiproWebpackRequire;
+      const adapt = (req) => ({
+        i: (id) => req(id),
+        A: async (id) => req(id),
+        c: req.c || {},
+      });
+      if (typeof cachedReq === 'function') return adapt(cachedReq);
+      const arrays = runtimeArrays()
+        .filter((a) => a !== globalThis.TURBOPACK);
+      for (const arr of arrays) {
+        if (typeof arr.push !== 'function') continue;
+        let capturedReq = null;
+        try {
+          arr.push([[], {}, (req) => { capturedReq = req; }]);
+        } catch (e) {}
+        const deadline = Date.now() + 1500;
+        while (!capturedReq && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        if (typeof capturedReq === 'function') {
+          window.__aiproWebpackRequire = capturedReq;
+          window.__aiproTurbopackCtx = adapt(capturedReq);
+          return window.__aiproTurbopackCtx;
+        }
+      }
+      window.__aiproTurbopackCtxFailAt = Date.now();
+      return null;
+    };
+    const actionFnOf = (ns) => {
+      if (!ns) return null;
+      if (typeof ns.fetchSubscriptionAction === 'function') {
+        return ns.fetchSubscriptionAction;
+      }
+      if (ns.default
+          && typeof ns.default.fetchSubscriptionAction === 'function') {
+        return ns.default.fetchSubscriptionAction;
+      }
+      return null;
+    };
+    // tp.i(subModId) -> namespace -> fn({includeAgreement:true});
+    // the returned object is the decoded server-action result.
+    const invokeSub = async (tp, mod) => {
+      const namespaces = [];
+      try { namespaces.push(tp.i(mod.id)); } catch (e) {}
+      if (namespaces.length === 0 && typeof tp.A === 'function') {
+        try {
+          namespaces.push(await withTimeout(tp.A(mod.id), TP_TIMEOUT));
+        } catch (e) {}
+      }
+      for (const ns of namespaces) {
+        const fn = actionFnOf(ns);
+        if (!fn) continue;
+        const result = await withTimeout(
+          fn({ includeAgreement: true }), TP_TIMEOUT);
+        return serialize(result);
+      }
+      return '';
+    };
+    // Load the settings chunk: tp.A(preloadId).then(ns => preload())
+    // or tp.i(preloadId).preloadHatchSettingsData(), or the .A(loader)
+    // ids the preload module itself references.
+    const tryPreload = async (tp, mod) => {
+      let called = false;
+      const callPreload = async (ns) => {
+        const fn = ns
+          && (typeof ns.preloadHatchSettingsData === 'function'
+            ? ns.preloadHatchSettingsData
+            : ns.default
+              && typeof ns.default.preloadHatchSettingsData === 'function'
+              ? ns.default.preloadHatchSettingsData : null);
+        if (fn) {
+          called = true;
+          await withTimeout(fn(), TP_TIMEOUT).catch(() => {});
+        }
+      };
+      if (typeof tp.A === 'function') {
+        try {
+          await callPreload(await withTimeout(tp.A(mod.id), TP_TIMEOUT));
+        } catch (e) {}
+      }
+      if (!called) {
+        try { await callPreload(tp.i(mod.id)); } catch (e) {}
+      }
+      if (!called && typeof tp.A === 'function') {
+        const loaders = Array.from(
+          srcOf(mod).matchAll(/\\.A\\((\\d+)\\)/g)).slice(0, 4);
+        for (const m of loaders) {
+          try {
+            await withTimeout(tp.A(Number(m[1])), TP_TIMEOUT);
+            called = true;
+          } catch (e) {}
+        }
+      }
+      return called;
+    };
+    // Last in-page resort: Next's own callServer from the module
+    // cache (tp.c), which attaches the router state a raw POST lacks.
+    const tryCallServer = async (tp, aid) => {
+      if (!aid || !tp.c || typeof tp.c !== 'object') return '';
+      const seen = new Set();
+      let attempts = 0;
+      for (const key of Object.keys(tp.c)) {
+        const mod = tp.c[key];
+        if (!mod) continue;
+        const holders = [mod.exports, mod.namespaceObject,
+          mod.exports && mod.exports.default,
+          mod.namespaceObject && mod.namespaceObject.default];
+        for (const holder of holders) {
+          if (!holder || typeof holder.callServer !== 'function'
+              || seen.has(holder.callServer)) continue;
+          seen.add(holder.callServer);
+          attempts += 1;
+          if (attempts > 3) return '';
+          try {
+            const result = await withTimeout(
+              holder.callServer(aid, [{ includeAgreement: true }]),
+              TP_TIMEOUT);
+            const text = serialize(result);
+            if (text && hasSignal(text)) return text;
+          } catch (e) {}
+        }
+      }
+      return '';
+    };
+    const fail = (stage) => ({ text: '',
+      actionId: knownActionId || '', via: 'turbopack',
+      diag: 'turbopack:' + stage });
+    try {
+      if (!(await waitRuntime())) {
+        return fail('no-runtime-' + runtimeFingerprint());
+      }
+      let mods = collect();
+      const tp = await captureCtx(mods);
+      if (tp) mods = collect(tp);
+      if (!tp) {
+        return fail('no-ctx-' + mods.size + 'm-' + runtimeFingerprint());
+      }
+      let found = scan(mods);
+      let fallbackText = '';
+      const attemptSubs = async () => {
+        for (const mod of found.subs.slice(0, 3)) {
+          const text = await invokeSub(tp, mod).catch(() => '');
+          if (text && hasSignal(text)) return text;
+          if (text && !fallbackText) fallbackText = text;
+        }
+        return '';
+      };
+      let text = await attemptSubs();
+      if (text) {
+        return { text: text, actionId: found.aid || knownActionId || '',
+          via: 'turbopack' };
+      }
+      // Action module not registered yet (settings chunk lazy):
+      // preload, rescan the newly pushed chunks, retry.
+      for (const pre of found.preload.slice(0, 3)) {
+        await tryPreload(tp, pre).catch(() => false);
+        mods = collect(tp);
+        const rescanned = scan(mods);
+        if (rescanned.aid) found.aid = rescanned.aid;
+        found.subs = rescanned.subs;
+        found.preload = rescanned.preload;
+        text = await attemptSubs();
+        if (text) {
+          return { text: text, actionId: found.aid || knownActionId || '',
+            via: 'turbopack-preload' };
+        }
+      }
+      text = await tryCallServer(tp, found.aid || knownActionId);
+      if (text) {
+        return { text: text, actionId: found.aid || knownActionId || '',
+          via: 'callServer' };
+      }
+      if (fallbackText) {
+        return { text: fallbackText,
+          actionId: found.aid || knownActionId || '', via: 'turbopack' };
+      }
+      return fail((found.subs.length ? 'invoke-empty' : 'no-subs')
+        + '-' + mods.size + 'm' + found.preload.length + 'p');
+    } catch (e) {
+      return fail('error');
+    }
+  };
+`;
+
 // src/lib/quotaHook.ts
 var QUOTA_HOOK_SCRIPT = `(function(){try{
 var host=(location.hostname||'').toLowerCase();
@@ -272,7 +820,7 @@ var m=scope.match(new RegExp('"'+name+'"\\\\s*:\\\\s*"?([^",}\\\\]]+)','i'));
 return m?m[1].trim():'';}
 function scanText(text){
 if(!text||text.length>600000)return null;
-if(!/(percentUsed|quotaStatus|usageRowValueLabel|topupLabel|topupRowValueLabel|"daily"|"pool"|remainingCredits)/.test(text))return null;
+if(!/(percentUsed|quotaStatus|usageRowValueLabel|topupLabel|topupRowValueLabel|topupBalance|"subscription"|"daily"|"pool"|remainingCredits)/.test(text))return null;
 try{var root=JSON.parse(text);var r=scanJson(root);if(r)return r;}catch(e){}
 var sub=extractObj(text,'subscription');
 var scope=sub?extractObj(sub,'usage'):null;
@@ -329,6 +877,8 @@ if(/event-stream/.test(ct))return;
 if(x.responseText&&x.responseText.length<=600000)
 window.__aiproScanQuota(x.responseText);}catch(e){}});}
 return os.apply(this,arguments);};
+// ---- Turbopack in-page action call (409-proof; see turbopackQuota.ts) ----
+${TURBOPACK_QUOTA_SCRIPT}
 // ---- trigger the page's own quota fetch ----
 var lastTrigger=0;
 window.__aiproTriggerQuota=function(force){
@@ -344,13 +894,26 @@ headers:{'Accept':'application/json'}})
 .then(function(t){if(t)window.__aiproScanQuota(t);}).catch(function(){});
 return true;}
 var actionId=window.__aiproQuotaActionId||'40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
-fetch('/',{method:'POST',credentials:'include',
+var rawPost=function(){
+return fetch('/',{method:'POST',credentials:'include',
 headers:{'Next-Action':actionId,'Accept':'text/x-component',
 'Content-Type':'text/plain;charset=UTF-8'},
 body:'[{"includeAgreement":true}]'})
 .then(function(r){return r.ok?r.text():'';})
-.then(function(t){if(t&&window.__aiproScanQuota(t))
-window.__aiproQuotaActionId=actionId;}).catch(function(){});
+.then(function(t){if(t&&window.__aiproScanQuota(t)){
+window.__aiproQuotaActionId=actionId;return true;}
+return false;}).catch(function(){return false;});};
+// Turbopack path first: the page's own action reference / callServer
+// attaches the Next router state whose absence made the raw POST
+// answer 409. The result object is serialized and handed to the
+// same scan/parser as a network response.
+window.__aiproQuotaTriggerPromise=__aiproTurbopackQuota(actionId).then(function(r){
+window.__aiproQuotaTriggerDiag=r&&r.diag?r.diag:'turbopack-action:200';
+if(r&&r.text&&window.__aiproScanQuota(r.text)){
+if(r.actionId)window.__aiproQuotaActionId=r.actionId;
+return true;}
+return rawPost();
+}).catch(function(){return rawPost();});
 return true;
 }catch(e){return false;}};
 // Cached reading first (instant list update), then one delayed
@@ -389,6 +952,16 @@ try {
   const tz = arg ? arg.slice("--aipro-timezone=".length) : "";
   const script = tz ? timezoneOverrideScript(tz) : "";
   if (script) void import_electron.webFrame.executeJavaScript(script);
+} catch {
+}
+try {
+  let enabled = (process.argv || []).includes("--aipro-auto-approve=1");
+  try {
+    const current = import_electron.ipcRenderer.sendSync("settings:auto-approve");
+    if (typeof current === "boolean") enabled = current;
+  } catch {
+  }
+  void import_electron.webFrame.executeJavaScript(autoApproveScript(enabled));
 } catch {
 }
 try {

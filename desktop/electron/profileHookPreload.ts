@@ -2,6 +2,7 @@ import { ipcRenderer, webFrame } from 'electron';
 import { PASSKEY_GUARD_SCRIPT } from '../src/lib/passkeyGuard';
 import { IDENTITY_HOOK_SCRIPT } from '../src/lib/identityHook';
 import { timezoneOverrideScript } from '../src/lib/timezone';
+import { autoApproveScript } from '../src/lib/autoApprove';
 import {
   DESKTOP_QUOTA_BRIDGE_SCRIPT,
   QUOTA_HOOK_SCRIPT,
@@ -30,6 +31,22 @@ try {
   if (script) void webFrame.executeJavaScript(script);
 } catch {
   // Non-fatal: page keeps the system timezone.
+}
+
+try {
+  // Auto-approve watcher （叠号 autoApprove, default off): main passes
+  // --aipro-auto-approve=1 via additionalArguments only when the
+  // user enabled it in Settings; the script self-gates by host and
+  // prompt shape (see lib/autoApprove.ts). Live toggles reach open
+  // pages via viewManager.applyGlobalSettings.
+  let enabled = (process.argv || []).includes('--aipro-auto-approve=1');
+  try {
+    const current = ipcRenderer.sendSync('settings:auto-approve');
+    if (typeof current === 'boolean') enabled = current;
+  } catch { /* fall back to the creation-time arg */ }
+  void webFrame.executeJavaScript(autoApproveScript(enabled));
+} catch {
+  // Non-fatal: prompts simply wait for a manual click.
 }
 
 try {

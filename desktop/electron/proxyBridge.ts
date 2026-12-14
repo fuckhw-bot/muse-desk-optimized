@@ -470,9 +470,42 @@ interface BridgeEntry {
   server: net.Server;
   localUrl: string;
   lastUsedMs: number;
+  /** 叠号 v0.8.0 proxy_bridge `alive`: false once the listener
+   *  died (fatal accept error / close / LRU eviction). A cached
+   *  dead bridge must never be handed out again — the session
+   *  proxyRules would point at a dead port and every quota
+   *  request would fail until app restart. */
+  alive: boolean;
+  /** Consecutive transient accept errors (叠号 retries ≤32). */
+  acceptErrs: number;
 }
 
 const bridges = new Map<string, BridgeEntry>();
+const bridgeStarts = new Map<string, Promise<string>>();
+
+/** 叠号 v0.8.0 is_transient_accept_error, Node error codes:
+ *  WouldBlock/Interrupted/ConnectionAborted/ConnectionReset/
+ *  TimedOut + EMFILE(24)/ENFILE(23)/ENOBUFS(55,105)/ENOMEM(12).
+ *  These must not kill the listener (or, unhandled, the whole
+ *  main process — Node throws on an unlistened server 'error'). */
+const TRANSIENT_ACCEPT_CODES = new Set([
+  'EAGAIN', 'EWOULDBLOCK', 'EINTR', 'ECONNABORTED', 'ECONNRESET',
+  'ETIMEDOUT', 'EMFILE', 'ENFILE', 'ENOBUFS', 'ENOMEM',
+]);
+const MAX_TRANSIENT_ACCEPT_ERRS = 32; // 叠号 consecutive_errs < 32
+
+export function isTransientAcceptError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && TRANSIENT_ACCEPT_CODES.has(code);
+}
+
+/** True when a live local bridge already serves this upstream.
+ *  viewManager uses it to bypass its applied-proxy cache: the
+ *  cache key (proxy string) cannot see a dead/evicted listener. */
+export function isLocalProxyBridgeAlive(upstreamRaw: string): boolean {
+  const entry = bridges.get((upstreamRaw ?? '').trim());
+  return Boolean(entry?.alive && entry.server.listening);
+}
 
 /**
  * Local bridge URL (http://127.0.0.1:<port>) for an upstream that
@@ -487,24 +520,71 @@ export async function resolveLocalHttpProxy(
   if (!parsed) throw new Error('代理地址格式不支持');
   const key = upstreamRaw.trim();
   const existing = bridges.get(key);
-  if (existing) {
+  if (existing?.alive && existing.server.listening) {
     existing.lastUsedMs = Date.now();
     return existing.localUrl;
   }
+  if (existing) bridges.delete(key); // dead listener: recreate
+  // Concurrent resolves (refresh-all-quota over accounts sharing
+  // one proxy) share a single start instead of leaking a second
+  // listener that overwrites the cache entry.
+  const starting = bridgeStarts.get(key);
+  if (starting) return starting;
+  const start = startBridge(key).finally(() => {
+    if (bridgeStarts.get(key) === start) bridgeStarts.delete(key);
+  });
+  bridgeStarts.set(key, start);
+  return start;
+}
+
+async function startBridge(key: string): Promise<string> {
+  const entry: BridgeEntry = {
+    server: null as unknown as net.Server,
+    localUrl: '',
+    lastUsedMs: Date.now(),
+    alive: true,
+    acceptErrs: 0,
+  };
   const server = net.createServer((client) => {
+    entry.acceptErrs = 0;
     handleClient(client, key).catch(() => client.destroy());
   });
+  entry.server = server;
+  const markDead = () => {
+    entry.alive = false;
+    if (bridges.get(key) === entry) bridges.delete(key);
+  };
   await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
+    const onError = (err: Error) => { markDead(); reject(err); };
+    server.once('error', onError);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', onError);
+      resolve();
+    });
   });
+  // Post-listen errors (accept failures): transient ones keep the
+  // listener serving (Node keeps accepting; 叠号 retries ≤32 in a
+  // row), anything else marks the bridge dead so the next resolve
+  // recreates it instead of handing out a dead port forever.
+  server.on('error', (err) => {
+    if (isTransientAcceptError(err)
+        && entry.acceptErrs < MAX_TRANSIENT_ACCEPT_ERRS) {
+      entry.acceptErrs += 1;
+      return;
+    }
+    markDead();
+    server.close();
+  });
+  server.on('close', markDead);
   server.unref?.();
   const addr = server.address();
   if (!addr || typeof addr === 'string') {
+    markDead();
     server.close();
     throw new Error('启动本地代理转发失败');
   }
-  const localUrl = `http://127.0.0.1:${addr.port}`;
+  entry.localUrl = `http://127.0.0.1:${addr.port}`;
+  entry.lastUsedMs = Date.now();
   while (bridges.size >= MAX_BRIDGE_ENTRIES) {
     let oldestKey: string | null = null;
     let oldest = Infinity;
@@ -512,15 +592,20 @@ export async function resolveLocalHttpProxy(
       if (v.lastUsedMs < oldest) { oldest = v.lastUsedMs; oldestKey = k; }
     }
     if (!oldestKey) break;
-    bridges.get(oldestKey)?.server.close();
+    const evicted = bridges.get(oldestKey);
+    if (evicted) evicted.alive = false;
+    evicted?.server.close();
     bridges.delete(oldestKey);
   }
-  bridges.set(key, { server, localUrl, lastUsedMs: Date.now() });
-  return localUrl;
+  bridges.set(key, entry);
+  return entry.localUrl;
 }
 
 /** Test/shutdown helper: close every bridge listener. */
 export function closeAllProxyBridges(): void {
-  for (const entry of bridges.values()) entry.server.close();
+  for (const entry of bridges.values()) {
+    entry.alive = false;
+    entry.server.close();
+  }
   bridges.clear();
 }

@@ -753,6 +753,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </label>
 
+            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">
+                  自动审批权限请求
+                </div>
+                <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
+                  开启后自动允许账号页面里的工具授权（上传/分享/运行/访问等，只点「本次允许」）；删除、退出登录、支付、密码、密钥等高危请求不会自动处理，仍需你手动确认。默认关闭，仅本机生效
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoApprove === true}
+                onChange={(e) => void onUpdateSettings({ autoApprove: e.target.checked })}
+                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
+              />
+            </label>
+
             <div>
               <label className="block text-[13px] font-medium text-[var(--wf-secondary)] mb-2">
                 新建账号默认网址

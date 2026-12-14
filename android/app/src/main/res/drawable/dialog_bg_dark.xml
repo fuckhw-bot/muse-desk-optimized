@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- AlertDialog glass surface (dark): 20dp corners, 92% #232323
+     fill, faint white specular rim. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <corners android:radius="12dp" />
-    <solid android:color="#232323" />
-    <stroke android:width="1dp" android:color="#333333" />
+    <corners android:radius="20dp" />
+    <solid android:color="#EB232323" />
+    <stroke android:width="1dp" android:color="#24FFFFFF" />
 </shape>

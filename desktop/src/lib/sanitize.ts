@@ -128,6 +128,8 @@ export const IMPORT_FORBIDDEN_SETTING_KEYS = [
   'webdavUser', 'webdavPassword', 'webdavPasswordEnc', 'syncPasswordEnc',
   'nasServiceUrl', 'nasToken', 'nasTokenEnc', 'syncMode',
   'pinHash', 'globalShortcut',
+  // Auto-approve must be opted into on this device, never by a file.
+  'autoApprove',
   'hasWebdavPassword', 'hasSyncPassword', 'hasNasToken',
 ] as const;
 

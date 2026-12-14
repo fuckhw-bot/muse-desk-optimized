@@ -1088,16 +1088,44 @@ final class NativeQuota {
         return secure;
     }
 
+    /** Total budget for one proxy handshake step / HTTP head.
+     *  叠号 v0.8.0 proxy_bridge wraps read_http_head in
+     *  CONNECT_TIMEOUT; a per-read SoTimeout alone lets a
+     *  slow-drip peer (1 byte per interval) hang a quota
+     *  request forever, so every read gets only the time
+     *  remaining until the deadline. */
+    static final long PROXY_HEAD_TIMEOUT_MS = 15_000;
+
+    private static void armDeadline(Socket sock, long deadlineMs)
+            throws Exception {
+        long remain = deadlineMs - System.currentTimeMillis();
+        if (remain <= 0) throw new Exception("代理响应头超时");
+        sock.setSoTimeout((int) Math.min(remain, Integer.MAX_VALUE));
+    }
+
     private static byte[] readExact(Socket sock, int n)
+            throws Exception {
+        return readExact(sock, n,
+                System.currentTimeMillis() + PROXY_HEAD_TIMEOUT_MS);
+    }
+
+    static byte[] readExact(Socket sock, int n, long deadlineMs)
             throws Exception {
         byte[] buf = new byte[n];
         int off = 0;
         InputStream in = sock.getInputStream();
         while (off < n) {
-            int r = in.read(buf, off, n - off);
+            armDeadline(sock, deadlineMs);
+            int r;
+            try {
+                r = in.read(buf, off, n - off);
+            } catch (java.net.SocketTimeoutException e) {
+                throw new Exception("代理响应头超时");
+            }
             if (r < 0) throw new Exception("代理连接提前关闭");
             off += r;
         }
+        sock.setSoTimeout(15_000);
         return buf;
     }
 
@@ -1207,17 +1235,32 @@ final class NativeQuota {
 
     /** Read an HTTP head (status/headers) from a tunnel socket. */
     private static String readHttpHead(Socket sock) throws Exception {
+        return readHttpHead(sock,
+                System.currentTimeMillis() + PROXY_HEAD_TIMEOUT_MS);
+    }
+
+    static String readHttpHead(Socket sock, long deadlineMs)
+            throws Exception {
         InputStream in = sock.getInputStream();
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         int matched = 0;
         byte[] end = {'\r', '\n', '\r', '\n'};
         while (buf.size() < 32 * 1024) {
-            int b = in.read();
+            armDeadline(sock, deadlineMs);
+            int b;
+            try {
+                b = in.read();
+            } catch (java.net.SocketTimeoutException e) {
+                throw new Exception("代理响应头超时");
+            }
             if (b < 0) throw new Exception("代理连接提前关闭");
             buf.write(b);
             matched = b == end[matched] ? matched + 1
                     : b == '\r' ? 1 : 0;
             if (matched == 4) {
+                // Restore the per-read budget for the body phase;
+                // the head deadline must not starve it.
+                sock.setSoTimeout(15_000);
                 return buf.toString("ISO-8859-1");
             }
         }

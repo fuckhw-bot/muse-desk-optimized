@@ -19,6 +19,16 @@ final class InsetMath {
                 - Math.max(0, imeInsetBottom));
     }
 
+    /** Scroll-content bottom padding so the last row can scroll clear
+     *  of the floating capsule nav (which overlays the list): capsule
+     *  height + its bottom gap + the nav/IME extra it rides on +
+     *  breathing room. All values in px, negatives clamped. */
+    static int capsuleClearance(int capsuleHeight, int bottomGap,
+                                int bottomBarExtra, int breathing) {
+        return Math.max(0, capsuleHeight) + Math.max(0, bottomGap)
+                + Math.max(0, bottomBarExtra) + Math.max(0, breathing);
+    }
+
     /** Bottom padding for a bottom-anchored sheet/dialog whose window is
      *  edge-to-edge: its own base padding plus whichever of the nav bar
      *  or the keyboard currently occupies the bottom edge. */

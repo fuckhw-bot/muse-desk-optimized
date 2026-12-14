@@ -6,6 +6,8 @@ import {
   needsLocalBridge,
   resolveLocalHttpProxy,
   closeAllProxyBridges,
+  isLocalProxyBridgeAlive,
+  isTransientAcceptError,
 } from '../electron/proxyBridge.ts';
 
 function listen(server) {
@@ -154,4 +156,42 @@ test('bridge: CONNECT through authed HTTP upstream', async () => {
     closeAllProxyBridges();
     upstream.close();
   }
+});
+
+test('transient accept errors (diehao v0.8.0 proxy_bridge)', () => {
+  for (const code of ['EMFILE', 'ENFILE', 'ECONNABORTED',
+    'ECONNRESET', 'ETIMEDOUT', 'EAGAIN', 'EINTR', 'ENOBUFS',
+    'ENOMEM']) {
+    assert.equal(isTransientAcceptError({ code }), true, code);
+  }
+  assert.equal(isTransientAcceptError({ code: 'EADDRINUSE' }), false);
+  assert.equal(isTransientAcceptError(new Error('x')), false);
+  assert.equal(isTransientAcceptError(null), false);
+});
+
+test('bridge alive flag: LRU-evicted bridge is recreated', async () => {
+  try {
+    const first = 'socks5://127.0.0.1:21001';
+    const local1 = await resolveLocalHttpProxy(first);
+    assert.equal(isLocalProxyBridgeAlive(first), true);
+    // Concurrent resolves share one bridge.
+    const [a, b] = await Promise.all([
+      resolveLocalHttpProxy(first), resolveLocalHttpProxy(first)]);
+    assert.equal(a, local1);
+    assert.equal(b, local1);
+    // Fill past the 48-entry cap: the oldest bridge is evicted
+    // and must report not-alive so callers re-apply proxyRules
+    // instead of pointing at a dead port (quota via dead bridge).
+    for (let i = 0; i < 48; i++) {
+      await resolveLocalHttpProxy(`socks5://127.0.0.1:${21100 + i}`);
+    }
+    assert.equal(isLocalProxyBridgeAlive(first), false);
+    const local2 = await resolveLocalHttpProxy(first);
+    assert.equal(isLocalProxyBridgeAlive(first), true);
+    assert.match(local2, /^http:\/\/127\.0\.0\.1:\d+$/);
+  } finally {
+    closeAllProxyBridges();
+  }
+  assert.equal(
+    isLocalProxyBridgeAlive('socks5://127.0.0.1:21001'), false);
 });

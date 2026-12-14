@@ -41,6 +41,14 @@
   --wf-teal: #0f766e; --wf-teal-soft: #dcf0ec;
   --wf-neutral-badge: #666666; --wf-neutral-soft: #ededed;
   --wf-pinned: #f7f7f7; /* one step darker than white cell */
+  /* Liquid Glass (subtle): only floating surfaces (modals, menus,
+     toast, find bar) -- in-flow panels stay opaque WeChat neutrals.
+     Alpha >=0.86 keeps secondary text AA over any backdrop. */
+  --wf-glass: rgba(255, 255, 255, 0.86);
+  --wf-glass-strong: rgba(247, 247, 247, 0.94);
+  --wf-glass-border: rgba(255, 255, 255, 0.65); /* specular rim */
+  --wf-glass-shadow: 0 18px 44px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.75);
 }
 
 [data-theme='dark'] {
@@ -81,6 +89,11 @@
   --wf-teal: #5ec8bc; --wf-teal-soft: #1e3a36;
   --wf-neutral-badge: #a6a6a6; --wf-neutral-soft: #2c2c2c;
   --wf-pinned: #232323; /* pinned lighter than cell (dark) */
+  --wf-glass: rgba(35, 35, 35, 0.86);
+  --wf-glass-strong: rgba(28, 28, 28, 0.92);
+  --wf-glass-border: rgba(255, 255, 255, 0.14);
+  --wf-glass-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 
 [data-mica='true'] {
@@ -286,3 +299,41 @@ html[data-theme='dark'] .wf-platform-dot { filter:brightness(2.6); }
 button { transition: transform 120ms var(--wf-ease-out), background-color 150ms ease-out, color 150ms ease-out, opacity 150ms ease-out; }
 button:active:not(:disabled) { transform: scale(0.98); }
 @keyframes wfRowEnter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+/* --- Liquid Glass floating panels (叠号 v0.8 pattern, toned down) ---
+   Real backdrop blur is affordable on desktop (static panels, GPU
+   compositor) unlike Android scrolling lists. Blur is modest
+   (16px) and saturate lifts the blue accent through the glass;
+   no animated blur, no refraction gimmicks. */
+.wf-glass {
+  background: var(--wf-glass);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
+  border: 1px solid var(--wf-glass-border);
+  box-shadow: var(--wf-glass-shadow);
+}
+/* Every modal panel already carries .wf-modal-pop and every popover
+   menu .wf-menu-pop; glassing those two classes covers all floating
+   panels without touching component markup. Specificity (0,1,1)
+   beats the Tailwind bg/border/shadow utilities (0,1,0). */
+div.wf-modal-pop, div.wf-menu-pop {
+  background: var(--wf-glass-strong);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
+  border-color: var(--wf-glass-border);
+  box-shadow: var(--wf-glass-shadow);
+}
+div.wf-modal-pop { border-radius: 20px; }
+div.wf-menu-pop { border-radius: 16px; }
+/* No backdrop-filter (older GPU / disabled): opaque page, same layout */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .wf-glass, div.wf-modal-pop, div.wf-menu-pop { background: var(--wf-page); }
+}
+/* Reduced transparency: solid panels, no blur (accessibility) */
+@media (prefers-reduced-transparency: reduce) {
+  .wf-glass, div.wf-modal-pop, div.wf-menu-pop {
+    background: var(--wf-page);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
