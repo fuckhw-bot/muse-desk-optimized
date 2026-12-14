@@ -11,13 +11,20 @@ GitHub Releases updates with SHA-256 verification). No source code from that
 project was copied; implementations here are original. See docs/COMPARISON.md
 for the adopt/defer analysis.
 
-The 1.9.1 native quota fetch and Hark cookie-import guidance were
-likewise informed by that project's public behaviour (capture
-cookies in the user's real browser instead of WebView Google login;
-protocol HTTP clients use the Cookie header directly; Hark
-/api/auth/get-session + /api/billing/summary; Muse
-fetchSubscriptionAction server action). Clean-room reimplementation:
-no source code was copied; all implementations here are original.
+The native quota protocol (Muse /api/auth/check +
+fetchSubscriptionAction server action incl. its action-id
+discovery algorithm, Hark /api/auth/get-session +
+/api/billing/summary meters parsing, cookie assembly, trigger /
+cache semantics) and the per-account proxy bridge design
+(local HTTP bridge for http+auth/https/socks5(h) upstreams,
+fail-closed) are adapted/ported from that project's
+src-tauri/src/protocol_muse.rs, protocol_hark.rs,
+protocol_client.rs, proxy_bridge.rs, providers.rs and
+session_manager.rs, used under the Apache License 2.0 with
+attribution here; the TypeScript/Java implementations are
+rewritten for Electron/Android and modified (stricter auth
+verdicts, verified-only action-id caching, 403 fall-through for
+Muse, label formatting).
 
 Warm-pool/background-quiet, quota-detail and in-page quota network-hook
 (capture percentUsed/quotaStatus from the page's own responses, cache in

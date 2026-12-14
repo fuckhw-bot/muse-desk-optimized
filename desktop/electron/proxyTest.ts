@@ -1,5 +1,7 @@
 import { session } from 'electron';
 import type { ProxyTestResult } from '../src/types';
+import { normalizeProxyRules } from '../src/lib/proxyRules';
+import { resolveLocalHttpProxy } from './proxyBridge';
 
 let proxyTestQueue: Promise<unknown> = Promise.resolve();
 
@@ -18,7 +20,20 @@ async function testProxyInner(proxyUrl: string): Promise<ProxyTestResult> {
   try {
     const trimmed = proxyUrl.trim();
     if (trimmed) {
-      await ses.setProxy({ proxyRules: trimmed });
+      // Same normalisation + local bridge as account sessions
+      // (auth/socks5/https proxies); unsupported = explicit error,
+      // never a silent direct test reporting the local IP as exit.
+      const normalized = normalizeProxyRules(trimmed);
+      if (!normalized) {
+        return { ok: false, error: '代理地址格式不支持' };
+      }
+      let rules = normalized.rules;
+      if (normalized.needsBridge) {
+        const bridge = (await resolveLocalHttpProxy(trimmed))
+          .replace(/^https?:\/\//, '');
+        rules = `http=${bridge};https=${bridge}`;
+      }
+      await ses.setProxy({ proxyRules: rules });
     } else {
       await ses.setProxy({ mode: 'system' });
     }

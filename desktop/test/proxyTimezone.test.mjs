@@ -10,7 +10,15 @@ import {
 test('proxy rules normalisation incl. embedded auth extraction', () => {
   assert.deepEqual(normalizeProxyRules('http://127.0.0.1:7890'),
     { rules: 'http=127.0.0.1:7890;https=127.0.0.1:7890',
-      username: undefined, password: undefined });
+      username: undefined, password: undefined,
+      scheme: 'http', needsBridge: false });
+  // diehao needs_local_bridge: http+auth / https / socks5(h).
+  assert.equal(
+    normalizeProxyRules('http://u:p@127.0.0.1:7890').needsBridge, true);
+  assert.equal(
+    normalizeProxyRules('https://127.0.0.1:8443').needsBridge, true);
+  assert.equal(
+    normalizeProxyRules('socks5://127.0.0.1:1080').needsBridge, true);
   assert.deepEqual(normalizeProxyRules('127.0.0.1:7890').rules,
     'http=127.0.0.1:7890;https=127.0.0.1:7890');
   const socks = normalizeProxyRules('socks5://user:p%40ss@proxy.example:1080');

@@ -123,6 +123,21 @@ export function alignClientHintHeaders(
   );
   if (markerKey) {
     delete out[markerKey];
+    // Native quota must hit the wire exactly like 叠号's reqwest
+    // client: explicit headers + UA only. Chromium's net stack
+    // auto-adds Accept-Language (session languages), extra client
+    // hints and Priority — strip them, and pin Accept-Encoding to
+    // reqwest's gzip, deflate.
+    for (const key of Object.keys(out)) {
+      const lower = key.toLowerCase();
+      if (lower === 'accept-language' || lower === 'priority'
+          || lower.startsWith('sec-ch-ua-')
+          && lower !== 'sec-ch-ua-mobile'
+          && lower !== 'sec-ch-ua-platform') {
+        delete out[key];
+      }
+    }
+    out['Accept-Encoding'] = 'gzip, deflate';
     return out;
   }
   const version = chromeVersionFromUa(cleanUa);

@@ -446,3 +446,87 @@ test('muse 403 does not veto: auth/check and action fall through', async () => {
   assert.match(res2.label, /剩余 60%/);
   assert.notEqual(res2.unauthenticated, true);
 });
+
+test('diehao action id: original 220-window algorithm, 32-char id', () => {
+  const shortId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'; // 32 hex
+  const chunk = `createServerReference("${shortId}",callServer);`
+    + 'export{fetchSubscriptionAction}';
+  assert.equal(extractFetchSubscriptionActionId([chunk]), shortId);
+});
+
+test('chunk extraction: RSC-escaped paths', () => {
+  const html = String.raw`{"chunks":["\/_next\/static\/chunks\/a.js",`
+    + String.raw`"\u002f_next\u002fstatic\u002fchunks\u002fb.js"]}`;
+  assert.deepEqual(extractNextStaticChunks(html, 'https://muse.ai'), [
+    'https://muse.ai/_next/static/chunks/a.js',
+    'https://muse.ai/_next/static/chunks/b.js',
+  ]);
+  // .js.map is not a chunk.
+  assert.deepEqual(extractNextStaticChunks(
+    '<script src="/_next/static/chunks/a.js.map"></script>',
+    'https://muse.ai'), []);
+});
+
+test('muse RSC: subscription-layer row label + footer, no percent', () => {
+  const label = parseMuseSubscriptionRsc(
+    '1:{"subscription":{"usageRowValueLabel":"剩余 12 次",'
+    + '"statusSubtitle":"周五重置","usage":{"state":"ACTIVE"}}}');
+  assert.match(label, /剩余 12 次/);
+  const pct = parseMuseSubscriptionRsc(
+    '1:{"subscription":{"statusSubtitle":"约 3 天后重置",'
+    + '"usage":{"percentUsed":40}}}');
+  assert.match(pct, /剩余 60%/);
+  assert.match(pct, /约 3 天后重置/);
+  // Unrelated flight line percentUsed is not quota (narrowed fallback).
+  assert.equal(parseMuseSubscriptionRsc(
+    '1:{"other":{"percentUsed":99}}'), null);
+});
+
+test('hark meters.harkTokens shape (diehao primary)', () => {
+  const label = parseHarkBillingSummary(JSON.stringify({
+    plan: { name: 'Hark Pro' },
+    meters: { harkTokens: {
+      dailyUsed: 25, dailyLimit: 100, poolUsed: 100, poolLimit: 1000,
+      dailyResetsAt: '2026-12-14T00:00:00Z',
+    } },
+  }));
+  assert.match(label, /^今日剩余 75%（已用 25\/100）/);
+  assert.match(label, /额度池剩余 90%/);
+  // Fallback remaining/total shape.
+  assert.match(parseHarkBillingSummary(JSON.stringify({
+    usage: { remaining: 30, total: 100 },
+  })), /剩余 30%（已用 70\/100）/);
+  assert.equal(parseHarkBillingSummary('{"usage":{"remaining":7}}'),
+    '剩余 7');
+});
+
+test('muse 403 auth/action falls through to discovery (not 未登录)', async () => {
+  invalidateDiscoveredActionId();
+  const rsc = '1:{"subscription":{"usage":{"percentUsed":10}}}';
+  let posts = 0;
+  const fetchFn = async (url, init = {}) => {
+    if (url.endsWith('/api/auth/check')) {
+      return { status: 403, text: async () => '' };
+    }
+    if (init.method === 'POST') {
+      posts += 1;
+      // First (default) id 403s as stale; discovered id works.
+      return posts === 1
+        ? { status: 403, text: async () => '' }
+        : { status: 200, text: async () => rsc };
+    }
+    if (url.endsWith('.js')) {
+      return { status: 200, text: async () =>
+        `createServerReference("${ACTION_ID}",callServer);`
+        + 'export{fetchSubscriptionAction}' };
+    }
+    return { status: 200, text: async () =>
+      '<script src="/_next/static/chunks/a.js"></script>' };
+  };
+  const res = await fetchNativeQuota({
+    platform: 'muse', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+  });
+  assert.match(res.label, /剩余 90%/);
+  assert.equal(res.unauthenticated, undefined);
+  invalidateDiscoveredActionId();
+});

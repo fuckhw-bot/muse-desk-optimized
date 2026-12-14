@@ -165,6 +165,35 @@ if os.path.isdir(java_root):
         for ref in re.findall(r"(?<!android\.)R\.drawable\.([a-z0-9_]+)", src):
             if ref not in have:
                 bad.append(f"MISSING drawable R.drawable.{ref} referenced in {jf}")
+    # Bundled platform icons: every PLATFORM_IDS entry needs a real
+    # assets/platform-icons/<id>.png. The add-account grid used to
+    # fetch favicons at runtime and showed blank gray tiles for
+    # ChatGPT/Gemini/Grok/DeepSeek/豆包/通义千问/文心一言 when the
+    # fetch failed; a missing/blank bundled asset reopens that bug.
+    import struct as _struct
+    _main = os.path.join(java_root, "cc", "musedesk", "android",
+                         "MainActivity.java")
+    _assets = os.path.join(os.path.dirname(os.path.abspath(d)), "..",
+                           "assets", "platform-icons")
+    if os.path.isfile(_main):
+        _src = open(_main, encoding="utf-8", errors="ignore").read()
+        _m = re.search(r"PLATFORM_IDS\s*=\s*\{([^}]*)\}", _src)
+        _ids = re.findall(r'"([a-z0-9]+)"', _m.group(1)) if _m else []
+        if not _ids:
+            bad.append("PLATFORM_IDS not found in MainActivity.java")
+        for _pid in _ids:
+            _p = os.path.join(_assets, _pid + ".png")
+            if not os.path.isfile(_p):
+                bad.append(f"MISSING bundled platform icon: {_p}")
+                continue
+            _data = open(_p, "rb").read()
+            if len(_data) < 300 or _data[:8] != b"\x89PNG\r\n\x1a\n":
+                bad.append(f"BLANK/invalid platform icon: {_p} "
+                           f"({len(_data)} bytes)")
+                continue
+            _w, _h = _struct.unpack(">II", _data[16:24])
+            if _w < 96 or _h < 96:
+                bad.append(f"TOO SMALL platform icon: {_p} ({_w}x{_h})")
 if bad:
     print("icon check FAILED:")
     print("\n".join(sorted(set(bad))))

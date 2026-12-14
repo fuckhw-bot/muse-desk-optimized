@@ -1,11 +1,26 @@
 package cc.musedesk.android;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -47,9 +62,13 @@ final class NativeQuota {
 
     static final class Result {
         String label = "";
-        final List<String> endpoints = new ArrayList<>();
+        final List<String> endpoints =
+                Collections.synchronizedList(new ArrayList<>());
         boolean actionFound;
         boolean unauthenticated;
+        /** Configured proxy unusable: caller must NOT fall back to a
+         *  direct page probe (fail-closed, 叠号 proxy_bridge). */
+        boolean proxyFailed;
         String detail = "";
         int okCount;
         int actionStatus;
@@ -173,6 +192,60 @@ final class NativeQuota {
         return sb.toString();
     }
 
+    /**
+     * 叠号 providers.rs allowed_hosts (cookie_hosts): the mobile
+     * protocol cookie header exports cookies for ALL of these hosts
+     * (session_manager read_protocol_cookie_header_for_key, mobile:
+     * export_profile_cookies(cookie_hosts, collect_provider_cookie_urls)
+     * then name=value join, no domain filter, no name dedupe).
+     */
+    static String[] cookieHosts(String platform) {
+        if ("hark".equals(platform)) {
+            return new String[]{"app.hark.com", "hark.com",
+                    "appleid.apple.com", "idmsa.apple.com"};
+        }
+        return new String[]{"muse.ai", "metaaivm.com", "meta.com",
+                "meta.ai", "metaaiusercontent.com",
+                "ecto1usercontent.com", "meta-agents-apps.workers.dev",
+                "facebook.com", "fbsbx.com", "fbcdn.net",
+                "instagram.com", "cdninstagram.com", "fb.com",
+                "appleid.apple.com", "idmsa.apple.com"};
+    }
+
+    /**
+     * 叠号-mobile cookie join: duplicate names KEPT (export order),
+     * empty values kept, only empty/invalid names dropped. Exact
+     * duplicate name=value pairs are dropped once: CookieManager
+     * returns a domain cookie for every queried subdomain, while
+     * 叠号's export returns each stored cookie once — identical
+     * pairs carry no extra signal. Same name, different value
+     * (deep-path vs root session) both go out, entry host first.
+     */
+    static String mergeCookieHeadersAll(String... headers) {
+        StringBuilder sb = new StringBuilder();
+        Set<String> seen = new HashSet<>();
+        if (headers != null) {
+            for (String header : headers) {
+                if (header == null) continue;
+                for (String pair : header.split(";")) {
+                    int eq = pair.indexOf('=');
+                    if (eq <= 0) continue;
+                    String name = pair.substring(0, eq).trim();
+                    String value = pair.substring(eq + 1).trim();
+                    if (name.isEmpty()
+                            || name.matches(".*[\\s;=].*")
+                            || value.indexOf('\n') >= 0
+                            || value.indexOf('\r') >= 0) continue;
+                    String kv = name + "=" + value;
+                    if (!seen.add(kv)) continue;
+                    if (sb.length() > 0) sb.append("; ");
+                    sb.append(kv);
+                }
+            }
+        }
+        return sb.toString();
+    }
+
     /** Cookie NAMES only (diagnostics copy must never carry values). */
     static List<String> cookieNames(String header) {
         List<String> out = new ArrayList<>();
@@ -198,7 +271,8 @@ final class NativeQuota {
     // ------------------------------------------------------------ Muse RSC
 
     private static final Pattern CHUNK_RE = Pattern.compile(
-            "/_next/static/[^\\s\"'<>\\\\]+\\.js(?:\\?[^\\s\"'<>\\\\]*)?");
+            "/_next/static/[^\\s\"'<>\\\\]+?\\.js(?![\\w.-])"
+                    + "(?:\\?[^\\s\"'<>\\\\]*)?");
     private static final Pattern ACTION_ID_RE =
             Pattern.compile("^[a-f0-9]{40,64}$", Pattern.CASE_INSENSITIVE);
     private static final Pattern CREATE_REF_RE = Pattern.compile(
@@ -212,7 +286,12 @@ final class NativeQuota {
             String html, String baseUrl, int limit) {
         List<String> out = new ArrayList<>();
         if (html == null) return out;
-        Matcher m = CHUNK_RE.matcher(html);
+        // RSC-escaped chunk paths (\/_next\/static\/ or
+        // \u002f_next\u002fstatic\u002f) unescaped first, chunk
+        // extraction only — same as desktop.
+        String unescaped = html.replace("\\/", "/")
+                .replaceAll("(?i)\\\\u002f", "/");
+        Matcher m = CHUNK_RE.matcher(unescaped);
         while (m.find() && out.size() < limit) {
             String abs;
             try {
@@ -371,14 +450,18 @@ final class NativeQuota {
                 : jsonObjectBody(text, "usage");
         if (usage == null) return "";
         String topupScope = subscription != null ? subscription : usage;
-        return parsePercentScope(usage, topupScope);
+        return parsePercentScope(usage, topupScope, subscription);
     }
 
     private static final Pattern USAGE_VALUE_LABEL_RE = Pattern.compile(
             "\"(?:usageRowValueLabel|usage_row_value_label)\""
                     + "\\s*:\\s*\"([^\"]{1,60})\"", Pattern.CASE_INSENSITIVE);
     private static final Pattern USAGE_STATE_RE = Pattern.compile(
-            "\"state\"\\s*:\\s*\"(UNLIMITED|ACTIVE)\"",
+            "\"state\"\\s*:\\s*\"(UNLIMITED|ACTIVE|DEPLETED|LOW)\"",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern STATUS_SUBTITLE_RE = Pattern.compile(
+            "\"(?:statusSubtitle|status_subtitle|usageRowFooter"
+                    + "|usage_row_footer)\"\\s*:\\s*\"([^\"]{1,60})\"",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern QUOTA_STATUS_RE = Pattern.compile(
             "\"(?:quotaStatus|quota_status)\"\\s*:\\s*\"(DEPLETED|LOW|NORMAL)\"",
@@ -391,15 +474,30 @@ final class NativeQuota {
             Pattern.CASE_INSENSITIVE);
 
     private static String parsePercentScope(String text,
-                                            String topupScope) {
+                                            String topupScope,
+                                            String subscription) {
+        // 叠号 map_muse_subscription_value reads usageRowValueLabel /
+        // statusSubtitle / usageRowFooter on the SUBSCRIPTION layer;
+        // searching only the usage scope missed label-only payloads.
+        String labelScope = subscription != null ? subscription : text;
         // 叠号 map_muse_subscription_value: a usage object can carry
         // no percentUsed at all (UNLIMITED / DEPLETED / label-only);
         // our parser returned "" for those, i.e. “额度未知” forever.
         Matcher valueLabel = USAGE_VALUE_LABEL_RE.matcher(text);
         String rowValue = valueLabel.find() ? valueLabel.group(1).trim() : "";
+        if (rowValue.isEmpty() && subscription != null) {
+            Matcher subLabel = USAGE_VALUE_LABEL_RE.matcher(labelScope);
+            // First subscription-scope match may be the usage one
+            // already checked; any non-empty value is the row label.
+            if (subLabel.find()) rowValue = subLabel.group(1).trim();
+        }
+        Matcher subtitleM = STATUS_SUBTITLE_RE.matcher(labelScope);
+        String subtitle = subtitleM.find()
+                ? subtitleM.group(1).trim() : "";
         Matcher state = USAGE_STATE_RE.matcher(text);
-        boolean unlimited = state.find()
-                && "UNLIMITED".equalsIgnoreCase(state.group(1));
+        String stateValue = state.find()
+                ? state.group(1).toUpperCase(Locale.ROOT) : "";
+        boolean unlimited = "UNLIMITED".equals(stateValue);
         Matcher status = QUOTA_STATUS_RE.matcher(text);
         String quotaStatus = status.find()
                 ? status.group(1).toUpperCase(Locale.ROOT) : "";
@@ -416,13 +514,19 @@ final class NativeQuota {
             // Numeric topupBalance/topupTotal (叠号 shape): no label.
             Matcher bal = TOPUP_BALANCE_RE.matcher(topupScope);
             Matcher tot = TOPUP_TOTAL_RE.matcher(topupScope);
-            if (bal.find() && tot.find()) {
+            boolean hasBal = bal.find();
+            boolean hasTot = tot.find();
+            if (hasBal) {
                 try {
                     double b = Double.parseDouble(bal.group(1));
-                    double total = Double.parseDouble(tot.group(1));
-                    if (total > 0) {
-                        topup = "剩余 " + fmtNum(b) + "/" + fmtNum(total);
-                    }
+                    double total = hasTot
+                            ? Double.parseDouble(tot.group(1)) : 0;
+                    // Balance without total is still a reading
+                    // (desktop parity).
+                    topup = total > 0
+                            ? "剩余 " + fmtNum(Math.max(0, b)) + "/"
+                                    + fmtNum(total)
+                            : "剩余 " + fmtNum(Math.max(0, b));
                 } catch (Exception ignored) { }
             }
         }
@@ -448,9 +552,10 @@ final class NativeQuota {
             StringBuilder sb = new StringBuilder("剩余 ").append(left)
                     .append("%（已用 ").append(Math.round(used)).append("%）");
             Matcher r = RESET_RE.matcher(text);
-            if (r.find()) {
-                String reset = fmtReset(r.group(1).trim());
-                if (!reset.isEmpty()) sb.append(" · ").append(reset);
+            String reset = r.find() ? fmtReset(r.group(1).trim()) : "";
+            if (!reset.isEmpty()) sb.append(" · ").append(reset);
+            else if (!subtitle.isEmpty() && subtitle.length() <= 40) {
+                sb.append(" · ").append(subtitle);
             }
             if (topup != null && !topup.trim().isEmpty()) {
                 sb.append(" · 附加 ").append(topup.trim());
@@ -469,12 +574,14 @@ final class NativeQuota {
             }
             return trimLabel(sb.toString(), 72);
         }
-        if ("DEPLETED".equals(quotaStatus)) return "已用尽";
-        if ("LOW".equals(quotaStatus)) return "额度偏低";
+        if ("DEPLETED".equals(quotaStatus)
+                || "DEPLETED".equals(stateValue)) return "已用尽";
+        if ("LOW".equals(quotaStatus)
+                || "LOW".equals(stateValue)) return "额度偏低";
         // 叠号 map_muse_subscription_value: a usage object with a
         // state but no percent/label still means quota is fine;
         // returning "" here showed 额度未知 for healthy accounts.
-        if (state.reset().find()) return "额度充足";
+        if (!stateValue.isEmpty()) return "额度充足";
         return topup != null && !topup.trim().isEmpty()
                 ? trimLabel("附加额度 " + topup.trim(), 64) : "";
     }
@@ -576,10 +683,38 @@ final class NativeQuota {
         Window daily = harkWindow(text, "daily", "今日");
         Window pool = harkWindow(text, "pool", "额度池");
         if (daily == null && pool == null) {
-            // Envelope {data:{…}} etc.: the regex/object scan above
-            // already sees through one envelope level for nested
-            // daily/pool objects; flat fields inside an envelope are
-            // found by jsonNumber too. Nothing explicit -> no label.
+            // 叠号 fallback shape: usage/billing/credits/subscription
+            // node (or root) with remaining/total/used counters.
+            String node = "";
+            for (String k : new String[]{"usage", "billing",
+                    "credits", "subscription"}) {
+                node = jsonObject(text, k);
+                if (!node.isEmpty()) break;
+            }
+            if (node.isEmpty()) node = text;
+            Double rem = jsonNumber(node, "remaining",
+                    "remaining_credits", "remainingCredits",
+                    "credits_remaining", "creditsRemaining", "balance",
+                    "creditBalance", "left");
+            Double tot = jsonNumber(node, "total", "limit",
+                    "total_credits", "totalCredits", "max", "allowance");
+            Double usedN = jsonNumber(node, "used", "used_credits",
+                    "usedCredits", "consumed");
+            if (tot != null && tot > 0 && (usedN != null || rem != null)) {
+                double used = Math.max(0, usedN != null ? usedN
+                        : Math.max(0, tot - (rem == null ? 0 : rem)));
+                long leftPct = Math.max(0, Math.min(100,
+                        Math.round((1 - used / tot) * 100)));
+                StringBuilder sb = new StringBuilder("剩余 ")
+                        .append(leftPct).append("%（已用 ")
+                        .append(fmtNum(used)).append('/')
+                        .append(fmtNum(tot)).append('）');
+                String reset = fmtReset(jsonString(node,
+                        "resets_at", "resetsAt"));
+                if (!reset.isEmpty()) sb.append(" · ").append(reset);
+                return trimLabel(sb.toString(), 80);
+            }
+            if (rem != null) return "剩余 " + Math.round(rem);
             return "";
         }
         List<Window> windows = new ArrayList<>();
@@ -729,7 +864,452 @@ final class NativeQuota {
         int status;
         String text = "";
         String finalUrl = "";
+        String location = "";
     }
+
+    // ------------------------------------------ per-account proxy
+    //
+    // 叠号 model: the protocol client ALWAYS goes through the
+    // account's effective proxy (proxy_bridge.rs bridges
+    // http+auth/https/socks5(h) to a local HTTP proxy; failure is
+    // fail-closed, never direct). Android HttpURLConnection cannot
+    // do SOCKS5 auth / https proxies / per-request proxy auth
+    // (Authenticator is process-wide and would cross accounts), so
+    // proxied requests use a hand-rolled tunnel transport:
+    // CONNECT (http/https proxy, Basic auth) or SOCKS5/SOCKS4(a)
+    // handshake with domain target (remote DNS), then TLS to the
+    // origin with SNI + hostname verification, then HTTP/1.1.
+    // {rand}/{RAND} expands per connection (rotating proxies).
+
+    static final class ProxyConfig {
+        String scheme;
+        String host;
+        int port;
+        String username;
+        String password;
+        String raw;
+    }
+
+    /** Parse a proxy URL; null when unsupported/unparseable. */
+    static ProxyConfig parseProxy(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return null;
+        String withScheme = trimmed.matches(
+                "(?i)^[a-z][a-z0-9+.-]*://.*")
+                ? trimmed : "http://" + trimmed;
+        try {
+            // URI, not URL: java.net.URL rejects socks* schemes.
+            java.net.URI u = new java.net.URI(
+                    withScheme.replace("{rand}", "rand")
+                            .replace("{RAND}", "rand"));
+            String scheme = u.getScheme() == null ? ""
+                    : u.getScheme().toLowerCase(Locale.ROOT);
+            if ("socks".equals(scheme)) scheme = "socks5";
+            if (!scheme.equals("http") && !scheme.equals("https")
+                    && !scheme.equals("socks5")
+                    && !scheme.equals("socks5h")
+                    && !scheme.equals("socks4")) return null;
+            if (u.getHost() == null || u.getHost().isEmpty()) return null;
+            ProxyConfig c = new ProxyConfig();
+            c.scheme = scheme;
+            c.host = u.getHost();
+            c.port = u.getPort() > 0 ? u.getPort()
+                    : "https".equals(scheme) ? 443
+                    : scheme.startsWith("socks") ? 1080 : 8080;
+            String ui = u.getRawUserInfo();
+            if (ui != null && !ui.isEmpty()) {
+                int colon = ui.indexOf(':');
+                c.username = URLDecoder.decode(
+                        colon >= 0 ? ui.substring(0, colon) : ui,
+                        "UTF-8");
+                c.password = colon >= 0 ? URLDecoder.decode(
+                        ui.substring(colon + 1), "UTF-8") : null;
+            }
+            c.raw = trimmed;
+            return c;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static ProxyConfig expandRandProxy(ProxyConfig base) {
+        if (base == null || base.raw == null
+                || !(base.raw.contains("{rand}")
+                        || base.raw.contains("{RAND}"))) {
+            return base;
+        }
+        String rand = java.util.UUID.randomUUID().toString()
+                .replace("-", "").substring(0, 8);
+        ProxyConfig c = parseProxy(base.raw
+                .replace("{rand}", rand).replace("{RAND}", rand));
+        return c != null ? c : base;
+    }
+
+    private static String basicAuth(ProxyConfig p) {
+        if (p.username == null && p.password == null) return null;
+        String token = (p.username == null ? "" : p.username) + ":"
+                + (p.password == null ? "" : p.password);
+        return "Basic " + java.util.Base64.getEncoder().encodeToString(
+                token.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static Socket connectTcp(String host, int port)
+            throws Exception {
+        Socket sock = new Socket();
+        sock.connect(new InetSocketAddress(host, port), 10_000);
+        sock.setSoTimeout(15_000);
+        sock.setTcpNoDelay(true);
+        return sock;
+    }
+
+    private static Socket wrapTls(Socket sock, String host)
+            throws Exception {
+        SSLSocketFactory factory =
+                (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocket secure = (SSLSocket) factory.createSocket(
+                sock, host, sock.getPort(), true);
+        SSLParameters params = secure.getSSLParameters();
+        params.setEndpointIdentificationAlgorithm("HTTPS");
+        try {
+            params.setServerNames(java.util.Collections.singletonList(
+                    new SNIHostName(host)));
+        } catch (Exception ignored) { }
+        secure.setSSLParameters(params);
+        secure.setSoTimeout(15_000);
+        secure.startHandshake();
+        return secure;
+    }
+
+    private static byte[] readExact(Socket sock, int n)
+            throws Exception {
+        byte[] buf = new byte[n];
+        int off = 0;
+        InputStream in = sock.getInputStream();
+        while (off < n) {
+            int r = in.read(buf, off, n - off);
+            if (r < 0) throw new Exception("代理连接提前关闭");
+            off += r;
+        }
+        return buf;
+    }
+
+    private static void socks5Connect(Socket sock, ProxyConfig p,
+                                      String host, int port)
+            throws Exception {
+        OutputStream out = sock.getOutputStream();
+        boolean hasAuth = p.username != null || p.password != null;
+        out.write(hasAuth ? new byte[]{5, 2, 0, 2}
+                : new byte[]{5, 1, 0});
+        out.flush();
+        byte[] method = readExact(sock, 2);
+        if (method[0] != 5) throw new Exception("SOCKS5 协议版本不匹配");
+        if (method[1] == 2) {
+            if (!hasAuth) {
+                throw new Exception("SOCKS5 代理需要认证");
+            }
+            byte[] user = (p.username == null ? "" : p.username)
+                    .getBytes(StandardCharsets.UTF_8);
+            byte[] pass = (p.password == null ? "" : p.password)
+                    .getBytes(StandardCharsets.UTF_8);
+            if (user.length > 255 || pass.length > 255) {
+                throw new Exception("SOCKS5 用户名或密码过长");
+            }
+            ByteArrayOutputStream auth = new ByteArrayOutputStream();
+            auth.write(1); auth.write(user.length); auth.write(user);
+            auth.write(pass.length); auth.write(pass);
+            out.write(auth.toByteArray());
+            out.flush();
+            byte[] resp = readExact(sock, 2);
+            if (resp[1] != 0) throw new Exception("SOCKS5 用户名或密码错误");
+        } else if (method[1] == (byte) 0xff) {
+            throw new Exception("SOCKS5 服务端拒绝了所有认证方式");
+        } else if (method[1] != 0) {
+            throw new Exception("不支持的 SOCKS5 认证方式");
+        }
+        ByteArrayOutputStream req = new ByteArrayOutputStream();
+        req.write(5); req.write(1); req.write(0);
+        InetAddress ip = parseIpLiteral(host);
+        if (ip != null) {
+            byte[] addr = ip.getAddress();
+            req.write(addr.length == 4 ? 1 : 4);
+            req.write(addr);
+        } else {
+            byte[] h = host.getBytes(StandardCharsets.UTF_8);
+            if (h.length == 0 || h.length > 255) {
+                throw new Exception("目标域名长度无效");
+            }
+            req.write(3); req.write(h.length); req.write(h);
+        }
+        req.write((port >> 8) & 0xff); req.write(port & 0xff);
+        out.write(req.toByteArray());
+        out.flush();
+        byte[] head = readExact(sock, 4);
+        if (head[0] != 5 || head[1] != 0) {
+            throw new Exception("SOCKS5 CONNECT 失败，状态码: "
+                    + (head[1] & 0xff));
+        }
+        if (head[3] == 1) readExact(sock, 6);
+        else if (head[3] == 3) {
+            int len = readExact(sock, 1)[0] & 0xff;
+            readExact(sock, len + 2);
+        } else if (head[3] == 4) readExact(sock, 18);
+        else throw new Exception("SOCKS5 返回未知地址类型");
+    }
+
+    private static InetAddress parseIpLiteral(String host) {
+        if (host.matches("\\d+\\.\\d+\\.\\d+\\.\\d+")
+                || host.contains(":")) {
+            try {
+                return InetAddress.getByName(host);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static void socks4Connect(Socket sock, ProxyConfig p,
+                                      String host, int port)
+            throws Exception {
+        OutputStream out = sock.getOutputStream();
+        InetAddress ip = parseIpLiteral(host);
+        ByteArrayOutputStream req = new ByteArrayOutputStream();
+        req.write(4); req.write(1);
+        req.write((port >> 8) & 0xff); req.write(port & 0xff);
+        if (ip != null && ip.getAddress().length == 4) {
+            req.write(ip.getAddress());
+        } else {
+            req.write(new byte[]{0, 0, 0, 1}); // SOCKS4a marker
+        }
+        req.write((p.username == null ? "" : p.username)
+                .getBytes(StandardCharsets.UTF_8));
+        req.write(0);
+        if (ip == null) {
+            req.write(host.getBytes(StandardCharsets.UTF_8));
+            req.write(0);
+        }
+        out.write(req.toByteArray());
+        out.flush();
+        byte[] resp = readExact(sock, 8);
+        if (resp[1] != 90) {
+            throw new Exception("SOCKS4 CONNECT 失败，状态码: "
+                    + (resp[1] & 0xff));
+        }
+    }
+
+    /** Read an HTTP head (status/headers) from a tunnel socket. */
+    private static String readHttpHead(Socket sock) throws Exception {
+        InputStream in = sock.getInputStream();
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int matched = 0;
+        byte[] end = {'\r', '\n', '\r', '\n'};
+        while (buf.size() < 32 * 1024) {
+            int b = in.read();
+            if (b < 0) throw new Exception("代理连接提前关闭");
+            buf.write(b);
+            matched = b == end[matched] ? matched + 1
+                    : b == '\r' ? 1 : 0;
+            if (matched == 4) {
+                return buf.toString("ISO-8859-1");
+            }
+        }
+        throw new Exception("HTTP 响应头过大");
+    }
+
+    /**
+     * One proxied HTTP request (no redirect following; the caller
+     * loop handles redirects so Cookie stripping still applies).
+     * Throws on any proxy failure — never falls back to direct.
+     */
+    private static Response proxiedOnce(ProxyConfig base, String url,
+                                        String method, String cookie,
+                                        String ua,
+                                        Map<String, String> headers,
+                                        String body) throws Exception {
+        ProxyConfig p = expandRandProxy(base);
+        URL u = new URL(url);
+        boolean targetTls = "https".equalsIgnoreCase(u.getProtocol());
+        String host = u.getHost();
+        int port = u.getPort() > 0 ? u.getPort() : targetTls ? 443 : 80;
+        Socket sock = connectTcp(p.host, p.port);
+        try {
+            boolean httpProxy = "http".equals(p.scheme)
+                    || "https".equals(p.scheme);
+            if ("https".equals(p.scheme)) sock = wrapTls(sock, p.host);
+            String path = u.getPath() == null || u.getPath().isEmpty()
+                    ? "/" : u.getPath();
+            if (u.getQuery() != null) path += "?" + u.getQuery();
+            String requestTarget = path;
+            if (httpProxy && !targetTls) {
+                // Absolute-form to the proxy (叠号 bridge plain HTTP).
+                requestTarget = url;
+            } else if (httpProxy) {
+                String authority = host.contains(":")
+                        ? "[" + host + "]:" + port : host + ":" + port;
+                StringBuilder req = new StringBuilder()
+                        .append("CONNECT ").append(authority)
+                        .append(" HTTP/1.1\r\nHost: ").append(authority)
+                        .append("\r\n");
+                String auth = basicAuth(p);
+                if (auth != null) {
+                    req.append("Proxy-Authorization: ").append(auth)
+                            .append("\r\n");
+                }
+                req.append("\r\n");
+                sock.getOutputStream().write(
+                        req.toString().getBytes(StandardCharsets.UTF_8));
+                sock.getOutputStream().flush();
+                String head = readHttpHead(sock);
+                int code = parseStatusLine(head);
+                if (code < 200 || code >= 300) {
+                    throw new Exception("上游 HTTP 代理拒绝 CONNECT: "
+                            + head.split("\r\n")[0]);
+                }
+                sock = wrapTls(sock, host);
+            } else if ("socks4".equals(p.scheme)) {
+                socks4Connect(sock, p, host, port);
+                if (targetTls) sock = wrapTls(sock, host);
+            } else {
+                socks5Connect(sock, p, host, port);
+                if (targetTls) sock = wrapTls(sock, host);
+            }
+            // Origin request over the tunnel / to the proxy.
+            StringBuilder req = new StringBuilder();
+            req.append(method).append(' ').append(requestTarget)
+                    .append(" HTTP/1.1\r\n");
+            req.append("Host: ").append(host.contains(":")
+                    ? "[" + host + "]" : host);
+            if ((targetTls && port != 443) || (!targetTls && port != 80)) {
+                req.append(':').append(port);
+            }
+            req.append("\r\n");
+            if (ua != null && !ua.isEmpty()) {
+                req.append("User-Agent: ").append(ua).append("\r\n");
+            }
+            if (cookie != null && !cookie.isEmpty()) {
+                req.append("Cookie: ").append(cookie).append("\r\n");
+            }
+            if (headers != null) {
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    req.append(e.getKey()).append(": ")
+                            .append(e.getValue()).append("\r\n");
+                }
+            }
+            if (httpProxy && !targetTls) {
+                String auth = basicAuth(p);
+                if (auth != null) {
+                    req.append("Proxy-Authorization: ").append(auth)
+                            .append("\r\n");
+                }
+            }
+            req.append("Accept-Encoding: gzip, deflate\r\n");
+            byte[] bodyBytes = body == null ? null
+                    : body.getBytes(StandardCharsets.UTF_8);
+            if (bodyBytes != null) {
+                req.append("Content-Length: ").append(bodyBytes.length)
+                        .append("\r\n");
+            }
+            req.append("Connection: close\r\n\r\n");
+            OutputStream out = sock.getOutputStream();
+            out.write(req.toString().getBytes(StandardCharsets.UTF_8));
+            if (bodyBytes != null) out.write(bodyBytes);
+            out.flush();
+            return readHttpResponse(sock);
+        } finally {
+            try { sock.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static int parseStatusLine(String head) {
+        String[] parts = head.split("\r\n")[0].split(" ");
+        if (parts.length < 2) return 0;
+        try {
+            return Integer.parseInt(parts[1]);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static Response readHttpResponse(Socket sock)
+            throws Exception {
+        String head = readHttpHead(sock);
+        Response r = new Response();
+        r.status = parseStatusLine(head);
+        Map<String, String> headers = new LinkedHashMap<>();
+        for (String line : head.split("\r\n")) {
+            int colon = line.indexOf(':');
+            if (colon > 0) {
+                headers.put(line.substring(0, colon).trim()
+                                .toLowerCase(Locale.ROOT),
+                        line.substring(colon + 1).trim());
+            }
+        }
+        r.location = headers.getOrDefault("location", "");
+        InputStream in = new BufferedInputStream(sock.getInputStream());
+        String encoding = headers.getOrDefault("content-encoding", "");
+        if (encoding.contains("gzip")) in = new GZIPInputStream(in);
+        else if (encoding.contains("deflate")) {
+            in = new InflaterInputStream(in);
+        }
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        if ("chunked".equalsIgnoreCase(
+                headers.getOrDefault("transfer-encoding", ""))) {
+            while (body.size() < 2_000_000) {
+                String sizeLine = readLine(in);
+                if (sizeLine == null) break;
+                int size;
+                try {
+                    size = Integer.parseInt(
+                            sizeLine.split(";")[0].trim(), 16);
+                } catch (Exception e) {
+                    break;
+                }
+                if (size <= 0) break;
+                int remaining = size;
+                byte[] buf = new byte[8192];
+                while (remaining > 0) {
+                    int n = in.read(buf, 0,
+                            Math.min(buf.length, remaining));
+                    if (n < 0) break;
+                    body.write(buf, 0, n);
+                    remaining -= n;
+                }
+                readLine(in); // trailing CRLF
+            }
+        } else {
+            long length = -1;
+            try {
+                length = Long.parseLong(
+                        headers.getOrDefault("content-length", "-1"));
+            } catch (Exception ignored) { }
+            byte[] buf = new byte[8192];
+            long read = 0;
+            int n;
+            while ((n = in.read(buf)) > 0 && body.size() < 2_000_000) {
+                body.write(buf, 0,
+                        Math.min(n, 2_000_000 - body.size()));
+                read += n;
+                if (length >= 0 && read >= length) break;
+            }
+        }
+        r.text = body.toString("UTF-8");
+        return r;
+    }
+
+    private static String readLine(InputStream in) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        int b;
+        boolean any = false;
+        while ((b = in.read()) >= 0) {
+            any = true;
+            if (b == '\n') break;
+            if (b != '\r') sb.append((char) b);
+            if (sb.length() > 8192) break;
+        }
+        return any ? sb.toString() : null;
+    }
+
 
     /** Cookie must not cross hosts (or https->http) on redirect. */
     static boolean stripCookieOnRedirect(String fromUrl, String toUrl) {
@@ -762,6 +1342,15 @@ final class NativeQuota {
                                     String cookieHeader, String userAgent,
                                     Map<String, String> headers,
                                     String body, String diagLabel) {
+        return request(out, url, method, cookieHeader, userAgent,
+                headers, body, diagLabel, null);
+    }
+
+    private static Response request(Result out, String url, String method,
+                                    String cookieHeader, String userAgent,
+                                    Map<String, String> headers,
+                                    String body, String diagLabel,
+                                    ProxyConfig proxy) {
         Response r = new Response();
         String path = diagLabel;
         if (path == null) {
@@ -781,11 +1370,57 @@ final class NativeQuota {
         for (int hop = 0; hop <= 3; hop++) {
             HttpURLConnection conn = null;
             try {
+                if (proxy != null) {
+                    // Fail-closed tunnel transport (see proxy section):
+                    // any proxy failure throws, never direct.
+                    Response pr = proxiedOnce(proxy, currentUrl,
+                            currentMethod, currentCookie, userAgent,
+                            currentHeaders, currentBody);
+                    r.status = pr.status;
+                    r.text = pr.text;
+                    r.finalUrl = currentUrl;
+                    String location = pr.location;
+                    if (isRedirectStatus(r.status) && location != null
+                            && !location.isEmpty() && hop < 3) {
+                        String next = new URL(
+                                new URL(currentUrl), location).toString();
+                        if (stripCookieOnRedirect(currentUrl, next)) {
+                            currentCookie = "";
+                            currentHeaders.remove("next-action");
+                            currentHeaders.remove("Next-Action");
+                        }
+                        if ((r.status == 301 || r.status == 302
+                                || r.status == 303)
+                                && !"GET".equals(currentMethod)
+                                && !"HEAD".equals(currentMethod)) {
+                            currentMethod = "GET";
+                            currentBody = null;
+                            currentHeaders.remove("Content-Type");
+                        }
+                        try {
+                            URL u = new URL(next);
+                            chain.append(":").append(r.status)
+                                    .append("->").append(u.getHost())
+                                    .append(u.getPath());
+                        } catch (Exception ignored) {
+                            chain.append(":").append(r.status)
+                                    .append("->?");
+                        }
+                        currentUrl = next;
+                        continue;
+                    }
+                    out.endpoints.add(chain + ":" + r.status);
+                    out.finalUrl = r.finalUrl;
+                    if (r.status >= 200 && r.status < 300) out.okCount++;
+                    else r.text = "";
+                    return r;
+                }
                 conn = (HttpURLConnection)
                         new URL(currentUrl).openConnection();
                 conn.setRequestMethod(currentMethod);
-                conn.setConnectTimeout(8_000);
-                conn.setReadTimeout(10_000);
+                // 叠号 protocol client: connect 10s, total 15s.
+                conn.setConnectTimeout(10_000);
+                conn.setReadTimeout(15_000);
                 conn.setInstanceFollowRedirects(false);
                 if (userAgent != null && !userAgent.isEmpty()) {
                     conn.setRequestProperty("User-Agent", userAgent);
@@ -887,6 +1522,16 @@ final class NativeQuota {
      */
     static Result fetch(String platform, String cookieHeader,
                         String userAgent) {
+        return fetch(platform, cookieHeader, userAgent, "");
+    }
+
+    /**
+     * Native quota through the account's per-account proxy
+     * (proxyUrl from 叠号 import / sync). Configured-but-unusable
+     * proxy = explicit failure, NO direct request (fail-closed).
+     */
+    static Result fetch(String platform, String cookieHeader,
+                        String userAgent, String proxyUrl) {
         Result out = new Result();
         if (!supports(platform)) {
             out.detail = "原生接口不支持该平台";
@@ -897,12 +1542,27 @@ final class NativeQuota {
             out.detail = "原生接口无 Cookie（未登录）";
             return out;
         }
+        ProxyConfig proxy = null;
+        if (proxyUrl != null && !proxyUrl.trim().isEmpty()) {
+            proxy = parseProxy(proxyUrl);
+            if (proxy == null) {
+                out.proxyFailed = true;
+                out.detail = "代理不可用，已阻止直连：代理地址格式不支持";
+                return out;
+            }
+        }
         // Ignore the caller's WebView UA (see CHROME_UA).
         try {
             if ("hark".equals(platform)) {
-                fetchHark(out, cookieHeader, CHROME_UA);
+                fetchHark(out, cookieHeader, CHROME_UA, proxy);
             } else {
-                fetchMuse(out, cookieHeader, CHROME_UA);
+                fetchMuse(out, cookieHeader, CHROME_UA, proxy);
+            }
+            if (proxy != null && out.label.isEmpty()
+                    && out.endpoints.stream()
+                            .allMatch(e -> e.endsWith(":err"))) {
+                out.proxyFailed = true;
+                out.detail = "代理不可用，已阻止直连（" + out.detail + "）";
             }
         } catch (Exception e) {
             if (out.label.isEmpty()) out.detail = "原生接口请求失败";
@@ -912,16 +1572,17 @@ final class NativeQuota {
         return out;
     }
 
-    private static void fetchHark(Result out, String cookie, String ua) {
+    private static void fetchHark(Result out, String cookie, String ua,
+                                  ProxyConfig proxy) {
         String origin = originFor("hark");
         Map<String, String> json = harkHeaders();
         Response session = request(out, origin + "/api/auth/get-session",
-                "GET", cookie, ua, json, null, null);
+                "GET", cookie, ua, json, null, null, proxy);
         // Strict top-level user/session object (叠号 check_session):
         // "null" / {"user":null} / quoted "user" text = no login.
-        // A 403 here is WAF, not proof of logout: fall through to
-        // billing, whose own 401/label decides.
-        if (isUnauth(session.status)
+        // 叠号 protocol_hark: 401/403 on get-session or billing =
+        // NeedsAuth (Muse keeps the 403 fall-through, see fetchMuse).
+        if (isUnauth(session.status) || session.status == 403
                 || (session.status >= 200 && session.status < 300
                         && !harkSessionLoggedIn(session.text))) {
             out.unauthenticated = true;
@@ -929,8 +1590,8 @@ final class NativeQuota {
             return;
         }
         Response billing = request(out, origin + "/api/billing/summary",
-                "GET", cookie, ua, json, null, null);
-        if (isUnauth(billing.status)) {
+                "GET", cookie, ua, json, null, null, proxy);
+        if (isUnauth(billing.status) || billing.status == 403) {
             out.unauthenticated = true;
             out.detail = "原生接口未登录";
             return;
@@ -944,14 +1605,15 @@ final class NativeQuota {
      *  Records out.actionStatus; 403/404/405 mean stale action id or
      *  WAF and fall through to chunk discovery in fetchMuse. */
     private static String postMuseSubAction(Result out, String cookie,
-                                            String ua, String actionId) {
+                                            String ua, String actionId,
+                                            ProxyConfig proxy) {
         Map<String, String> headers = museHeaders();
         headers.put("Accept", "text/x-component");
         headers.put("Content-Type", "text/plain;charset=UTF-8");
         headers.put("next-action", actionId);
         Response res = request(out, originFor("muse") + "/", "POST",
                 cookie, ua, headers, "[{\"includeAgreement\":true}]",
-                "next-action");
+                "next-action", proxy);
         out.actionStatus = res.status;
         if (isUnauth(res.status)) {
             out.unauthenticated = true;
@@ -965,7 +1627,8 @@ final class NativeQuota {
         return label;
     }
 
-    private static void fetchMuse(Result out, String cookie, String ua) {
+    private static void fetchMuse(Result out, String cookie, String ua,
+                                  ProxyConfig proxy) {
         String origin = originFor("muse");
         // 叠号 auth_check first: POST /api/auth/check {} -> {ok:true}
         // (strict top-level parse). 401 or a 2xx non-ok body = not
@@ -974,7 +1637,7 @@ final class NativeQuota {
         Map<String, String> jsonHeaders = museHeaders();
         jsonHeaders.put("Content-Type", "application/json");
         Response auth = request(out, origin + "/api/auth/check", "POST",
-                cookie, ua, jsonHeaders, "{}", null);
+                cookie, ua, jsonHeaders, "{}", null, proxy);
         if (isUnauth(auth.status)
                 || (auth.status >= 200 && auth.status < 300
                         && !museAuthOk(auth.text))) {
@@ -989,7 +1652,7 @@ final class NativeQuota {
         String actionId = discoveredActionId != null
                 ? discoveredActionId : DEFAULT_MUSE_SUB_ACTION_ID;
         out.actionFound = true;
-        out.label = postMuseSubAction(out, cookie, ua, actionId);
+        out.label = postMuseSubAction(out, cookie, ua, actionId, proxy);
         if (!out.label.isEmpty() || out.unauthenticated) {
             out.detail = out.label.isEmpty()
                     ? "原生接口未登录" : "原生接口（Cookie 直连）";
@@ -997,7 +1660,7 @@ final class NativeQuota {
         }
         Map<String, String> html = museHeaders();
         Response home = request(out, origin + "/", "GET", cookie, ua,
-                html, null, null);
+                html, null, null, proxy);
         if (home.text.isEmpty()) {
             out.detail = "原生接口未取到首页（action "
                     + out.actionStatus + "）";
@@ -1007,23 +1670,61 @@ final class NativeQuota {
                 extractNextStaticChunks(home.text, origin, 12);
         List<String> texts = new ArrayList<>();
         String freshId = null;
-        for (String chunk : chunks) {
-            Response r = request(out, chunk, "GET", cookie, ua,
-                    museHeaders(), null, "/_next/static/*.js");
-            if (!r.text.isEmpty()) texts.add(r.text);
+        // Parallel batches of 6 (desktop parity): serial discovery
+        // was 12 x (connect+read timeout) worst case. Order of
+        // texts preserved; stop after the batch that yields an id.
+        for (int i = 0; i < chunks.size() && freshId == null; i += 6) {
+            List<String> batch = chunks.subList(
+                    i, Math.min(chunks.size(), i + 6));
+            String[] batchTexts = new String[batch.size()];
+            Thread[] threads = new Thread[batch.size()];
+            for (int j = 0; j < batch.size(); j++) {
+                final int idx = j;
+                threads[j] = new Thread(() -> {
+                    Result tmp = new Result();
+                    Response r = request(tmp, batch.get(idx), "GET",
+                            cookie, ua, museHeaders(), null,
+                            "/_next/static/*.js", proxy);
+                    out.endpoints.addAll(tmp.endpoints);
+                    batchTexts[idx] = r.text;
+                }, "aipro-quota-chunk");
+                threads[j].start();
+            }
+            for (Thread t : threads) {
+                try { t.join(20_000); } catch (Exception ignored) { }
+            }
+            for (String text : batchTexts) {
+                if (text != null && !text.isEmpty()) texts.add(text);
+            }
             freshId = extractFetchSubscriptionActionId(texts);
-            if (freshId != null) break;
         }
         out.actionFound = freshId != null;
-        if (freshId == null) {
-            out.detail = "原生接口未找到订阅 action（action "
-                    + out.actionStatus + "）";
+        // Candidates: freshly discovered, then the known default
+        // (when the failed first id was a cached discovery, the
+        // default was never tried — desktop parity; previously
+        // Android gave up when discovery returned the same id).
+        List<String> candidates = new ArrayList<>();
+        if (freshId != null && !freshId.equals(actionId)) {
+            candidates.add(freshId);
+        }
+        if (!DEFAULT_MUSE_SUB_ACTION_ID.equals(actionId)
+                && !candidates.contains(DEFAULT_MUSE_SUB_ACTION_ID)) {
+            candidates.add(DEFAULT_MUSE_SUB_ACTION_ID);
+        }
+        if (candidates.isEmpty()) {
+            out.detail = freshId == null
+                    ? "原生接口未找到订阅 action（action "
+                            + out.actionStatus + "）"
+                    : "原生接口无额度信号（action "
+                            + out.actionStatus + "）";
             return;
         }
-        if (!freshId.equals(actionId)) {
+        for (String candidate : candidates) {
             // Not cached yet: postMuseSubAction caches it only if
             // this POST returns a verified quota label.
-            out.label = postMuseSubAction(out, cookie, ua, freshId);
+            out.label = postMuseSubAction(
+                    out, cookie, ua, candidate, proxy);
+            if (!out.label.isEmpty() || out.unauthenticated) break;
         }
         out.detail = out.label.isEmpty()
                 ? (out.unauthenticated ? "原生接口未登录"

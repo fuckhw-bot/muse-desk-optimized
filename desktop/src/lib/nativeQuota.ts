@@ -229,10 +229,18 @@ export function extractNextStaticChunks(
 ): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  // Relative references only: an absolute cross-origin URL whose
-  // path happens to match must not be rewritten to this origin.
-  const re = /["'(=\s](\/_next\/static\/[^\s"'<>\\]+\.js(?:\?[^\s"'<>\\]*)?)/g;
-  for (const m of (html ?? '').matchAll(re)) {
+  // 叠号 discover_muse_sub_action_id scans for the bare substring
+  // /_next/static/ at ANY position and cuts at the next quote. RSC
+  // flight text also embeds chunk paths escaped (\/_next\/static\/
+  // or \u002f_next\u002fstatic\u002f), which neither shape matched
+  // before: unescape first (chunk extraction only), then scan any
+  // position — except a host continuation (evil.example/_next/…),
+  // whose path must not be rewritten onto this origin.
+  const unescaped = (html ?? '')
+    .replace(/\\\//g, '/')
+    .replace(/\\u002f/gi, '/');
+  const re = /(?<![A-Za-z0-9.-])(\/_next\/static\/[^\s"'<>\\]+?\.js(?![\w.-])(?:\?[^\s"'<>\\]*)?)/g;
+  for (const m of unescaped.matchAll(re)) {
     let abs: string;
     try {
       const u = new URL(m[1], baseUrl);
@@ -268,6 +276,29 @@ export function extractFetchSubscriptionActionId(
   chunkTexts: string[]
 ): string | null {
   const NAME = 'fetchSubscriptionAction';
+  // Pass 1 — 叠号 extract_muse_sub_action_id_from_script verbatim:
+  // first fetchSubscriptionAction occurrence, the 220 chars before
+  // it, after the last createServerReference in that window (or the
+  // whole window), split on '"' and take the first 32-64 hex part
+  // scanning backwards. This catches ids our stricter pass rejects
+  // (32-39 chars, single-quoted call args are still missed exactly
+  // as in 叠号 — pass 2 covers those).
+  for (const text of chunkTexts ?? []) {
+    if (!text) continue;
+    const pos = text.indexOf(NAME);
+    if (pos < 0) continue;
+    const slice = text.slice(Math.max(0, pos - 220), pos);
+    const refIdx = slice.lastIndexOf('createServerReference');
+    const parts = slice.slice(refIdx < 0 ? 0 : refIdx).split('"');
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const part = parts[i];
+      if (/^[a-f0-9]{32,64}$/i.test(part) && !/^(.)\1+$/.test(part)) {
+        return part;
+      }
+    }
+  }
+  // Pass 2 — stricter validated binding (assignment form, where the
+  // name precedes the id and pass 1 sees nothing).
   let best: { id: string; score: number } | null = null;
   const consider = (id: string, score: number) => {
     if (!ACTION_ID_RE.test(id)) return;
@@ -321,16 +352,38 @@ function deepFindSubscriptionUsage(node: unknown, depth: number): unknown {
       // topupBalance/topupTotal sit beside usage on the subscription
       // node (叠号 shape); carry them into the usage object.
       const s = sub as Record<string, unknown>;
+      // 叠号 map_muse_subscription_value reads the row label /
+      // footer / topup fields on the SUBSCRIPTION layer, beside
+      // usage — carry them all (usage-layer values win). Missing
+      // usageRowValueLabel here was a root cause of 无信号 when the
+      // payload had no percentUsed.
+      const u = usage as Record<string, unknown>;
       return {
-        ...(usage as Record<string, unknown>),
-        topupBalance: s.topupBalance,
-        topupTotal: s.topupTotal,
-        topupLabel: s.topupLabel ?? s.topupRowValueLabel,
+        ...u,
+        usageRowValueLabel: u.usageRowValueLabel
+          ?? s.usageRowValueLabel ?? s.usage_row_value_label,
+        usageRowLabel: u.usageRowLabel
+          ?? s.usageRowLabel ?? s.usage_row_label,
+        statusSubtitle: u.statusSubtitle
+          ?? s.statusSubtitle ?? s.status_subtitle
+          ?? s.usageRowFooter ?? s.usage_row_footer,
+        subscriptionType: s.subscriptionType ?? s.subscription_type,
+        topupBalance: s.topupBalance ?? s.topup_balance,
+        topupTotal: s.topupTotal ?? s.topup_total,
+        topupLabel: s.topupLabel ?? s.topupRowValueLabel
+          ?? s.topup_row_value_label,
       };
     }
     if ('percentUsed' in (sub as Record<string, unknown>)) return sub;
   }
-  if ('percentUsed' in obj || 'topupLabel' in obj || 'usageRowValueLabel' in obj || obj.state === 'UNLIMITED' || 'quotaStatus' in obj) return obj;
+  // A bare percentUsed anywhere in the flight payload is not
+  // quota （叠号 requires subscription.usage with usage keys):
+  // require a corroborating usage field on the same node.
+  if (('percentUsed' in obj
+        && ('quotaStatus' in obj || 'quota_status' in obj
+          || 'state' in obj || 'resetsAt' in obj || 'resets_at' in obj))
+      || 'usageRowValueLabel' in obj || obj.state === 'UNLIMITED'
+      || 'quotaStatus' in obj || 'quota_status' in obj) return obj;
   for (const v of Object.values(obj)) {
     const found = deepFindSubscriptionUsage(v, depth + 1);
     if (found) return found;
@@ -395,7 +448,18 @@ export function parseMuseSubscriptionRsc(text: string): string | null {
     const depleted = usage.quotaStatus === 'DEPLETED'
       || usage.state === 'DEPLETED';
     const label = parseQuotaPayload(JSON.stringify(norm));
-    if (label) return label;
+    if (label) {
+      // 叠号 plan_subtext: statusSubtitle / usageRowFooter is the
+      // reset line when present; append it when the label has no
+      // reset segment of its own.
+      const sub = typeof usage.statusSubtitle === 'string'
+        ? usage.statusSubtitle.trim() : '';
+      if (sub && sub.length <= 40 && !label.includes('重置')
+          && !label.includes(sub)) {
+        return `${label} · ${sub}`.slice(0, 72);
+      }
+      return label;
+    }
     if (depleted) return '已用尽';
     const rowValue = typeof usage.usageRowValueLabel === 'string'
       ? usage.usageRowValueLabel.trim() : '';
@@ -407,7 +471,11 @@ export function parseMuseSubscriptionRsc(text: string): string | null {
     // 叠号: usage state present, no percent/label = quota fine.
     if (usage.state) return '额度充足';
   }
-  return parseQuotaPayload(text);
+  // Narrowed fallback: only lines mentioning subscription/usage —
+  // a percentUsed on an unrelated flight line is not quota.
+  const scoped = text.split(/\r?\n/)
+    .filter((l) => /subscription|usage/i.test(l)).join('\n');
+  return scoped ? parseQuotaPayload(scoped) : null;
 }
 
 // ------------------------------------------------------------ Hark
@@ -499,9 +567,57 @@ export function parseHarkBillingSummary(text: string): string | null {
     return parseQuotaPayload(text);
   }
   if (!root) return null;
-  const daily = harkWindow(root, 'daily');
-  const pool = harkWindow(root, 'pool');
-  if (!daily && !pool) return parseQuotaPayload(text);
+  // 叠号 parse_hark_billing_summary primary shape:
+  // {meters:{harkTokens:{dailyUsed,dailyLimit,poolUsed,poolLimit,
+  // dailyResetsAt,poolResetsAt}}} (meters itself / top-level
+  // harkTokens also accepted). This was missing on desktop: the
+  // real billing payload parsed to 无信号 while Android read it.
+  const metersRaw = root.meters;
+  const meters = metersRaw && typeof metersRaw === 'object'
+    ? ((metersRaw as Record<string, unknown>).harkTokens
+        ?? metersRaw) as Record<string, unknown>
+    : root.harkTokens && typeof root.harkTokens === 'object'
+      ? root.harkTokens as Record<string, unknown>
+      : null;
+  const winRoot = meters
+      && (harkWindow(meters, 'daily') || harkWindow(meters, 'pool'))
+    ? meters : root;
+  const daily = harkWindow(winRoot, 'daily');
+  const pool = harkWindow(winRoot, 'pool');
+  if (!daily && !pool) {
+    // 叠号 fallback shape: usage/billing/credits/subscription node
+    // (or root) with remaining/total/used counters.
+    const node = (['usage', 'billing', 'credits', 'subscription']
+      .map((k) => root![k])
+      .find((v) => v && typeof v === 'object')
+      ?? root) as Record<string, unknown>;
+    const numOf = (...keys: string[]): number | null => {
+      for (const k of keys) {
+        const v = node[k];
+        if (typeof v === 'number' && Number.isFinite(v)) return v;
+      }
+      return null;
+    };
+    const rem = numOf('remaining', 'remaining_credits',
+      'remainingCredits', 'credits_remaining', 'creditsRemaining',
+      'balance', 'creditBalance', 'left');
+    const tot = numOf('total', 'limit', 'total_credits',
+      'totalCredits', 'max', 'allowance');
+    const usedN = numOf('used', 'used_credits', 'usedCredits',
+      'consumed');
+    if (tot != null && tot > 0 && (usedN != null || rem != null)) {
+      const used = Math.max(0,
+        usedN ?? Math.max(0, tot - (rem ?? 0)));
+      const leftPct = Math.max(0, Math.min(100,
+        Math.round((1 - used / tot) * 100)));
+      let label = `剩余 ${leftPct}%（已用 ${used}/${tot}）`;
+      const reset = fmtReset(node.resets_at ?? node.resetsAt);
+      if (reset) label += ` · ${reset}`;
+      return label.slice(0, 80);
+    }
+    if (rem != null) return `剩余 ${Math.round(rem)}`;
+    return parseQuotaPayload(text);
+  }
   const part = (label: string, w: HarkWindow): string => {
     const used = Math.max(0, w.used);
     const leftPct = Math.max(
@@ -870,7 +986,8 @@ export async function fetchNativeQuota(opts: {
   cookieCount: number;
   userAgent?: string;
   fetchFn: NativeFetch;
-  /** Per-request timeout covering headers + body (default 12s). */
+  /** Per-request timeout covering headers + body (default 15s,
+   *  叠号 protocol client timeout; connect timeout there is 10s). */
   timeoutMs?: number;
 }): Promise<NativeQuotaResult> {
   const ctx: Ctx = {
@@ -879,7 +996,7 @@ export async function fetchNativeQuota(opts: {
     cookieCount: opts.cookieCount,
     userAgent: opts.userAgent,
     endpointsTried: [],
-    timeoutMs: opts.timeoutMs ?? 12_000,
+    timeoutMs: opts.timeoutMs ?? 15_000,
   };
   if (!opts.cookieHeader || opts.cookieCount === 0) {
     return done(ctx, null, {

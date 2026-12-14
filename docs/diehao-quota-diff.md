@@ -112,3 +112,42 @@ AI Pro 来源：`desktop/src/lib/nativeQuota.ts`、`desktop/src/lib/quota.ts`、
 - 叠号 Windows 端 Cookie 读取的同名排序细节（只确认了 macOS 长路径优先；Windows 经 WebView2 按 URL 读，未逐行核对排序）。
 - 叠号移动端 `export_profile_cookies` 是否去重（调用方 join 时未去重，导出层内部未核对）。
 - 本 diff 只比对 Muse 额度路径；Hark（叠号 `protocol_hark.rs`）与 ChatGPT（叠号无对应原生额度、桌面端独有）不在本次范围。
+
+## 实施状态（2026-12-14，Task B）
+
+P0/P1/P2 已全部实施（未升版本、未推送）：
+
+- Android 原生额度走每账号代理：`Account.proxyUrl`（叠号导入/四端同步/本地持久化），
+  `NativeQuota` 手写隧道传输（http/https 代理 CONNECT+Basic、SOCKS5 认证+域名目标、
+  SOCKS4a、{rand} 逐连接展开、TLS SNI+主机名校验、chunked/gzip/deflate 解析），
+  代理不可用 fail-closed 且不回退直连页内探针/hook。
+- 桌面代理桥接：`desktop/electron/proxyBridge.ts` 移植叠号 `proxy_bridge.rs`
+  （needs_local_bridge = http+auth/https/socks5/socks5h，本地 127.0.0.1 HTTP 桥，
+  LRU 48，{rand} 展开）；`applyProxyForAccount`/`proxyTest` 共用，失败抛错不直连，
+  applied 缓存成功后才写。代理变更（账号/全局）触发额度重检。
+- 桌面 Cookie：入口 URL 浏览器匹配、同名全发、长路径优先（此前已落地，本轮复核）。
+  Android Cookie：叠号移动端全量导出——entry + allowed_hosts 全部 15/4 域
+  （+www 变体补 host-only），同名保留、空值保留、精确重复对去重。
+- 桌面线缆头：`net.request` credentials omit + 手工 Cookie；quota marker 请求剥
+  Accept-Language/多余 client hints/Priority，Accept-Encoding 钉 gzip, deflate（reqwest 形态）。
+- 403：Muse auth/action 403 继续发现（P0-5，与叠号不同、与 Android 一致）；
+  Hark session/billing 403 按叠号判未登录（Android 本轮对齐桌面/叠号）。
+- action id：桌面补叠号原算法第一遍（220 窗口/32-64 hex），严格绑定第二遍；
+  chunk 提取容忍 `\/` 与 `\u002f` 转义、任意位置（host 延续除外）、`.js.map` 拒绝；
+  Android 发现并行 6 一批、缓存 id 失败回试默认 id。
+- 解析：subscription 层 usageRowValueLabel/statusSubtitle/usageRowFooter/topup 全搬运
+  （桌面+Android）；Android topup 单 balance、state=DEPLETED/LOW；桌面整段兜底收窄到
+  subscription/usage 行且深找需佐证字段；Hark 桌面补 `meters.harkTokens` 主形态
+  （此前桌面缺失、Android 有）+ 两端补 remaining/total 兜底形态。
+- 触发/缓存：启动全量（桌面 5s/Android 2s）、15 分钟周期（叠号 silent_sync 默认值；
+  Android 本轮新增自重排周期）、打开账号、登录/导入/同步后强制、手动刷新；
+  失败保留旧值、成功才推进 freshness、额度持久化、额度充足占位不覆盖真实百分比
+  （桌面本轮补齐，Android 已有）。
+- 超时：每请求 15s（叠号 protocol client），连接 10s。
+
+有意偏离叠号（保留 AI Pro 更严谨处，见上文「不建议改的」）：action id 仅验证成功才缓存；
+Muse 403/500/非 JSON 继续试 action；严格 session 判定（`{"user":null}` 不算登录，
+叠号 `is_some` 会放行）；label 格式（剩余%/绝对重置时间/topup 并入）；
+Android 精确重复 Cookie 对去重（CookieManager 按域重复返回，叠号导出每条一次）；
+socks4 桌面走 Chromium 直连规则（叠号桥不支持 socks4）、Android 隧道支持 SOCKS4a；
+代理池/中继链未移植（导入时计数提示）。NOTICE 已更新 Apache-2.0 署名与改动说明。

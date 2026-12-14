@@ -59,6 +59,7 @@ import {
 import { decideProfileUpdate } from '../src/lib/profileValidation';
 import { parseAccountTimezone } from '../src/lib/timezone';
 import { normalizeProxyRules } from '../src/lib/proxyRules';
+import { resolveLocalHttpProxy } from './proxyBridge';
 import {
   diagnoseQuotaProbe,
   parseHookQuotaResult,
@@ -817,6 +818,10 @@ export class ViewManager {
     // time: it may fill an empty subtitle (with its real age, so the
     // 24h stale rule still applies) but must not refresh the
     // freshness clock of an identical existing reading.
+    // Placeholder （额度充足） never overwrites a real reading.
+    const existingHookLabel = rt.quotaLabel ?? account.quotaLabel;
+    if (parsed.label === '额度充足' && existingHookLabel
+        && existingHookLabel !== '额度充足') return;
     const capturedAt = parsed.cachedAt ?? Date.now();
     const ageMs = Date.now() - capturedAt;
     if (ageMs > 24 * 3600_000) return;
@@ -967,7 +972,7 @@ export class ViewManager {
         const timer = setTimeout(() => {
           req.abort();
           reject(new Error('quota request timeout'));
-        }, 10_000);
+        }, 15_000); // 叠号 protocol client timeout (connect 10s)
         req.on('login', (authInfo, callback) => {
           const cred = this.proxyCredentials.get(
             this.getPartition(account.id));
@@ -1089,6 +1094,17 @@ export class ViewManager {
     const platform = accountPlatform(account);
     const tab = this.getActiveTab(accountId);
     const record = (diag: QuotaDiagnostics, label: string | null) => {
+      // 叠号 apply_detected_metadata: a 额度充足/正在同步额度…
+      // placeholder never overwrites a real reading (and does not
+      // advance its freshness clock).
+      const existingLabel = rt.quotaLabel
+        ?? this.store.getAccount(accountId)?.quotaLabel;
+      if (label && (label === '额度充足' || label === '正在同步额度…')
+          && existingLabel && existingLabel !== label
+          && existingLabel !== '额度充足'
+          && existingLabel !== '正在同步额度…') {
+        label = null;
+      }
       rt.quotaDiag = diag;
       const patch: Partial<Account> = {};
       const labelChanged = Boolean(label)
@@ -1454,7 +1470,17 @@ export class ViewManager {
       if (!normalized) {
         throw new Error(`代理地址格式不支持：${effectiveProxy.slice(0, 64)}`);
       }
-      await ses.setProxy({ proxyRules: normalized.rules });
+      // 叠号 proxy_bridge: http+auth / https / socks5(h) go through
+      // a local HTTP bridge (Chromium proxyRules cannot carry
+      // SOCKS5/auth credentials). Bridge start failure throws ->
+      // fail-closed, never direct.
+      let rules = normalized.rules;
+      if (normalized.needsBridge) {
+        const bridge = (await resolveLocalHttpProxy(effectiveProxy))
+          .replace(/^https?:\/\//, '');
+        rules = `http=${bridge};https=${bridge}`;
+      }
+      await ses.setProxy({ proxyRules: rules });
       if (normalized.username) {
         this.proxyCredentials.set(partition, {
           username: normalized.username,
@@ -3859,6 +3885,8 @@ export class ViewManager {
     if (group) {
       if (prev.proxyUrl !== updated.proxyUrl) {
         await this.applyProxyForAccount(updated).catch(() => undefined);
+        // New exit IP: quota verdicts from the old proxy are stale.
+        this.triggerQuotaRefresh(id);
       }
       for (const tab of group.tabs) {
         if (tab.view.webContents.isDestroyed()) continue;
@@ -4072,10 +4100,17 @@ export class ViewManager {
     }
     if (prevSettings.globalProxyUrl !== nextSettings.globalProxyUrl) {
       for (const acct of this.store.getAccounts()) {
-        if (!acct.proxyUrl.trim() && this.accountTabs.has(acct.id)) {
-          await this.applyProxyForAccount(acct).catch(() => undefined);
+        if (!acct.proxyUrl.trim()) {
+          if (this.accountTabs.has(acct.id)) {
+            await this.applyProxyForAccount(acct).catch(() => undefined);
+          }
+          // Re-check quota through the new global proxy (sweep is
+          // bounded-parallel; clearing freshness makes it due).
+          this.lastQuotaAt.delete(acct.id);
+          this.lastQuotaAttemptAt.delete(acct.id);
         }
       }
+      void this.refreshAllNativeQuota();
     }
     this.enforceKeepalivePolicy();
     this.applyKeepAlivePolicy();

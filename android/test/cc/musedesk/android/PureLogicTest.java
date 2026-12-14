@@ -1022,6 +1022,57 @@ public class PureLogicTest {
         check("quota subtitle preview never shown",
                 QuotaProbe.subtitle("11:23 用户消息： 额度还是不行", "",
                         QuotaProbe.OK, 1000, 2000).contains("用户消息"), false);
+        // ---- diehao quota replication (Task B) ----
+        check("cookie merge-all keeps duplicates, drops exact dup",
+                NativeQuota.mergeCookieHeadersAll(
+                        "session=deep; a=1", "session=root; a=1; b="),
+                "session=deep; a=1; session=root; b=");
+        check("cookie hosts muse diehao allowed_hosts",
+                NativeQuota.cookieHosts("muse").length, 15);
+        check("cookie hosts hark diehao allowed_hosts",
+                java.util.Arrays.toString(NativeQuota.cookieHosts("hark")),
+                "[app.hark.com, hark.com, appleid.apple.com, "
+                        + "idmsa.apple.com]");
+        check("chunk escaped paths",
+                NativeQuota.extractNextStaticChunks(
+                        "{\"c\":[\"\\/_next\\/static\\/chunks\\/a.js\","
+                                + "\"\\u002f_next\\u002fstatic"
+                                + "\\u002fchunks\\u002fb.js\"]}",
+                        "https://muse.ai", 12).toString(),
+                "[https://muse.ai/_next/static/chunks/a.js, "
+                        + "https://muse.ai/_next/static/chunks/b.js]");
+        check("muse subscription-layer row label",
+                NativeQuota.parseMuseSubscriptionRsc(
+                        "1:{\"subscription\":{"
+                                + "\"usageRowValueLabel\":\"剩余 12 次\","
+                                + "\"usage\":{\"state\":\"ACTIVE\"}}}"),
+                "剩余 12 次");
+        check("muse state depleted",
+                NativeQuota.parseMuseSubscriptionRsc(
+                        "1:{\"subscription\":{\"usage\":"
+                                + "{\"state\":\"DEPLETED\"}}}"),
+                "已用尽");
+        check("muse topup balance only",
+                NativeQuota.parseMuseSubscriptionRsc(
+                        "1:{\"subscription\":{\"usage\":"
+                                + "{\"percentUsed\":10},"
+                                + "\"topupBalance\":7}}")
+                        .contains("附加 剩余 7"), true);
+        check("hark fallback remaining total",
+                NativeQuota.parseHarkBillingSummary(
+                        "{\"usage\":{\"remaining\":30,\"total\":100}}"),
+                "剩余 30%（已用 70/100）");
+        check("proxy parse socks5 auth",
+                NativeQuota.parseProxy(
+                        "socks5://user:p%40ss@h.example:1080").password,
+                "p@ss");
+        check("proxy parse unsupported null",
+                NativeQuota.parseProxy("ftp://x:21"), null);
+        NativeQuota.Result badProxy = NativeQuota.fetch(
+                "muse", "s=1", null, "ftp://x:21");
+        check("proxy fail-closed no direct",
+                badProxy.proxyFailed && badProxy.label.isEmpty()
+                        && badProxy.endpoints.isEmpty(), true);
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }

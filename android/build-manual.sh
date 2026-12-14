@@ -15,8 +15,12 @@ rm -rf "$OUT"; mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
 # dependency: AndroidX WebKit AAR (classes.jar)
 mkdir -p "$OUT/webkit" && cd "$OUT/webkit" && unzip -oq "$TC/dl/webkit.aar" && cd "$OLDPWD"
 "$BT/aapt2" compile --dir app/src/main/res -o "$OUT/res.zip"
+# -A bundles app/src/main/assets (platform-icons/*.png); Gradle does
+# this by default, the manual aapt2 link must be told explicitly or
+# the APK ships without the bundled platform icons.
 "$BT/aapt2" link -o "$OUT/app-unsigned.apk" -I "$PLATFORM" \
   --manifest app/src/main/AndroidManifest.xml \
+  -A app/src/main/assets \
   --java "$OUT/gen" --min-sdk-version 26 --target-sdk-version 34 \
   "$OUT/res.zip"
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"

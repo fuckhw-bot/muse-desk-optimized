@@ -192,15 +192,17 @@ final class MaamImport {
     }
 
     /**
-     * True when a proxy string is a plain http/https/socks node. Android
-     * has no per-account proxy (WebView proxy is process-wide), so these
-     * are only counted for the import summary, never applied.
+     * True when a proxy string is a plain http/https/socks node.
+     * Stored on the account and used by the native quota protocol
+     * client (fail-closed tunnel transport); the WebView itself
+     * cannot use per-account proxies on Android.
      */
     static boolean isUsableProxy(String raw) {
         if (raw == null) return false;
         String clean = raw.trim().toLowerCase(Locale.ROOT);
         return clean.startsWith("http://") || clean.startsWith("https://")
-                || clean.startsWith("socks5://") || clean.startsWith("socks://")
+                || clean.startsWith("socks5://") || clean.startsWith("socks5h://")
+                || clean.startsWith("socks://")
                 || clean.startsWith("socks4://");
     }
 

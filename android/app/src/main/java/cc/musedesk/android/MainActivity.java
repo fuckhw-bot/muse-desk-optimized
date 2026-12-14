@@ -105,8 +105,9 @@ import java.util.UUID;
  * to account config. Only accounts with syncLoginState opt-in export
  * cookies, and only inside the sync-password-encrypted NAS sync file. Hark Google/Apple login may be blocked in
  * embedded WebViews; email login or cookie import is the reliable path.
- * Per-account proxy is not offered on Android: WebView proxy APIs are
- * process-wide / unreliable per profile, so use a system VPN/proxy instead.
+ * Per-account proxy: WebView proxy APIs are process-wide, so the
+ * WebView itself cannot use it; the native quota protocol client
+ * does (NativeQuota tunnel transport, fail-closed — 叠号 model).
  */
 public class MainActivity extends Activity {
 
@@ -157,7 +158,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.1.0";
+    private static final String APP_VERSION = "2.1.1";
 
     static final class Account {
         String id;
@@ -205,6 +206,8 @@ public class MainActivity extends Activity {
         // stored in account config, only in the encrypted sync file.
         boolean syncLoginState;
         long sessionLastSyncedAt;
+        String proxyUrl = "";  // per-account proxy (叠号 import/sync);
+                               // native quota only, fail-closed
         Account(String id, String name) { this(id, name, "muse", ""); }
         Account(String id, String name, String platform, String url) {
             this.id = id;
@@ -1384,6 +1387,15 @@ public class MainActivity extends Activity {
         // was opened. 2s kickoff: stored profile cookies are read
         // on the UI thread, HTTP runs bounded-parallel in background.
         uiHandler.postDelayed(this::refreshAllNativeQuota, 2000);
+        // 叠号 silent_sync default interval: 15 min. Self-rescheduling
+        // sweep while the process lives (throttles inside dedupe).
+        Runnable quotaPeriodic = new Runnable() {
+            @Override public void run() {
+                refreshAllNativeQuota();
+                uiHandler.postDelayed(this, 15 * 60_000L);
+            }
+        };
+        uiHandler.postDelayed(quotaPeriodic, 15 * 60_000L);
         uiHandler.postDelayed(() -> {
             for (Account a : accounts) maybeQuotaAlert(a);
         }, 12_000);
@@ -1406,20 +1418,27 @@ public class MainActivity extends Activity {
         try {
             CookieManager cm = cookieManagerFor(a);
             cm.flush();
-            // Entry domain FIRST: merge is first-wins per name, so
-            // muse.ai cookies beat same-name meta.com/meta.ai auth
-            // cookies (and app.hark.com beats hark.com).
-            return "hark".equals(a.platform)
-                    ? NativeQuota.mergeCookieHeaders(
-                            cm.getCookie("https://app.hark.com/"),
-                            cm.getCookie("https://hark.com/"))
-                    : NativeQuota.mergeCookieHeaders(
-                            cm.getCookie("https://muse.ai/"),
-                            cm.getCookie("https://www.muse.ai/"),
-                            cm.getCookie("https://meta.com/"),
-                            cm.getCookie("https://www.meta.com/"),
-                            cm.getCookie("https://meta.ai/"),
-                            cm.getCookie("https://www.meta.ai/"));
+            // 叠号 mobile export: entry URL + every allowed host
+            // (providers.rs cookie_hosts), duplicates kept, entry
+            // host first. www. variants too: CookieManager.getCookie
+            // only returns cookies matching that exact URL, while
+            // 叠号's export returns stored cookies by host suffix
+            // (host-only www.muse.ai included); exact duplicate
+            // pairs are dropped in mergeCookieHeadersAll.
+            java.util.LinkedHashSet<String> urls =
+                    new java.util.LinkedHashSet<>();
+            urls.add(NativeQuota.originFor(a.platform) + "/");
+            for (String host : NativeQuota.cookieHosts(a.platform)) {
+                urls.add("https://" + host + "/");
+                urls.add("https://www." + host + "/");
+            }
+            java.util.List<String> headers = new java.util.ArrayList<>();
+            for (String url : urls) {
+                String h = cm.getCookie(url);
+                if (h != null && !h.isEmpty()) headers.add(h);
+            }
+            return NativeQuota.mergeCookieHeadersAll(
+                    headers.toArray(new String[0]));
         } catch (Exception e) {
             return "";
         }
@@ -1446,6 +1465,12 @@ public class MainActivity extends Activity {
             quotaNativeDetail.remove(a.id);
             applyQuotaResult(a, res.label, QuotaProbe.OK,
                     "native", detail);
+            return;
+        }
+        if (res.proxyFailed) {
+            // Fail-closed: a configured-but-broken proxy must not
+            // fall back to a direct in-page probe (wrong exit IP).
+            applyQuotaResult(a, "", QuotaProbe.NO_SIGNAL, "", detail);
             return;
         }
         WebView live = liveViews.get(a.id);
@@ -1524,7 +1549,8 @@ public class MainActivity extends Activity {
                         res.detail = "原生接口无 Cookie（未登录）";
                     } else {
                         try {
-                            res = NativeQuota.fetch(a.platform, header, null);
+                            res = NativeQuota.fetch(a.platform, header, null,
+                                    a.proxyUrl);
                         } catch (Throwable t) {
                             CrashGuard.record(this, "native-quota", t);
                             res = new NativeQuota.Result();
@@ -1857,19 +1883,38 @@ public class MainActivity extends Activity {
     private final Set<String> avatarDecoding = new HashSet<>();
     private final Map<String, Bitmap> platformIconCache = new HashMap<>();
     private final Set<String> platformIconFetching = new HashSet<>();
-    private final Map<String, ImageView> platformIconTargets = new HashMap<>();
+    // Pending icon consumers (add-account dialog cells). A consumer is
+    // only invoked with a real bitmap, so a cell never has to show a
+    // blank placeholder tile while a fetch is in flight / failing.
+    private final Map<String, java.util.function.Consumer<Bitmap>>
+            platformIconTargets = new HashMap<>();
 
-    /** 1.9.7: default avatar for platforms (Hark etc.) is the original
-     *  app/site icon, fetched once from the platform host favicon and
-     *  cached on disk; letter initial only until it lands / on failure. */
+    /** Default avatar for platforms (Hark etc.) is the original app/site
+     *  icon. Bundled asset first (assets/platform-icons/<id>.png, one
+     *  per platform incl. generated letter tiles for qianwen/wenxin/
+     *  custom): the old favicon-only path left ChatGPT/Gemini/Grok/
+     *  DeepSeek/豆包/通义千问/文心一言 as blank gray tiles whenever the
+     *  host had no apple-touch-icon or the fetch failed. Then the disk
+     *  cache, then a one-off network fetch as last resort. */
     private Bitmap platformIcon(Account a) {
         return platformIcon(a.platform);
     }
 
     private Bitmap platformIcon(String platform) {
-        if ("custom".equals(platform)) return null;
+        if (platform == null) return null;
+        boolean known = false;
+        for (String id : PLATFORM_IDS) if (id.equals(platform)) known = true;
+        if (!known) return null;
         Bitmap cached = platformIconCache.get(platform);
         if (cached != null && !cached.isRecycled()) return cached;
+        try (InputStream in = getAssets().open(
+                "platform-icons/" + platform + ".png")) {
+            Bitmap bmp = BitmapFactory.decodeStream(in);
+            if (bmp != null) {
+                platformIconCache.put(platform, bmp);
+                return bmp;
+            }
+        } catch (Exception ignored) { }
         File f = new File(new File(getFilesDir(), "avatars"),
                 "platform-" + platform + ".png");
         if (f.exists()) {
@@ -1879,8 +1924,23 @@ public class MainActivity extends Activity {
                 return bmp;
             }
         }
-        fetchPlatformIcon(platform);
+        // Custom sites have no canonical host to fetch a favicon from
+        // (PLATFORM_URLS holds example.com); letter tile is the fallback.
+        if (!"custom".equals(platform)) fetchPlatformIcon(platform);
         return null;
+    }
+
+    /** Icon tile for the add-account grid: white backing (platform
+     *  icons are designed on white; transparent ones like Hark/Muse
+     *  vanish on a dark chip) + hairline so the tile edge reads on the
+     *  white PAGE surface in light theme. */
+    private ImageView platformIconView(Bitmap bmp) {
+        ImageView img = new ImageView(this);
+        img.setImageBitmap(bmp);
+        img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        img.setBackground(rounded(Color.WHITE, HAIRLINE, 12));
+        img.setClipToOutline(true);
+        return img;
     }
 
     private void fetchPlatformIcons() {
@@ -1930,8 +1990,9 @@ public class MainActivity extends Activity {
                 if (got == null) return;
                 Bitmap scaled = Bitmap.createScaledBitmap(got, 128, 128, true);
                 platformIconCache.put(platform, scaled);
-                ImageView target = platformIconTargets.get(platform);
-                if (target != null) target.setImageBitmap(scaled);
+                java.util.function.Consumer<Bitmap> target =
+                        platformIconTargets.remove(platform);
+                if (target != null) target.accept(scaled);
                 new Thread(() -> {
                     try {
                         File dir = new File(getFilesDir(), "avatars");
@@ -1957,12 +2018,25 @@ public class MainActivity extends Activity {
         FrameLayout holder = new FrameLayout(this);
         holder.setContentDescription(displayName(a) + "的头像");
         Bitmap bmp = avatarBitmap(a);
-        if (bmp == null) bmp = platformIcon(a); // original app icon
+        boolean platformBmp = false;
+        // Original app icon for known platforms; custom-site accounts
+        // keep their name initial (more informative than the generic
+        // 自 tile, which is only the add-account picker's icon).
+        if (bmp == null && !"custom".equals(a.platform)) {
+            bmp = platformIcon(a);
+            platformBmp = bmp != null;
+        }
         if (bmp != null) {
             ImageView img = new ImageView(this);
             img.setImageBitmap(bmp);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            img.setBackground(rounded(CHIP, 0, 8));
+            // Platform icons are designed on white and several are
+            // transparent PNGs (Hark's black mark, Muse's blue M):
+            // on the dark CHIP backing they vanished. White tile +
+            // hairline in both themes; identity avatars keep CHIP.
+            img.setBackground(platformBmp
+                    ? rounded(Color.WHITE, HAIRLINE, 8)
+                    : rounded(CHIP, 0, 8));
             img.setClipToOutline(true);
             holder.addView(img, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -3097,6 +3171,7 @@ public class MainActivity extends Activity {
         List<Account> imported = new ArrayList<>();
         int added = 0, updated = 0, skipped = 0;
         int cookieAccounts = 0, cookieCount = 0, proxiesSkipped = 0;
+        int proxiesApplied = 0;
         Map<String, String> nameBySourceKey = new HashMap<>();
         Map<String, JSONObject> customProviders = new HashMap<>();
         JSONArray cps = payload.optJSONArray("customProviders");
@@ -3127,9 +3202,12 @@ public class MainActivity extends Activity {
                 String name = alias.isEmpty()
                         ? mappedLabel(mapped[0]) + " " + (i + 1) : alias;
                 nameBySourceKey.put(providerId + ":" + uuid, name);
-                if (MaamImport.isUsableProxy(o.optString("proxyUrl", ""))
-                        || !o.optString("proxyPoolId", "").isEmpty()) {
-                    proxiesSkipped++;
+                String importedProxy = o.optString("proxyUrl", "").trim();
+                boolean proxyUsable =
+                        MaamImport.isUsableProxy(importedProxy);
+                if (!proxyUsable
+                        && !o.optString("proxyPoolId", "").isEmpty()) {
+                    proxiesSkipped++; // proxy pools not ported
                 }
                 String id = MaamImport.accountId(providerId, uuid);
                 Account a = findAccount(id);
@@ -3145,6 +3223,10 @@ public class MainActivity extends Activity {
                     a.platform = mapped[0];
                     a.url = mapped[1];
                     updated++;
+                }
+                if (proxyUsable) {
+                    a.proxyUrl = importedProxy;
+                    proxiesApplied++;
                 }
                 imported.add(a);
                 // 1.9.7: 叠号 payload carries avatarUrl — cache it as the
@@ -3224,9 +3306,14 @@ public class MainActivity extends Activity {
         }
         if (notes > 0) msg.append("，笔记/群聊记录 ").append(notes).append(" 条");
         if (prompts > 0) msg.append("，模板 ").append(prompts).append(" 条");
+        if (proxiesApplied > 0) {
+            msg.append("；").append(proxiesApplied)
+                    .append(" 个账号代理已保存（用于额度检测，")
+                    .append("WebView 仍走系统网络）");
+        }
         if (proxiesSkipped > 0) {
             msg.append("；").append(proxiesSkipped)
-                    .append(" 个代理未应用（安卓不支持每账号代理）");
+                    .append(" 个代理池未应用（安卓未移植代理池）");
         }
         if (skipped > 0) {
             msg.append("；").append(skipped)
@@ -5413,7 +5500,8 @@ public class MainActivity extends Activity {
         // and bridges the label back. Native/probe still run as
         // fallback (their failure verdicts must not overwrite a
         // hook success — applyQuotaResult keeps real percents).
-        if (QuotaHook.supports(a.platform)) {
+        if (QuotaHook.supports(a.platform)
+                && (a.proxyUrl == null || a.proxyUrl.trim().isEmpty())) {
             w.evaluateJavascript(
                     "try{window.__aiproTriggerQuota&&"
                     + "window.__aiproTriggerQuota(true);}catch(e){}",
@@ -5441,8 +5529,8 @@ public class MainActivity extends Activity {
         if (!nativeQuotaInFlight.add(a.id)) return;
         final String header = nativeCookieHeader(a);
         new Thread(() -> {
-            NativeQuota.Result res =
-                    NativeQuota.fetch(a.platform, header, null);
+            NativeQuota.Result res = NativeQuota.fetch(
+                    a.platform, header, null, a.proxyUrl);
             uiHandler.post(() -> {
                 nativeQuotaInFlight.remove(a.id);
                 if (!activityAlive() || findAccount(a.id) == null) return;
@@ -7009,7 +7097,9 @@ public class MainActivity extends Activity {
                     .put("pinned", a.pinned)
                     .put("tags", tags)
                     .put("note", a.note == null ? "" : a.note)
-                    .put("syncLoginState", a.syncLoginState);
+                    .put("syncLoginState", a.syncLoginState)
+                    .put("proxyUrl",
+                            a.proxyUrl == null ? "" : a.proxyUrl);
             if (a.customName != null && !a.customName.isEmpty()) {
                 o.put("customName", a.customName);
             }
@@ -7831,6 +7921,9 @@ public class MainActivity extends Activity {
                         a.syncLoginState = o.optBoolean("syncLoginState",
                                 a.syncLoginState);
                     }
+                    if (o.has("proxyUrl")) {
+                        a.proxyUrl = o.optString("proxyUrl", "");
+                    }
                     if (o.has("customName")) {
                         a.customName = o.optString("customName", "");
                     }
@@ -8116,33 +8209,46 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
-    /** Platform picker (2.0.0): no search box; compact 4-column grid,
-     *  original platform app/site icons (letter tile only while the
-     *  icon loads / for custom sites), grouped 国际/国内/其他. */
+    /** Platform picker: no search box; compact 4-column grid of bundled
+     *  platform app icons (branded letter tile only if an icon asset is
+     *  ever missing), grouped 国际/国内/其他. Custom Dialog with its own
+     *  rounded PAGE container, title and cancel rows: the previous
+     *  AlertDialog setTitle/setNegativeButton rendered as system gray
+     *  square bars above/below the grid in both themes. */
     private void addFriendMenu() {
+        if (!activityAlive()) return;
+        Dialog dialog = new Dialog(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackgroundColor(CANVAS);
+        col.setBackground(rounded(PAGE, HAIRLINE, 20));
+        col.setClipToOutline(true);
+        col.setElevation(dp(8));
+
+        TextView title = label("添加账号", 18, INK, true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setPadding(dp(20), dp(18), dp(20), dp(2));
+        col.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(8), dp(4), dp(8), dp(12));
+        list.setPadding(dp(12), dp(2), dp(12), dp(12));
         scroll.addView(list);
         col.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                Math.min(dp(560),
-                        getResources().getDisplayMetrics().heightPixels * 2 / 3)));
-        AlertDialog dialog = dialog()
-                .setTitle("添加账号")
-                .setView(col)
-                .setNegativeButton("取消", null)
-                .create();
+                Math.min(dp(540),
+                        getResources().getDisplayMetrics().heightPixels * 62 / 100)));
         dialog.setOnDismissListener(d -> platformIconTargets.clear());
         String[][] regions = {{"intl", "国际 AI"}, {"cn", "国内 AI"}, {"custom", "其他"}};
+        boolean firstRegion = true;
         for (String[] region : regions) {
             TextView h = label(region[1], 13, SECONDARY, true);
-            h.setPadding(dp(8), dp(14), dp(8), dp(6));
+            h.setPadding(dp(8), dp(firstRegion ? 8 : 16), dp(8), dp(6));
+            firstRegion = false;
             list.addView(h);
             LinearLayout row = null;
             int inRow = 0;
@@ -8158,24 +8264,33 @@ public class MainActivity extends Activity {
                 LinearLayout cell = new LinearLayout(this);
                 cell.setOrientation(LinearLayout.VERTICAL);
                 cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                cell.setBackground(pressedBg(CANVAS, 12));
-                cell.setPadding(dp(4), dp(10), dp(4), dp(8));
-                cell.setMinimumHeight(dp(88));
+                cell.setBackground(pressedBg(PAGE, 12));
+                cell.setPadding(dp(2), dp(8), dp(2), dp(8));
+                cell.setMinimumHeight(dp(86));
                 cell.setContentDescription("添加" + PLATFORM_LABELS[i] + "账号");
                 FrameLayout iconBox = new FrameLayout(this);
-                TextView glyph = label(PLATFORM_GLYPHS[i], 18, Color.WHITE, true);
-                glyph.setGravity(Gravity.CENTER);
-                glyph.setBackground(rounded(darken(PLATFORM_COLORS[i], 0.25f), 0, 12));
-                iconBox.addView(glyph, new FrameLayout.LayoutParams(dp(52), dp(52)));
+                // The icon ImageView is added ONLY once a real bitmap
+                // exists; otherwise the branded letter tile shows. The
+                // old code always added the ImageView with an opaque
+                // CHIP background, so a failed favicon fetch covered
+                // the glyph with a blank gray tile.
                 Bitmap icon = platformIcon(PLATFORM_IDS[i]);
-                ImageView img = new ImageView(this);
-                img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                img.setBackground(rounded(CHIP, 0, 12));
-                img.setClipToOutline(true);
-                if (icon != null) img.setImageBitmap(icon);
-                else platformIconTargets.put(PLATFORM_IDS[i], img);
-                iconBox.addView(img, new FrameLayout.LayoutParams(dp(52), dp(52)));
-                cell.addView(iconBox, new LinearLayout.LayoutParams(dp(52), dp(52)));
+                if (icon != null) {
+                    iconBox.addView(platformIconView(icon),
+                            new FrameLayout.LayoutParams(dp(48), dp(48)));
+                } else {
+                    TextView glyph = label(PLATFORM_GLYPHS[i], 18, Color.WHITE, true);
+                    glyph.setGravity(Gravity.CENTER);
+                    glyph.setBackground(
+                            rounded(darken(PLATFORM_COLORS[i], 0.25f), 0, 12));
+                    iconBox.addView(glyph,
+                            new FrameLayout.LayoutParams(dp(48), dp(48)));
+                    final FrameLayout box = iconBox;
+                    platformIconTargets.put(PLATFORM_IDS[i], bmp ->
+                            box.addView(platformIconView(bmp),
+                                    new FrameLayout.LayoutParams(dp(48), dp(48))));
+                }
+                cell.addView(iconBox, new LinearLayout.LayoutParams(dp(48), dp(48)));
                 TextView name = label(PLATFORM_LABELS[i], 13, INK, false);
                 name.setGravity(Gravity.CENTER);
                 name.setSingleLine(true);
@@ -8197,6 +8312,39 @@ public class MainActivity extends Activity {
                         0, dp(1), 1f));
                 inRow++;
             }
+        }
+
+        View divider = hairlineView();
+        LinearLayout.LayoutParams dlp =
+                (LinearLayout.LayoutParams) divider.getLayoutParams();
+        dlp.setMargins(dp(20), 0, dp(20), 0);
+        col.addView(divider);
+
+        TextView cancel = label("取消", 16, SECONDARY, true);
+        cancel.setContentDescription("取消");
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setMinimumHeight(dp(52));
+        cancel.setPadding(dp(16), dp(8), dp(16), dp(8));
+        // Square pressed background; the container's clipToOutline
+        // rounds its bottom corners to the 20dp dialog radius.
+        cancel.setBackground(pressedBg(PAGE, 0));
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        col.addView(cancel, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        dialog.setContentView(col);
+        dialog.setCanceledOnTouchOutside(true);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(0.45f);
+            window.setGravity(Gravity.CENTER);
+            int width = Math.min(dp(400),
+                    getResources().getDisplayMetrics().widthPixels - dp(32));
+            window.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
         }
         dialog.show();
     }
@@ -9703,6 +9851,7 @@ public class MainActivity extends Activity {
         a.unread = Math.max(0, o.optInt("unread", 0));
         a.syncLoginState = o.optBoolean("syncLoginState", false);
         a.sessionLastSyncedAt = o.optLong("sessionLastSyncedAt", 0);
+        a.proxyUrl = o.optString("proxyUrl", "");
     }
 
     // ------------------------------------------------------ small helpers
@@ -10492,7 +10641,9 @@ public class MainActivity extends Activity {
                                 a.quotaDetail == null ? "" : a.quotaDetail)
                         .put("unread", a.unread)
                         .put("syncLoginState", a.syncLoginState)
-                        .put("sessionLastSyncedAt", a.sessionLastSyncedAt));
+                        .put("sessionLastSyncedAt", a.sessionLastSyncedAt)
+                        .put("proxyUrl",
+                                a.proxyUrl == null ? "" : a.proxyUrl));
             }
             root.put("accounts", arr);
             // Serialize on the UI thread (small), write off it: the old

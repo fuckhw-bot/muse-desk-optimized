@@ -10,6 +10,15 @@ export interface NormalizedProxy {
   rules: string;
   username?: string;
   password?: string;
+  /** Lowercase scheme: http | https | socks5 | socks5h | socks4. */
+  scheme: string;
+  /**
+   * 叠号 needs_local_bridge: http-with-auth / https / socks5 /
+   * socks5h cannot ride Chromium proxyRules (no embedded auth, no
+   * SOCKS5 auth) and must go through electron/proxyBridge.ts;
+   * `rules` is then replaced by the local bridge address.
+   */
+  needsBridge: boolean;
 }
 
 export function normalizeProxyRules(raw: string): NormalizedProxy | null {
@@ -31,13 +40,26 @@ export function normalizeProxyRules(raw: string): NormalizedProxy | null {
   const username = url.username ? decodeURIComponent(url.username) : undefined;
   const password = url.password ? decodeURIComponent(url.password) : undefined;
   if (scheme === 'http' || scheme === 'https') {
-    return { rules: `http=${host};https=${host}`, username, password };
+    return {
+      rules: `http=${host};https=${host}`, username, password,
+      scheme, needsBridge: scheme === 'https'
+        || Boolean(username) || password !== undefined,
+    };
   }
   if (scheme === 'socks5' || scheme === 'socks5h' || scheme === 'socks') {
-    return { rules: `socks5://${host}`, username, password };
+    return {
+      rules: `socks5://${host}`, username, password,
+      scheme: scheme === 'socks' ? 'socks5' : scheme,
+      needsBridge: true,
+    };
   }
   if (scheme === 'socks4') {
-    return { rules: `socks4://${host}`, username, password };
+    // 叠号 bridge does not speak socks4 either; Chromium does
+    // (no auth in socks4). Direct rules, fail-closed on error.
+    return {
+      rules: `socks4://${host}`, username, password,
+      scheme, needsBridge: false,
+    };
   }
   return null;
 }
