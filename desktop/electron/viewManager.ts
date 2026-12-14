@@ -420,7 +420,7 @@ export class ViewManager {
       profileSyncing: false,
       quotaLabel: account.quotaLabel,
       quotaCheckedAt: account.quotaCheckedAt,
-      quotaDiag: account.quotaUnknownReason
+      quotaDiag: account.quotaDiag ?? (account.quotaUnknownReason
         ? {
             at: account.quotaCheckedAt ?? 0,
             reason: account.quotaUnknownReason,
@@ -428,7 +428,7 @@ export class ViewManager {
             lineCount: 0,
             endpointsTried: [],
           }
-        : undefined,
+        : undefined),
     };
   }
 
@@ -842,7 +842,7 @@ export class ViewManager {
       detail: '页面额度探针（hook）',
     };
     this.lastQuotaAt.set(accountId, capturedAt);
-    const patch: Partial<Account> = { quotaCheckedAt: capturedAt };
+    const patch: Partial<Account> = { quotaCheckedAt: capturedAt, quotaDiag: rt.quotaDiag };
     if (accountQuotaChanged(account, parsed.label)) {
       patch.quotaLabel = parsed.label;
     }
@@ -1106,7 +1106,7 @@ export class ViewManager {
         label = null;
       }
       rt.quotaDiag = diag;
-      const patch: Partial<Account> = {};
+      const patch: Partial<Account> = { quotaDiag: diag };
       const labelChanged = Boolean(label)
         && accountQuotaChanged(this.store.getAccount(accountId), label!);
       if (label) {

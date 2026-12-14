@@ -5,7 +5,8 @@ import {
   dialog,
   shell,
 } from 'electron';
-import { accountPlatform } from '../src/types';
+import { accountPlatform, PLATFORM_LABEL } from '../src/types';
+import { formatQuotaDiagnostics } from '../src/lib/quota';
 import type { ConfigStore } from './store';
 import type { ViewManager } from './viewManager';
 
@@ -62,6 +63,24 @@ export function showAccountContextMenu(
     {
       label: account.pinned ? '取消防休眠置顶' : '置顶防休眠',
       click: () => void viewManager.updateAccount(accountId, { pinned: !account.pinned }),
+    },
+    {
+      label: '立即刷新额度',
+      click: () => void viewManager.refreshQuota(accountId, true),
+    },
+    {
+      label: '复制额度诊断',
+      click: () => {
+        const rt = viewManager.getSnapshot().runtime[accountId];
+        clipboard.writeText(formatQuotaDiagnostics({
+          accountName: account.note?.trim() || account.name,
+          platformLabel: PLATFORM_LABEL[accountPlatform(account)],
+          label: rt?.quotaLabel ?? account.quotaLabel,
+          diag: rt?.quotaDiag ?? account.quotaDiag ?? null,
+          reason: account.quotaUnknownReason,
+          checkedAt: rt?.quotaCheckedAt ?? account.quotaCheckedAt,
+        }));
+      },
     },
     {
       label: '额度冷却倒计时',

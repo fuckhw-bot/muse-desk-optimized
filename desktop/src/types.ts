@@ -194,6 +194,9 @@ export interface Account {
   quotaCheckedAt?: number;
   /** Why the last quota probe found nothing (subtitle; syncs four-end). */
   quotaUnknownReason?: QuotaReason;
+  /** Local only: last probe diagnostics, persisted so right-click
+   *  复制额度诊断 still has endpoints/source after a restart. */
+  quotaDiag?: QuotaDiagnostics;
   createdAt: number;
 }
 
