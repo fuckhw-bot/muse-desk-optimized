@@ -1,5 +1,6 @@
 import { webFrame } from 'electron';
 import { PASSKEY_GUARD_SCRIPT } from '../src/lib/passkeyGuard';
+import { timezoneOverrideScript } from '../src/lib/timezone';
 
 /**
  * Popup-only preload: suppress passkey autofill (conditional
@@ -14,4 +15,16 @@ try {
 } catch {
   // Non-fatal: explicit passkey/password login still works; only the
   // autofill-dialog suppression is lost for this popup.
+}
+
+try {
+  // Per-account timezone （叠号）: main passes --aipro-timezone=<IANA>
+  // via additionalArguments; install the override at document-start.
+  const arg = (process.argv || []).find((a) =>
+    a.startsWith('--aipro-timezone='));
+  const tz = arg ? arg.slice('--aipro-timezone='.length) : '';
+  const script = tz ? timezoneOverrideScript(tz) : '';
+  if (script) void webFrame.executeJavaScript(script);
+} catch {
+  // Non-fatal: page keeps the system timezone.
 }

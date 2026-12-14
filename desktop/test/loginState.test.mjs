@@ -158,3 +158,59 @@ test('state labels', () => {
   assert.equal(profileSyncStateLabel('logged_in_syncing'), '正在同步形象…');
   assert.match(profileSyncStateLabel('sync_failed'), /保留原形象/);
 });
+
+import {
+  isIdentityComplete,
+  isPlaceholderAccountName,
+  shouldAutoSyncIdentity,
+} from '../src/lib/loginState.ts';
+
+test('placeholder names: generated labels are not a synced identity', () => {
+  for (const n of ['Muse 1', 'Muse', 'Muse账号2', 'Hark 1', '主力号', '账号 3', '']) {
+    assert.equal(isPlaceholderAccountName(n), true, n);
+  }
+  for (const n of ['小明', 'Alice', 'Muse 粉丝']) {
+    // 'Muse 粉丝' keeps the legacy Muse-prefix placeholder rule.
+    assert.equal(isPlaceholderAccountName(n), n.startsWith('Muse '), n);
+  }
+});
+
+test('identity complete only after a real fetch or full custom (name-refresh bug)', () => {
+  // Imported/synced/typed name + avatar, never fetched after login:
+  // must NOT short-circuit the first post-login fetch.
+  const imported = { name: 'someone@example.com', avatarUrl: 'data:x' };
+  assert.equal(isIdentityComplete(imported), false);
+  assert.equal(shouldAutoSyncIdentity('muse', imported), true);
+  // Fetched once: done.
+  assert.equal(isIdentityComplete({ ...imported, profileSyncedAt: 123 }), true);
+  // Recorded confidence per field also counts as fetched.
+  assert.equal(isIdentityComplete({
+    ...imported, profileNameConfidence: 80, profileAvatarConfidence: 80,
+  }), true);
+  assert.equal(isIdentityComplete({
+    ...imported, profileNameConfidence: 80,
+  }), false);
+  // Fully custom: done, never overwritten.
+  assert.equal(isIdentityComplete({
+    name: '我的备注', customName: true,
+    avatarUrl: 'data:y', customAvatar: true,
+  }), true);
+  // Custom name only: avatar still auto-fetches once.
+  assert.equal(isIdentityComplete({
+    name: '我的备注', customName: true,
+  }), false);
+  // Placeholder name never counts, even with a sync stamp.
+  assert.equal(isIdentityComplete({
+    name: 'Muse 1', avatarUrl: 'data:x', profileSyncedAt: 123,
+  }), false);
+});
+
+test('auto identity sync is Muse-only, once', () => {
+  const fresh = { name: 'Hark 1' };
+  assert.equal(shouldAutoSyncIdentity('hark', fresh), false);
+  assert.equal(shouldAutoSyncIdentity('chatgpt', fresh), false);
+  assert.equal(shouldAutoSyncIdentity('muse', { name: 'Muse 1' }), true);
+  assert.equal(shouldAutoSyncIdentity('muse', {
+    name: '小明', avatarUrl: 'data:x', profileSyncedAt: 1,
+  }), false);
+});

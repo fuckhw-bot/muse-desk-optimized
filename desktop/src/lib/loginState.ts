@@ -372,6 +372,73 @@ export function isHookValueFresh(
   return collectedAt >= lastNotLoggedInAt;
 }
 
+// ---------------------------------------------------------- identity gate
+
+/**
+ * Auto-generated account names that are NOT a synced identity:
+ * "Muse 1", "Muse", "Muse账号2", "Hark 1", 主力号… A name the user
+ * typed is protected by customName instead; this only recognises the
+ * placeholders the app/importers generate.
+ */
+export function isPlaceholderAccountName(name: string): boolean {
+  const t = (name ?? '').trim();
+  if (!t) return true;
+  return (
+    /^(muse|hark|chatgpt|claude|gemini|grok|deepseek|kimi|doubao|豆包|通义千问|千问|文心一言|智谱清言|腾讯元宝|元宝|讯飞星火|星火|海螺|阶跃星辰|自定义)(\s*账号?)?\s*\d*$/i.test(t) ||
+    /^(主力号|备用号|新\s*muse\s*账号|整理邮件|新账号|账号\s*\d+)$/i.test(t) ||
+    /^muse[，,\-\s]/i.test(t) ||
+    /助你办妥/i.test(t)
+  );
+}
+
+export interface IdentityState {
+  name: string;
+  customName?: boolean;
+  avatarUrl?: string;
+  customAvatar?: boolean;
+  /** Set only after a successful auto identity fetch. */
+  profileSyncedAt?: number;
+  profileNameConfidence?: number;
+  profileAvatarConfidence?: number;
+}
+
+/**
+ * Identity already fetched once (or fully customized): no auto re-fetch.
+ *
+ * A non-placeholder name + some avatar is NOT enough: 叠号 import, sync
+ * from another end, or a typed-at-creation name can supply both without
+ * this account's identity ever having been fetched after login, and the
+ * old check then short-circuited every post-login fetch forever (name
+ * never auto-refreshed). Each field counts as done only when it is
+ * custom, or a previous fetch actually synced it (profileSyncedAt /
+ * recorded confidence). Legacy accounts with a good name+avatar but no
+ * sync record re-fetch exactly once; decideProfileUpdate's legacy
+ * confidence keeps a weaker candidate from overwriting them.
+ */
+export function isIdentityComplete(acct: IdentityState): boolean {
+  const synced = Boolean(acct.profileSyncedAt);
+  const nameDone = Boolean(acct.customName) ||
+    (!isPlaceholderAccountName(acct.name) &&
+      (synced || acct.profileNameConfidence != null));
+  const avatarDone = Boolean(acct.customAvatar) ||
+    (Boolean(acct.avatarUrl) &&
+      (synced || acct.profileAvatarConfidence != null));
+  return nameDone && avatarDone;
+}
+
+/**
+ * Auto identity fetch policy: Muse only, once after first login.
+ * Other platforms show their platform icon and never auto-refresh
+ * identity (manual 同步形象 remains available). Custom name/avatar are
+ * protected per-field by decideProfileUpdate, not here.
+ */
+export function shouldAutoSyncIdentity(
+  platform: AccountPlatform,
+  acct: IdentityState
+): boolean {
+  return platform === 'muse' && !isIdentityComplete(acct);
+}
+
 /** Minimal status text for list rows / detail views. */
 export function profileSyncStateLabel(state: ProfileSyncState | undefined): string {
   switch (state) {

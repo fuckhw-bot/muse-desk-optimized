@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.0.9";
+    private static final String APP_VERSION = "2.1.0";
 
     static final class Account {
         String id;
@@ -186,7 +186,9 @@ public class MainActivity extends Activity {
         // 1.8.7: identity-once + custom override + quota + unread
         String customName = "";        // user override, never auto-overwritten
         String customAvatarFile = "";  // user override avatar file
-        boolean identityFetched;       // auto name/avatar fetched once after 1st login
+        boolean identityFetched;       // one full auto-fetch cycle done after 1st login;
+                                       // only identityComplete() stops auto-fetch for good
+        long identityAttemptAt;        // last exhausted partial-identity cycle (24h throttle)
         String quotaText = "";         // in-page quota signal, "" = unknown (never fabricated)
         String quotaResetText = "";
         long quotaCheckedAt;   // last SUCCESSFUL quota check only
@@ -549,7 +551,7 @@ public class MainActivity extends Activity {
             for (Account a : accounts) {
                 if (a.id != null && a.id.startsWith("maam-")
                         && identitySyncSupported(a)
-                        && !(a.identityFetched && hasAvatar(a))) {
+                        && !identityComplete(a)) {
                     needIdentity.add(a);
                 }
             }
@@ -635,6 +637,30 @@ public class MainActivity extends Activity {
 
     private static boolean hasSyncedName(Account a) {
         return a.syncedName != null && !a.syncedName.isEmpty();
+    }
+
+    private static boolean hasCustomName(Account a) {
+        return a.customName != null && !a.customName.trim().isEmpty();
+    }
+
+    private static boolean hasCustomAvatar(Account a) {
+        return a.customAvatarFile != null && !a.customAvatarFile.isEmpty();
+    }
+
+    /**
+     * Identity is complete only when BOTH halves resolved (custom
+     * override counts as resolved). The old gate used identityFetched
+     * alone, and that flag was set on avatar-only success -- so an
+     * account whose first extraction found the avatar before the name
+     * API/DOM was ready kept the placeholder name forever and never
+     * auto-refreshed again. Complete => never auto-fetch again (the
+     * fetch-once rule); incomplete => bounded retries, then a 24h
+     * throttle (identityAttemptAt), manual refresh always allowed.
+     */
+    private static boolean identityComplete(Account a) {
+        return identitySyncSupported(a)
+                && (hasCustomName(a) || hasSyncedName(a))
+                && (hasCustomAvatar(a) || hasAvatar(a));
     }
 
     /** Only Muse accounts fetch/refresh identity (name + avatar).
@@ -3225,7 +3251,7 @@ public class MainActivity extends Activity {
             // Muse only: other platforms never fetch identity and
             // are not warmed up just to probe for an avatar.
             if (!identitySyncSupported(a)) continue;
-            if (a.identityFetched && hasAvatar(a)) continue;
+            if (identityComplete(a)) continue;
             if (!identityQueue.contains(a)) identityQueue.add(a);
         }
         if (!identityQueueRunning) {
@@ -3239,8 +3265,7 @@ public class MainActivity extends Activity {
     private void drainIdentityQueue() {
         Account a = identityQueue.poll();
         if (a == null) { identityQueueRunning = false; return; }
-        if ((a.identityFetched && hasAvatar(a))
-                || findAccount(a.id) == null) {
+        if (identityComplete(a) || findAccount(a.id) == null) {
             uiHandler.postDelayed(this::drainIdentityQueue, 300);
             return;
         }
@@ -4155,8 +4180,13 @@ public class MainActivity extends Activity {
 
     private void scheduleProfileCheck(Account a, long delayMs, boolean force) {
         if (!identitySyncSupported(a)) return; // Muse only
-        // Fetched once after first login: no automatic refetch ever.
-        if (!force && a.identityFetched) return;
+        // Fetched once after first login: complete identity is never
+        // auto-refetched. A partial identity (e.g. avatar but no name)
+        // may retry, throttled to one cycle per 24h after exhaustion.
+        if (!force && identityComplete(a)) return;
+        if (!force && a.identityFetched
+                && System.currentTimeMillis() - a.identityAttemptAt
+                        < 24L * 3600 * 1000) return;
         LoginState.State st = profileState(a);
         if (!force && st == LoginState.State.LOGGED_IN_SYNCING) return;
         if (!force && st == LoginState.State.CHECKING
@@ -4243,7 +4273,7 @@ public class MainActivity extends Activity {
             // Logged in (possibly the login -> app transition).
             setProfileState(a, LoginState.Event.LOGIN_DETECTED);
             if (!LoginState.canFetch(profileState(a))) return;
-            if (!force && a.identityFetched) {
+            if (!force && identityComplete(a)) {
                 // Already fetched once: confirm login state only.
                 profileSyncAttempts.remove(a.id);
                 setProfileState(a, LoginState.Event.SYNC_SUCCEEDED);
@@ -4559,7 +4589,15 @@ public class MainActivity extends Activity {
         }
 
         // --- avatar --- (custom avatar is never overwritten)
-        if (a.customAvatarFile != null && !a.customAvatarFile.isEmpty()) {
+        if (hasCustomAvatar(a)) {
+            if (!identityComplete(a)) {
+                // Custom avatar kept, but the name half is still
+                // missing: retry for the name instead of marking the
+                // once-fetch done with a placeholder name.
+                retryOrFailProfileSync(a, force,
+                        "已保留自定义头像，名字待获取", true);
+                return;
+            }
             a.identityFetched = true;
             saveAccounts();
             profileSyncAttempts.remove(a.id);
@@ -4569,7 +4607,14 @@ public class MainActivity extends Activity {
             return;
         }
         if (bestAvatar != null && ProfileIdentity.canReplace(
-                hasAvatar(a), a.avatarConfidence, bestAvatarVerdict)) {
+                hasAvatar(a), a.avatarConfidence, bestAvatarVerdict)
+                && (force || !hasAvatar(a)
+                        || bestAvatarVerdict.score
+                                > ProfileIdentity.effectiveExistingConfidence(
+                                        true, a.avatarConfidence))) {
+            // Equal-confidence candidate + cached avatar: skip the
+            // re-download (auto partial-identity retries would loop
+            // it); manual refresh (force) still re-saves.
             lastSyncResult.put(a.id, "已获取头像（" + bestAvatar.source
                     + "，可信度 " + bestAvatarVerdict.score + "），保存中");
             saveAvatar(a, bestAvatar, bestAvatarVerdict, force);
@@ -4581,6 +4626,14 @@ public class MainActivity extends Activity {
             // than the normal 10-minute freshness window.
             boolean hadCandidate = !candidates.isEmpty();
             uncertain = uncertain || hadCandidate;
+            if (!identityComplete(a)) {
+                // Avatar cached but name still missing: do NOT mark
+                // the once-fetch done (that froze the placeholder
+                // name forever); bounded-retry for the name.
+                retryOrFailProfileSync(a, force,
+                        "头像已获取，名字待获取", true);
+                return;
+            }
             a.identityFetched = true; // fetched once; manual refresh to redo
             saveAccounts();
             profileSyncAttempts.remove(a.id);
@@ -4608,8 +4661,20 @@ public class MainActivity extends Activity {
                 + (diag.isEmpty() ? "" : "（" + diag + "）"));
     }
 
-    /** Logged in but identity not ready: backoff retry, then SYNC_FAILED. */
-    private void retryOrFailProfileSync(Account a, boolean force, String reason) {
+    private void retryOrFailProfileSync(Account a, boolean force,
+            String reason) {
+        retryOrFailProfileSync(a, force, reason, false);
+    }
+
+    /**
+     * Logged in but identity not ready: backoff retry, then SYNC_FAILED.
+     * partial=true means one half (avatar or custom avatar) already
+     * resolved and only the name is missing: after the bounded cycle
+     * exhausts, stamp identityAttemptAt so auto-retry throttles to
+     * 24h instead of re-extracting on every account open forever.
+     */
+    private void retryOrFailProfileSync(Account a, boolean force,
+            String reason, boolean partial) {
         int attempts = (profileSyncAttempts.containsKey(a.id)
                 ? profileSyncAttempts.get(a.id) : 0) + 1;
         profileSyncAttempts.put(a.id, attempts);
@@ -4619,9 +4684,14 @@ public class MainActivity extends Activity {
             scheduleProfileCheck(a, LoginState.retryDelayMs(attempts), force);
         } else {
             profileSyncAttempts.remove(a.id);
-            // Failure is NOT "fetched once": the next account open /
-            // login transition retries automatically. Only a success
-            // (or a kept cache) sets identityFetched.
+            // Total failure is NOT "fetched once": the next account
+            // open / login transition retries automatically. Partial
+            // failure stamps the 24h throttle; completeness (not this
+            // flag) is what stops auto-fetch for good.
+            if (partial && !force) {
+                a.identityFetched = true;
+                a.identityAttemptAt = System.currentTimeMillis();
+            }
             saveAccounts();
             lastSyncResult.put(a.id, "形象同步失败（已保留原形象）：" + reason);
             setProfileState(a, LoginState.Event.SYNC_FAILED);
@@ -4729,7 +4799,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     a.avatarFile = fileName;
-                    a.identityFetched = true;
+                    if (identityComplete(a)) a.identityFetched = true;
                     a.avatarConfidence = verdict.score;
                     a.avatarSource = cand.source;
                     avatarCache.put(a.id, scaled);
@@ -4743,6 +4813,13 @@ public class MainActivity extends Activity {
                             + "，可信度 " + verdict.score + "）"
                             + new SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(new Date()));
                     refreshAll();
+                    if (!identityComplete(a)) {
+                        // Avatar saved, name not yet: keep trying for
+                        // the name within this bounded cycle instead
+                        // of freezing the placeholder name.
+                        retryOrFailProfileSync(a, force,
+                                "头像已获取，名字待获取", true);
+                    }
                 });
             } catch (Exception e) {
                 if (tmpFile != null) tmpFile.delete();
@@ -5155,7 +5232,7 @@ public class MainActivity extends Activity {
         List<Account> identityMissing = new ArrayList<>();
         for (Account a : accounts) {
             if (identitySyncSupported(a)
-                    && !(a.identityFetched && hasAvatar(a))
+                    && !identityComplete(a)
                     && !accountNeedsLoginRepair(a)) {
                 identityMissing.add(a);
             }
@@ -9614,6 +9691,7 @@ public class MainActivity extends Activity {
         a.nameSource = o.optString("nameSource", "");
         a.customName = o.optString("customName", "");
         a.identityFetched = o.optBoolean("identityFetched", false);
+        a.identityAttemptAt = Math.max(0, o.optLong("identityAttemptAt", 0));
         a.quotaText = o.optString("quotaText", "");
         a.quotaResetText = o.optString("quotaResetText", "");
         a.quotaCheckedAt = o.optLong("quotaCheckedAt", 0);
@@ -10362,9 +10440,12 @@ public class MainActivity extends Activity {
                     if (a.tags == null) a.tags = "";
                     if (a.note == null) a.note = "";
                     if (a.customName == null) a.customName = "";
-                    // Legacy accounts already have an identity: fetched once.
-                    if (!a.identityFetched
-                            && (hasAvatar(a) || hasSyncedName(a))) {
+                    // Legacy accounts with a COMPLETE identity count as
+                    // fetched once. Avatar-only/name-only legacy caches
+                    // stay eligible so the missing half can still be
+                    // auto-fetched after login (identityAttemptAt=0
+                    // means the 24h throttle does not block them).
+                    if (!a.identityFetched && identityComplete(a)) {
                         a.identityFetched = true;
                     }
                     accounts.add(a);
@@ -10397,6 +10478,7 @@ public class MainActivity extends Activity {
                         .put("customAvatarFile",
                                 a.customAvatarFile == null ? "" : a.customAvatarFile)
                         .put("identityFetched", a.identityFetched)
+                        .put("identityAttemptAt", a.identityAttemptAt)
                         .put("quotaText", a.quotaText == null ? "" : a.quotaText)
                         .put("quotaResetText",
                                 a.quotaResetText == null ? "" : a.quotaResetText)

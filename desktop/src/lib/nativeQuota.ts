@@ -166,75 +166,57 @@ export interface CookieLike {
 }
 
 /**
- * Build a Cookie header for one target host from partition cookies
- * collected across several query origins (muse.ai + www + meta…).
- *
- * Domain filter: with `targetHost`, only cookies a browser would
- * actually send to that host survive — exact-host cookies and
- * parent-domain cookies; cookies for sibling/other domains (www
- * host-only, .meta.com) are dropped instead of leaking into the
- * request and shadowing the real session cookie.
- *
- * Duplicate-name priority, best first:
- *   1. entry-domain: exact target-host domain beats parent domain;
- *   2. path=/ beats deeper paths (the root session cookie is the
- *      authoritative one; a stale deep-path copy must not win);
- *   3. longer domain, then longer path, as tie-breakers.
- * Expired/malformed entries drop out. Values are never logged.
+ * 叠号-desktop-faithful Cookie header (platform.rs
+ * read_macos_cookies_for_url): cookies a browser would send to the
+ * entry URL — domain match (leading-dot domain = suffix match,
+ * otherwise exact host), path match against the entry path,
+ * unexpired — joined `name=value; …` with duplicate names KEPT and
+ * longer cookie paths first (browser order). Our previous builder
+ * deduped by name and preferred path=/, the exact opposite: when
+ * the valid session cookie was the deep-path copy, we sent the
+ * wrong one and native quota answered 未登录/无信号.
  */
-export function buildCookieHeader(
+export function buildEntryCookieHeader(
   cookies: CookieLike[],
-  nowSec = Math.floor(Date.now() / 1000),
-  targetHost?: string
+  entryUrl: string,
+  nowSec = Math.floor(Date.now() / 1000)
 ): { header: string; count: number } {
-  const host = (targetHost ?? '').trim().toLowerCase().replace(/^\./, '');
-  type Ranked = { value: string; rank: [number, number, number, number] };
-  const byName = new Map<string, Ranked>();
-  const better = (a: Ranked['rank'], b: Ranked['rank']) => {
-    for (let i = 0; i < a.length; i++) {
-      if (a[i] !== b[i]) return a[i] > b[i];
-    }
-    return false;
-  };
+  let host = '';
+  let path = '/';
+  try {
+    const u = new URL(entryUrl);
+    host = u.hostname.toLowerCase();
+    path = u.pathname || '/';
+  } catch { /* no host: nothing matches below */ }
+  const pairs: Array<{ pathLen: number; pair: string }> = [];
   for (const c of cookies ?? []) {
     const name = (c?.name ?? '').trim();
     const value = c?.value ?? '';
-    if (!name || !value || /[\s;=]/.test(name)) continue;
+    if (!name || /[\s;=]/.test(name)) continue;
     if (/[\r\n]/.test(value)) continue;
     if (c.expirationDate && c.expirationDate <= nowSec) continue;
     const domainRaw = (c.domain ?? '').trim().toLowerCase();
-    const domain = domainRaw.replace(/^\./, '');
-    // Domain cookie (.muse.ai / hostOnly=false) vs host-only cookie
-    // (exact host): both may report domain=muse.ai, but the
-    // entry-host cookie is the more specific one.
     const isDomainCookie = domainRaw.startsWith('.') || c.hostOnly === false;
-    let domainTier = 1; // no domain info: keep, lowest priority
-    if (domain && host) {
-      if (!isDomainCookie && domain === host) {
-        domainTier = 3; // exact entry-domain cookie
-      } else if (isDomainCookie
-          && (domain === host || host.endsWith(`.${domain}`))) {
-        domainTier = 2; // parent-domain cookie
-      } else {
-        continue; // domain filter: browser would not send this here
-      }
-    } else if (domain) {
-      domainTier = 2;
-    }
-    const path = c.path || '/';
-    const rank: Ranked['rank'] = [
-      domainTier,
-      path === '/' ? 1 : 0,
-      domain.length,
-      path.length,
-    ];
-    const prev = byName.get(name);
-    if (!prev || better(rank, prev.rank)) {
-      byName.set(name, { value, rank });
-    }
+    const domain = domainRaw.replace(/^\./, '');
+    const domainMatches = !domain
+      ? false
+      : isDomainCookie
+        ? host === domain || host.endsWith(`.${domain}`)
+        : host === domain;
+    if (!domainMatches) continue;
+    const cookiePath = c.path || '/';
+    const pathMatches = path === cookiePath
+      || (path.startsWith(cookiePath)
+        && (cookiePath.endsWith('/') || path[cookiePath.length] === '/'));
+    if (!pathMatches) continue;
+    pairs.push({ pathLen: cookiePath.length, pair: `${name}=${value}` });
   }
-  const parts = [...byName.entries()].map(([n, v]) => `${n}=${v.value}`);
-  return { header: parts.join('; '), count: parts.length };
+  // Stable sort: longer paths first, original order within a length.
+  pairs.sort((a, b) => b.pathLen - a.pathLen);
+  return {
+    header: pairs.map((p) => p.pair).join('; '),
+    count: pairs.length,
+  };
 }
 
 // ------------------------------------------------------------ Muse RSC
@@ -686,7 +668,10 @@ async function postMuseSubAction(
     },
     'next-action'
   );
-  if (res.loginRedirect || isUnauth(res.status)) {
+  // 401 / login redirect = unauthenticated. 403 is NOT a veto: it is
+  // as often WAF or a stale action id, so it falls through to the
+  // discovery flow instead of declaring 未登录 (Android parity).
+  if (res.loginRedirect || res.status === 401) {
     return { label: null, unauthenticated: true };
   }
   if (res.status < 200 || res.status >= 300) {
@@ -706,7 +691,9 @@ async function fetchMuseQuota(ctx: Ctx): Promise<NativeQuotaResult> {
     headers: { ...museHeaders(), 'Content-Type': 'application/json' },
     body: '{}',
   });
-  if (auth.loginRedirect || isUnauth(auth.status)
+  // 403 from auth/check does not veto: WAF can 403 this endpoint
+  // while the subscription action still answers (Android parity).
+  if (auth.loginRedirect || auth.status === 401
       || (auth.status >= 200 && auth.status < 300
         && sessionVerdict('muse', auth.text) === 'out')) {
     return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });

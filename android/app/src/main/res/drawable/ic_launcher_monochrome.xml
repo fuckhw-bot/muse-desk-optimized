@@ -1,7 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon layer: same white-bubble silhouette as the foreground
+     with the spark as a true cut-out (evenOdd on the bubble path), so
+     the spark stays visible when the launcher tints this silhouette.
+     The tail is a separate path so its overlap with the bubble is not
+     punched out by evenOdd. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF" android:pathData="M47,68 Q47,75 44.6,79.8 Q53.4,77.4 58.8,69.6 Z"/>
-    <path android:fillColor="#FFFFFF" android:pathData="M27,49 A27,22.2 0 1 0 81,49 A27,22.2 0 1 0 27,49 Z"/>
-    <path android:fillColor="#FFFFFF" android:pathData="M54,37.4 Q55.7,47.4 66.2,49 Q55.7,50.6 54,60.6 Q52.3,50.6 41.8,49 Q52.3,47.4 54,37.4 Z"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M46,63 Q45,72.5 41,79 Q52,76.5 58.5,64.5 Z"/>
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M30,49 a24,19.5 0 1,0 48,0 a24,19.5 0 1,0 -48,0 Z M54,37 Q55.7,47.3 65,49 Q55.7,50.7 54,61 Q52.3,50.7 43,49 Q52.3,47.3 54,37 Z"/>
 </vector>

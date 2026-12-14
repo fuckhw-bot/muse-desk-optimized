@@ -53,6 +53,8 @@ export interface SyncAccount {
   pinned: boolean;
   tags: string[];
   note: string;
+  /** Per-account IANA timezone; undefined in old payloads (keep local). */
+  timezone?: string;
   /** Opt-in to login-state sync; undefined in old payloads (keep local). */
   syncLoginState?: boolean;
   /** Identity + quota snapshot so every end shows the same face and
@@ -148,6 +150,7 @@ export function buildSyncPayload(input: {
       pinned: Boolean(a.pinned),
       tags: [...(a.tags ?? [])],
       note: a.note ?? '',
+      ...(a.timezone ? { timezone: a.timezone } : {}),
       syncLoginState: Boolean(a.syncLoginState),
       ...(a.avatarUrl && /^https:\/\//i.test(a.avatarUrl)
         ? { avatarUrl: a.avatarUrl.slice(0, 2048) } : {}),
@@ -208,6 +211,8 @@ export function parseSyncPayload(jsonText: string): SyncPayload {
           ? item.tags.split(',').map((t) => t.trim()).filter(Boolean).slice(0, 12)
           : [],
       note: capString(item.note, IMPORT_CAPS.note),
+      ...(typeof item.timezone === 'string' && item.timezone.trim()
+        ? { timezone: item.timezone.trim().slice(0, 64) } : {}),
       ...(typeof item.syncLoginState === 'boolean'
         ? { syncLoginState: item.syncLoginState }
         : {}),
@@ -679,6 +684,7 @@ export function mergeSyncPayload(
       pinned: sync.pinned,
       tags: [...sync.tags],
       note: sync.note,
+      timezone: sync.timezone ?? existing.timezone,
       // Opt-in flag travels with the account (old payloads keep local).
       syncLoginState: sync.syncLoginState ?? existing.syncLoginState,
       avatarUrl: existing.customAvatar

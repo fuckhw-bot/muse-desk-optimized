@@ -15,6 +15,8 @@ import type { AccentColorKey, Account, AccountDraft, AccountPlatform, ProxyTestR
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
 import { PlatformIcon } from './PlatformIcon';
 import { useModalA11y } from '../lib/useModalA11y';
+import { COMMON_TIMEZONES, parseAccountTimezone } from '../lib/timezone';
+import { normalizeProxyRules } from '../lib/proxyRules';
 
 const PLACEHOLDER_NAME_RE = new RegExp(
   `^(${[...Object.values(PLATFORM_LABEL), '自定义']
@@ -84,6 +86,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [customAvatar, setCustomAvatar] = useState(false);
   const [note, setNote] = useState('');
   const [proxyUrl, setProxyUrl] = useState('');
+  const [timezone, setTimezone] = useState('');
   const [pinned, setPinned] = useState(false);
   const [syncLoginState, setSyncLoginState] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -123,6 +126,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setCustomAvatar(Boolean(editingAccount.customAvatar));
       setNote(editingAccount.note);
       setProxyUrl(editingAccount.proxyUrl);
+      setTimezone(editingAccount.timezone ?? '');
       setPinned(editingAccount.pinned);
       setSyncLoginState(Boolean(editingAccount.syncLoginState));
     } else {
@@ -136,6 +140,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setCustomAvatar(false);
       setNote('');
       setProxyUrl('');
+      setTimezone('');
       setPinned(false);
       setSyncLoginState(false);
     }
@@ -190,6 +195,16 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setFormError('自定义站点请填写访问网址');
       return;
     }
+    if (proxyUrl.trim() && !normalizeProxyRules(proxyUrl)) {
+      setFormError('代理地址格式不支持，请使用 http://host:port 或 socks5://host:port（可带 user:pass@）');
+      return;
+    }
+    const parsedTimezone = timezone.trim()
+      ? parseAccountTimezone(timezone) : null;
+    if (timezone.trim() && !parsedTimezone) {
+      setFormError('时区格式无效，请使用 IANA 时区名称（例如 America/New_York、Asia/Tokyo）');
+      return;
+    }
     const isAutoPlaceholder = PLACEHOLDER_NAME_RE.test(finalName);
     setSaving(true);
     try {
@@ -207,6 +222,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           color,
           note: note.trim(),
           proxyUrl: proxyUrl.trim(),
+          timezone: parsedTimezone ?? undefined,
           pinned,
           zoomFactor: editingAccount?.zoomFactor ?? 1,
           muted: editingAccount?.muted ?? false,
@@ -462,12 +478,12 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               or dialog width (hints truncate instead of wrapping). */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-5 items-start">
             <div className="min-w-0">
-              <label className="wf-label" htmlFor="acct-note" title="可选，填了优先显示">备注名 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选，填了优先显示</span></label>
+              <label className="wf-label" htmlFor="acct-note" title="可选，填了优先显示；留空登录后自动填邮箱">备注名 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选，留空自动填邮箱</span></label>
               <input
                 id="acct-note" type="text" aria-label="备注"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="例如：工作号 / 个人号"
+                placeholder="留空则登录后自动填邮箱"
                 className="wf-field"
               />
             </div>
@@ -515,6 +531,22 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 </p>
               )}
             </div>
+          </div>
+
+          <div className="min-w-0">
+            <label className="wf-label" htmlFor="acct-timezone">账号时区 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选，留空用系统时区；建议与代理出口地区一致</span></label>
+            <input
+              id="acct-timezone" type="text" aria-label="账号时区"
+              value={timezone}
+              onChange={(e) => setTimezone(e.target.value)}
+              placeholder="例如 America/New_York / Asia/Tokyo"
+              list="acct-timezone-list"
+              autoComplete="off" spellCheck={false}
+              className="wf-field"
+            />
+            <datalist id="acct-timezone-list">
+              {COMMON_TIMEZONES.map((tz) => <option key={tz} value={tz} />)}
+            </datalist>
           </div>
 
           <div>

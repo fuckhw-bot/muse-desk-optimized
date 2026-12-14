@@ -966,6 +966,7 @@ function buildSyncPayload(input) {
       pinned: Boolean(a.pinned),
       tags: [...a.tags ?? []],
       note: a.note ?? "",
+      ...a.timezone ? { timezone: a.timezone } : {},
       syncLoginState: Boolean(a.syncLoginState),
       ...a.avatarUrl && /^https:\/\//i.test(a.avatarUrl) ? { avatarUrl: a.avatarUrl.slice(0, 2048) } : {},
       ...a.quotaLabel ? { quotaLabel: a.quotaLabel.slice(0, 120) } : {},
@@ -1009,6 +1010,7 @@ function parseSyncPayload(jsonText) {
       // Desktop tags are an array; Android historically a comma string.
       tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string").slice(0, 12) : typeof item.tags === "string" ? item.tags.split(",").map((t) => t.trim()).filter(Boolean).slice(0, 12) : [],
       note: capString(item.note, IMPORT_CAPS.note),
+      ...typeof item.timezone === "string" && item.timezone.trim() ? { timezone: item.timezone.trim().slice(0, 64) } : {},
       ...typeof item.syncLoginState === "boolean" ? { syncLoginState: item.syncLoginState } : {},
       ...typeof item.avatarUrl === "string" && /^https:\/\//i.test(item.avatarUrl) ? { avatarUrl: item.avatarUrl.slice(0, 2048) } : {},
       // Other ends may call the quota line quotaText.
@@ -1295,6 +1297,7 @@ function mergeSyncPayload(local, remote, makeAccount) {
       pinned: sync.pinned,
       tags: [...sync.tags],
       note: sync.note,
+      timezone: sync.timezone ?? existing.timezone,
       // Opt-in flag travels with the account (old payloads keep local).
       syncLoginState: sync.syncLoginState ?? existing.syncLoginState,
       avatarUrl: existing.customAvatar ? existing.avatarUrl : sync.avatarUrl ?? existing.avatarUrl,
@@ -2413,6 +2416,7 @@ var ConfigStore = class {
         note: sync.note,
         pinned: sync.pinned,
         proxyUrl: "",
+        timezone: sync.timezone,
         zoomFactor: 1,
         muted: false,
         tags: [...sync.tags],
@@ -2540,6 +2544,7 @@ var ConfigStore = class {
         note: capString(item.note, IMPORT_CAPS.note),
         pinned: Boolean(item.pinned),
         proxyUrl: typeof item.proxyUrl === "string" ? item.proxyUrl : "",
+        timezone: typeof item.timezone === "string" && item.timezone.trim() ? item.timezone.trim().slice(0, 64) : void 0,
         zoomFactor: clampZoom(item.zoomFactor),
         muted: Boolean(item.muted),
         tags: Array.isArray(item.tags) ? item.tags.filter((t) => typeof t === "string" && t !== "\u53E0\u53F7\u5BFC\u5165").slice(0, 12) : void 0,
@@ -3793,6 +3798,20 @@ function isHookValueFresh(collectedAt, lastNotLoggedInAt) {
   if (!collectedAt) return lastNotLoggedInAt === 0;
   return collectedAt >= lastNotLoggedInAt;
 }
+function isPlaceholderAccountName(name) {
+  const t = (name ?? "").trim();
+  if (!t) return true;
+  return /^(muse|hark|chatgpt|claude|gemini|grok|deepseek|kimi|doubao|豆包|通义千问|千问|文心一言|智谱清言|腾讯元宝|元宝|讯飞星火|星火|海螺|阶跃星辰|自定义)(\s*账号?)?\s*\d*$/i.test(t) || /^(主力号|备用号|新\s*muse\s*账号|整理邮件|新账号|账号\s*\d+)$/i.test(t) || /^muse[，,\-\s]/i.test(t) || /助你办妥/i.test(t);
+}
+function isIdentityComplete(acct) {
+  const synced = Boolean(acct.profileSyncedAt);
+  const nameDone = Boolean(acct.customName) || !isPlaceholderAccountName(acct.name) && (synced || acct.profileNameConfidence != null);
+  const avatarDone = Boolean(acct.customAvatar) || Boolean(acct.avatarUrl) && (synced || acct.profileAvatarConfidence != null);
+  return nameDone && avatarDone;
+}
+function shouldAutoSyncIdentity(platform, acct) {
+  return platform === "muse" && !isIdentityComplete(acct);
+}
 
 // src/lib/profileValidation.ts
 var AVATAR_MIN_CONFIDENCE = 60;
@@ -4052,6 +4071,46 @@ function decideProfileUpdate(existing, candidate, opts = {}) {
   return decision;
 }
 
+// src/lib/timezone.ts
+function parseAccountTimezone(raw) {
+  const tz = (raw ?? "").trim();
+  if (!tz) return null;
+  if (tz.length > 64 || !/^[A-Za-z0-9_+\-/]+$/.test(tz)) return null;
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+}
+
+// src/lib/proxyRules.ts
+function normalizeProxyRules(raw) {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let url;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    return null;
+  }
+  const scheme = url.protocol.replace(/:$/, "").toLowerCase();
+  if (!url.hostname) return null;
+  const host = url.port ? `${url.hostname}:${url.port}` : url.hostname;
+  const username = url.username ? decodeURIComponent(url.username) : void 0;
+  const password = url.password ? decodeURIComponent(url.password) : void 0;
+  if (scheme === "http" || scheme === "https") {
+    return { rules: `http=${host};https=${host}`, username, password };
+  }
+  if (scheme === "socks5" || scheme === "socks5h" || scheme === "socks") {
+    return { rules: `socks5://${host}`, username, password };
+  }
+  if (scheme === "socks4") {
+    return { rules: `socks4://${host}`, username, password };
+  }
+  return null;
+}
+
 // src/lib/quota.ts
 var DEFAULT_MUSE_SUB_ACTION_ID = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
 var KEYWORD = /(剩余|额度|用量|配额|限额|可用次数|已用|quota|usage|remaining|limit|resets?|重置|恢复|刷新|weekly|additional tokens)/i;
@@ -4223,6 +4282,12 @@ function parseQuotaPayload(text) {
   if (/"(?:quotaStatus|quota_status)"\s*[:=]\s*"LOW"/i.test(text)) return "\u989D\u5EA6\u504F\u4F4E";
   return topup ? `\u9644\u52A0\u989D\u5EA6 ${topup}`.slice(0, 64) : null;
 }
+function isQuotaLabel(label) {
+  if (!label) return false;
+  const q = label.trim();
+  if (!q || q.length > 80) return false;
+  return q.split(/\s*·\s*/).every((seg) => /^(已使用|已用|剩余|已用额度|剩余额度|额度已用|额度剩余)\s*\d+(?:\.\d+)?\s*%(（已用\s*\d+(?:\.\d+)?\s*%）)?$/.test(seg) || /^剩余\s*\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?(\s*条)?$/.test(seg) || /^剩余\s*\d+\s*条(\s*·.*)?$/.test(seg) || /^(额度充足|额度不足|额度偏低|已用尽|无限额度|额度已用完)$/.test(seg) || /^(\d{1,2}月\d{1,2}日|\d{1,2}:\d{2}|\d+\s*(天|小时|分钟)后|明天|今日|下周|下月).*重置.*$/.test(seg) || /^重置(时间)?\s*[:：]?.*\d.*$/.test(seg) || /^(基础|附加|加量包|Top-?up)\s*剩余.*\d.*$/i.test(seg) || /^(今日|额度池|每日|每周|每月)剩余\s*\d+(?:\.\d+)?\s*%(（已用\s*[\d.]+\/[\d.]+）)?$/.test(seg) || /^剩余额度\s*[\d.]+$/.test(seg));
+}
 function quotaRemainingPercent(label) {
   if (!label) return null;
   if (/已用尽|额度已用完|depleted/i.test(label)) return 0;
@@ -4248,7 +4313,31 @@ function parseQuotaProbe(r) {
     const label = parseQuotaPayload(p);
     if (label) return label;
   }
-  return parseQuotaLabel(r.lines ?? []);
+  const fromLines = parseQuotaLabel(r.lines ?? []);
+  if (fromLines) return fromLines;
+  return r.hookLabel && isQuotaLabel(r.hookLabel) ? r.hookLabel.trim() : null;
+}
+function parseHookQuotaResult(raw) {
+  let obj = null;
+  if (typeof raw === "string") {
+    if (raw.length > 2e3) return null;
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  } else if (raw && typeof raw === "object") {
+    obj = raw;
+  }
+  if (!obj || obj.source !== "hook" || obj.reason !== "ok") return null;
+  const label = typeof obj.label === "string" ? obj.label.trim() : "";
+  if (!isQuotaLabel(label)) return null;
+  const cachedAt = typeof obj.cachedAt === "number" && obj.cachedAt > 0 ? obj.cachedAt : void 0;
+  return { label, cachedAt };
+}
+function shouldForceQuotaAfterLogin(hasLabel, reason) {
+  if (!hasLabel) return true;
+  return reason === "not_logged_in" || reason === "page_not_ready";
 }
 function diagnoseQuotaProbe(probe, label, ctx) {
   const endpointsTried = (probe?.diag?.endpoints ?? []).slice(0, 20);
@@ -4353,11 +4442,25 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
     if (out.payloads.length > 12) out.payloads.length = 12;
     return true;
   };
+  // Quota-hook cache (__muse_cached_quota__): read explicitly, fresh
+  // only, and kept OUT of the generic storage scan below so a stale
+  // cached reading can never shadow this probe's fresh fetches.
+  // parseQuotaProbe uses it strictly as the last fallback.
+  try {
+    let rec = window.__aiproCachedQuota || null;
+    if (!rec || !rec.label) {
+      try { rec = JSON.parse(localStorage.getItem('__muse_cached_quota__') || 'null'); } catch (e) {}
+    }
+    if (rec && typeof rec.label === 'string' && rec.label &&
+        Date.now() - (rec.at || 0) < 24 * 3600 * 1000) {
+      out.hookLabel = rec.label.slice(0, 80);
+    }
+  } catch (e) {}
   try {
     for (const store of [localStorage, sessionStorage]) {
       for (let i = 0; i < store.length && i < 200; i++) {
         const k = store.key(i);
-        if (k && /(usage|quota|subscription|billing|entitlement|plan|limit)/i.test(k)) scanJson(store.getItem(k));
+        if (k && k !== '__muse_cached_quota__' && /(usage|quota|subscription|billing|entitlement|plan|limit)/i.test(k)) scanJson(store.getItem(k));
       }
     }
   } catch (e) {}
@@ -4590,6 +4693,249 @@ var QUOTA_PROBE_SCRIPT = `(async () => {
   return out;
 })()`;
 
+// src/lib/quotaHook.ts
+var QUOTA_HOOK_SCRIPT = `(function(){try{
+var host=(location.hostname||'').toLowerCase();
+var isMuse=/(^|\\.)muse\\.ai$/.test(host);
+var isHark=/(^|\\.)hark\\.com$/.test(host);
+if(!isMuse&&!isHark)return;
+if(window.__aiproQuotaHooked)return;window.__aiproQuotaHooked=true;
+var CACHE_KEY='__muse_cached_quota__';
+function num(v){var n=typeof v==='number'?v:parseFloat(v);return isFinite(n)?n:null;}
+function fmtReset(raw){if(raw==null||raw==='')return '';var d=null;var n=Number(raw);
+if(isFinite(n)&&n>1e11)d=new Date(n);else if(isFinite(n)&&n>1e9)d=new Date(n*1000);
+else{var t=Date.parse(raw);if(isFinite(t))d=new Date(t);}
+if(!d||isNaN(d.getTime()))return '';
+var wd=['\u5468\u65E5','\u5468\u4E00','\u5468\u4E8C','\u5468\u4E09','\u5468\u56DB','\u5468\u4E94','\u5468\u516D'][d.getDay()];
+function p(v){return String(v).padStart(2,'0');}
+return (d.getMonth()+1)+'\u6708'+d.getDate()+'\u65E5 '+wd+' '+p(d.getHours())+':'+p(d.getMinutes())+' \u91CD\u7F6E';}
+function fmtNum(v){return v===Math.floor(v)?String(v):String(Math.round(v*10)/10);}
+var lastLabel='',lastAt=0;
+function publish(label,extra){
+if(!label)return;
+label=String(label).replace(/\\s+/g,' ').trim().slice(0,80);
+var now=Date.now();
+var rec={label:label,at:now};
+if(extra)for(var k in extra)rec[k]=extra[k];
+window.__aiproCachedQuota=rec;
+try{localStorage.setItem(CACHE_KEY,JSON.stringify(rec));}catch(e){}
+if(label===lastLabel&&now-lastAt<60000)return;
+lastLabel=label;lastAt=now;
+try{if(window.AiProBridge&&AiProBridge.quotaResult)
+AiProBridge.quotaResult(JSON.stringify({label:label,reason:'ok',source:'hook',lines:0,payloads:1,tried:0,ok:1}));}catch(e){}
+}
+// ---- Muse subscription.usage (JSON walk) ----
+function museLabel(u,top){
+if(!u||typeof u!=='object')return null;
+var used=num(u.percentUsed!=null?u.percentUsed:(u.usedPercent!=null?u.usedPercent:u.usagePercent));
+if(used==null){var rem=num(u.percentRemaining!=null?u.percentRemaining:u.remainingPercent);
+if(rem!=null)used=100-rem;}
+if(used==null){var frac=num(u.usedRatio!=null?u.usedRatio:u.usageRatio);
+if(frac!=null&&frac>=0&&frac<=1)used=frac*100;}
+var rs=fmtReset(u.resetsAt||u.resetAt||u.resets_at||u.nextResetAt||'');
+var state=String(u.state||'').toUpperCase();
+var qs=String(u.quotaStatus||'').toUpperCase();
+var row=typeof u.usageRowValueLabel==='string'?u.usageRowValueLabel.trim():'';
+var extra={subscription:{usage:{percentUsed:used,quotaStatus:u.quotaStatus||'',state:u.state||'',
+resetsAt:u.resetsAt||u.resetAt||'',usageRowValueLabel:row}}};
+if(top)extra.subscription.topupLabel=top;
+if(state==='UNLIMITED')return{label:(row||'\u65E0\u9650\u989D\u5EA6')+(top?' \xB7 \u9644\u52A0 '+top:''),extra:extra};
+if(used!=null){used=Math.max(0,Math.min(100,used));
+extra.subscription.usage.percentUsed=used;
+var label='\u5269\u4F59 '+Math.round(100-used)+'%\uFF08\u5DF2\u7528 '+Math.round(used)+'%\uFF09';
+if(rs)label+=' \xB7 '+rs;if(top)label+=' \xB7 \u9644\u52A0 '+top;
+return{label:label,extra:extra};}
+if(row)return{label:row+(rs?' \xB7 '+rs:'')+(top?' \xB7 \u9644\u52A0 '+top:''),extra:extra};
+if(qs==='DEPLETED')return{label:'\u5DF2\u7528\u5C3D',extra:extra};
+if(qs==='LOW')return{label:'\u989D\u5EA6\u504F\u4F4E',extra:extra};
+if(state==='ACTIVE'||qs==='NORMAL')return{label:'\u989D\u5EA6\u5145\u8DB3',extra:extra};
+return null;}
+function scanJson(root){
+var best=null,bestScore=-1,seen=0;
+function consider(u,top,score){var r=museLabel(u,top);if(r&&score>bestScore){best=r;bestScore=score;}}
+function walk(o,path,depth){
+if(!o||typeof o!=='object'||depth>10||seen++>6000)return;
+if(Array.isArray(o)){for(var i=0;i<o.length&&i<50;i++)walk(o[i],path,depth+1);return;}
+var top=typeof o.topupLabel==='string'?o.topupLabel.trim():
+(typeof o.topupRowValueLabel==='string'?o.topupRowValueLabel.trim():'');
+if(o.subscription&&typeof o.subscription==='object'){
+var sub=o.subscription;
+var stop=typeof sub.topupLabel==='string'?sub.topupLabel.trim():
+(typeof sub.topupRowValueLabel==='string'?sub.topupRowValueLabel.trim():top);
+if(sub.usage)consider(sub.usage,stop,100);
+consider(sub,stop,60);}
+if(path==='usage')consider(o,top,90);
+if(o.percentUsed!=null||o.quotaStatus!=null||o.usageRowValueLabel!=null)
+consider(o,top,path==='subscription'?80:40);
+for(var k in o){var v=o[k];if(v&&typeof v==='object')walk(v,k,depth+1);}}
+walk(root,'',0);
+if(best)return best;
+// Hark billing windows {daily:{used,limit,resetsAt},pool:{...}}
+if(isHark){
+var wins=[];
+function win(key,label){
+var found=null,seen2=0;
+(function hunt(o,depth){
+if(found||!o||typeof o!=='object'||depth>8||seen2++>4000)return;
+if(Array.isArray(o)){for(var i=0;i<o.length&&i<50;i++)hunt(o[i],depth+1);return;}
+var w=o[key];
+if(w&&typeof w==='object'){
+var used=num(w.used!=null?w.used:(w.usage!=null?w.usage:(w.consumed!=null?w.consumed:w.spent)));
+var limit=num(w.limit!=null?w.limit:(w.total!=null?w.total:(w.quota!=null?w.quota:(w.cap!=null?w.cap:w.allowance))));
+if(used!=null&&limit!=null&&limit>0&&used>=0)
+found={label:label,used:used,limit:limit,resetsAt:w.resetsAt||w.resetAt||''};}
+for(var k in o){var v=o[k];if(v&&typeof v==='object')hunt(v,depth+1);}})(root,0);
+return found;}
+var daily=win('daily','\u4ECA\u65E5'),pool=win('pool','\u989D\u5EA6\u6C60');
+if(daily)wins.push(daily);if(pool)wins.push(pool);
+if(wins.length){
+wins.sort(function(a,b){return b.used/b.limit-a.used/a.limit;});
+var parts=wins.map(function(w){
+var left=Math.max(0,Math.min(100,Math.round((1-w.used/w.limit)*100)));
+return w.label+'\u5269\u4F59 '+left+'%\uFF08\u5DF2\u7528 '+fmtNum(w.used)+'/'+fmtNum(w.limit)+'\uFF09';});
+var rs=fmtReset(wins[0].resetsAt);
+var pct=Math.max(0,Math.min(100,wins[0].used/wins[0].limit*100));
+return{label:parts.join(' \xB7 ')+(rs?' \xB7 '+rs:''),
+extra:{subscription:{usage:{percentUsed:pct,resetsAt:wins[0].resetsAt||''}},
+daily:daily,pool:pool}};}
+// Generic explicit remaining credits/count.
+var credits=null,seen3=0;
+(function hunt2(o,depth){
+if(credits!=null||!o||typeof o!=='object'||depth>8||seen3++>4000)return;
+if(Array.isArray(o)){for(var i=0;i<o.length&&i<50;i++)hunt2(o[i],depth+1);return;}
+var keys=['remainingCredits','creditsRemaining','remainingCount','availableCount','quotaRemaining','remainingQuota'];
+for(var i=0;i<keys.length;i++){var v=num(o[keys[i]]);
+if(v!=null&&v>=0){credits=v;return;}}
+for(var k in o){var vv=o[k];if(vv&&typeof vv==='object')hunt2(vv,depth+1);}})(root,0);
+if(credits!=null)return{label:'\u5269\u4F59\u989D\u5EA6 '+fmtNum(credits),extra:{remainingCredits:credits}};
+}
+return null;}
+// ---- React Flight / non-JSON text: scope to subscription>usage ----
+function extractObj(text,key){
+var m=new RegExp('"'+key+'"\\\\s*:\\\\s*\\\\{','i').exec(text);if(!m)return null;
+var i=m.index+m[0].length,start=i,depth=1,inStr=false,esc=false;
+for(;i<text.length;i++){var c=text[i];
+if(esc){esc=false;continue;}
+if(c==='\\\\'&&inStr){esc=true;continue;}
+if(c==='"'){inStr=!inStr;continue;}
+if(inStr)continue;
+if(c==='{')depth++;else if(c==='}'){depth--;if(depth===0)return text.slice(start,i);}}
+return text.slice(start);}
+function field(scope,name){
+var m=scope.match(new RegExp('"'+name+'"\\\\s*:\\\\s*"?([^",}\\\\]]+)','i'));
+return m?m[1].trim():'';}
+function scanText(text){
+if(!text||text.length>600000)return null;
+if(!/(percentUsed|quotaStatus|usageRowValueLabel|topupLabel|topupRowValueLabel|"daily"|"pool"|remainingCredits)/.test(text))return null;
+try{var root=JSON.parse(text);var r=scanJson(root);if(r)return r;}catch(e){}
+var sub=extractObj(text,'subscription');
+var scope=sub?extractObj(sub,'usage'):null;
+if(scope==null&&sub&&/(percentUsed|quotaStatus)/.test(sub))scope=sub;
+if(scope==null)return null;
+var topScope=sub||text;
+var top=field(topScope,'topupLabel')||field(topScope,'topupRowValueLabel');
+var u={percentUsed:field(scope,'percentUsed')||field(scope,'usedPercent'),
+percentRemaining:field(scope,'percentRemaining')||field(scope,'remainingPercent'),
+quotaStatus:field(scope,'quotaStatus'),state:field(scope,'state'),
+resetsAt:field(scope,'resetsAt')||field(scope,'resetAt'),
+usageRowValueLabel:field(scope,'usageRowValueLabel')};
+if(u.percentUsed==='')delete u.percentUsed;
+if(u.percentRemaining==='')delete u.percentRemaining;
+return museLabel(u,top);}
+window.__aiproScanQuota=function(text){
+try{var r=scanText(text);if(r)publish(r.label,r.extra);return !!r;}catch(e){return false;}};
+// ---- network wrap (gated: quota-ish URLs / Next-Action / RSC) ----
+var GATE=/(subscription|usage|billing|quota|entitlement|credits|balance|limits|account|settings|bootstrap|session|\\/me(\\/|$|\\?)|_rsc=)/i;
+function gated(url,init){
+try{
+var u=String(url||'');
+if(GATE.test(u))return true;
+var path=u.split('?')[0];
+if(isMuse&&(path==='/'||path===''||/\\/$/.test(path))){
+var h=init&&init.headers;
+if(h){if(typeof h.get==='function'&&h.get('Next-Action'))return true;
+if(h['Next-Action']||h['next-action'])return true;}
+if(init&&String(init.method||'').toUpperCase()==='POST')return true;}
+}catch(e){}
+return false;}
+var of=window.fetch;
+if(of){window.fetch=function(){
+var args=arguments,url='',init=args[1];
+try{url=typeof args[0]==='string'?args[0]:(args[0]&&args[0].url)||'';
+if(!init&&args[0]&&args[0].method)init={method:args[0].method,headers:args[0].headers};}catch(e){}
+var p=of.apply(this,args);
+if(gated(url,init)){p.then(function(r){try{
+var ct=(r.headers&&r.headers.get('content-type'))||'';
+if(/event-stream/.test(ct))return;
+if(ct&&!/(json|text|flight|x-component)/i.test(ct))return;
+r.clone().text().then(function(t){
+if(t&&t.length<=600000)window.__aiproScanQuota(t);}).catch(function(){});
+}catch(e){}}).catch(function(){});}
+return p;};}
+var ox=XMLHttpRequest.prototype.open,os=XMLHttpRequest.prototype.send;
+XMLHttpRequest.prototype.open=function(){this.__aiproUrl=arguments[1];
+return ox.apply(this,arguments);};
+XMLHttpRequest.prototype.send=function(){var x=this;
+if(gated(x.__aiproUrl||'',null)){
+x.addEventListener('load',function(){try{
+var ct='';try{ct=x.getResponseHeader('content-type')||'';}catch(e){}
+if(/event-stream/.test(ct))return;
+if(x.responseText&&x.responseText.length<=600000)
+window.__aiproScanQuota(x.responseText);}catch(e){}});}
+return os.apply(this,arguments);};
+// ---- trigger the page's own quota fetch ----
+var lastTrigger=0;
+window.__aiproTriggerQuota=function(force){
+try{
+var now=Date.now();
+if(!force&&now-lastTrigger<60000)return false;
+if(/\\/(login|signin|sign-in|auth)(\\/|$)/i.test(location.pathname||''))return false;
+lastTrigger=now;
+if(isHark){
+fetch('/api/billing/summary',{credentials:'include',
+headers:{'Accept':'application/json'}})
+.then(function(r){return r.ok?r.text():'';})
+.then(function(t){if(t)window.__aiproScanQuota(t);}).catch(function(){});
+return true;}
+var actionId=window.__aiproQuotaActionId||'40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
+fetch('/',{method:'POST',credentials:'include',
+headers:{'Next-Action':actionId,'Accept':'text/x-component',
+'Content-Type':'text/plain;charset=UTF-8'},
+body:'[{"includeAgreement":true}]'})
+.then(function(r){return r.ok?r.text():'';})
+.then(function(t){if(t&&window.__aiproScanQuota(t))
+window.__aiproQuotaActionId=actionId;}).catch(function(){});
+return true;
+}catch(e){return false;}};
+// Cached reading first (instant list update), then one delayed
+// trigger if the cache is stale \u2014 the page may never call the
+// subscription action on the chat surface by itself.
+try{
+var cached=null;
+try{cached=JSON.parse(localStorage.getItem(CACHE_KEY)||'null');}catch(e){}
+if(cached&&cached.label&&Date.now()-(cached.at||0)<24*3600*1000){
+window.__aiproCachedQuota=cached;
+publish(cached.label,cached);
+lastLabel='';}
+if(!cached||Date.now()-(cached.at||0)>15*60*1000){
+setTimeout(function(){window.__aiproTriggerQuota(false);},3500);}
+}catch(e){}
+}catch(e){}})()`;
+var DESKTOP_QUOTA_BRIDGE_SCRIPT = `(function(){try{
+if(window.__aiproQuotaBridge)return;window.__aiproQuotaBridge=true;
+window.AiProBridge={quotaResult:function(s){try{
+var payload=String(s||'');
+try{var o=JSON.parse(payload);
+if(window.__aiproCachedQuota&&window.__aiproCachedQuota.at)
+o.cachedAt=window.__aiproCachedQuota.at;
+payload=JSON.stringify(o);}catch(e){}
+window.postMessage({__aiproQuotaResult:payload},window.location.origin);
+}catch(e){}}};
+}catch(e){}})()`;
+function quotaTriggerScript(force) {
+  return `(function(){try{return typeof window.__aiproTriggerQuota==='function'?window.__aiproTriggerQuota(${force ? "true" : "false"})===true:false;}catch(e){return false;}})()`;
+}
+
 // src/lib/userAgent.ts
 var CHROME_TOKEN = /Chrome\/(\d+(?:\.\d+){0,3})/;
 var PLATFORM_SEGMENT = /^Mozilla\/5\.0 \(([^)]*)\)/;
@@ -4721,50 +5067,37 @@ function isLoginRedirectUrl(finalUrl, requestUrl) {
   if (/(^|\.)accounts\.google\.com$/i.test(u.hostname)) return true;
   return /\/(login|signin|sign-in)(\/|$)/i.test(u.pathname) || /\/auth\/(login|signin|sign-in)(\/|$)/i.test(u.pathname);
 }
-function buildCookieHeader(cookies, nowSec = Math.floor(Date.now() / 1e3), targetHost) {
-  const host = (targetHost ?? "").trim().toLowerCase().replace(/^\./, "");
-  const byName = /* @__PURE__ */ new Map();
-  const better = (a, b) => {
-    for (let i = 0; i < a.length; i++) {
-      if (a[i] !== b[i]) return a[i] > b[i];
-    }
-    return false;
-  };
+function buildEntryCookieHeader(cookies, entryUrl, nowSec = Math.floor(Date.now() / 1e3)) {
+  let host = "";
+  let path5 = "/";
+  try {
+    const u = new URL(entryUrl);
+    host = u.hostname.toLowerCase();
+    path5 = u.pathname || "/";
+  } catch {
+  }
+  const pairs = [];
   for (const c of cookies ?? []) {
     const name = (c?.name ?? "").trim();
     const value = c?.value ?? "";
-    if (!name || !value || /[\s;=]/.test(name)) continue;
+    if (!name || /[\s;=]/.test(name)) continue;
     if (/[\r\n]/.test(value)) continue;
     if (c.expirationDate && c.expirationDate <= nowSec) continue;
     const domainRaw = (c.domain ?? "").trim().toLowerCase();
-    const domain = domainRaw.replace(/^\./, "");
     const isDomainCookie = domainRaw.startsWith(".") || c.hostOnly === false;
-    let domainTier = 1;
-    if (domain && host) {
-      if (!isDomainCookie && domain === host) {
-        domainTier = 3;
-      } else if (isDomainCookie && (domain === host || host.endsWith(`.${domain}`))) {
-        domainTier = 2;
-      } else {
-        continue;
-      }
-    } else if (domain) {
-      domainTier = 2;
-    }
-    const path5 = c.path || "/";
-    const rank = [
-      domainTier,
-      path5 === "/" ? 1 : 0,
-      domain.length,
-      path5.length
-    ];
-    const prev = byName.get(name);
-    if (!prev || better(rank, prev.rank)) {
-      byName.set(name, { value, rank });
-    }
+    const domain = domainRaw.replace(/^\./, "");
+    const domainMatches = !domain ? false : isDomainCookie ? host === domain || host.endsWith(`.${domain}`) : host === domain;
+    if (!domainMatches) continue;
+    const cookiePath = c.path || "/";
+    const pathMatches2 = path5 === cookiePath || path5.startsWith(cookiePath) && (cookiePath.endsWith("/") || path5[cookiePath.length] === "/");
+    if (!pathMatches2) continue;
+    pairs.push({ pathLen: cookiePath.length, pair: `${name}=${value}` });
   }
-  const parts = [...byName.entries()].map(([n, v]) => `${n}=${v.value}`);
-  return { header: parts.join("; "), count: parts.length };
+  pairs.sort((a, b) => b.pathLen - a.pathLen);
+  return {
+    header: pairs.map((p) => p.pair).join("; "),
+    count: pairs.length
+  };
 }
 function extractNextStaticChunks(html, baseUrl, limit = 12) {
   const out = [];
@@ -5086,7 +5419,7 @@ async function postMuseSubAction(ctx, actionId) {
     },
     "next-action"
   );
-  if (res.loginRedirect || isUnauth(res.status)) {
+  if (res.loginRedirect || res.status === 401) {
     return { label: null, unauthenticated: true };
   }
   if (res.status < 200 || res.status >= 300) {
@@ -5104,7 +5437,7 @@ async function fetchMuseQuota(ctx) {
     headers: { ...museHeaders(), "Content-Type": "application/json" },
     body: "{}"
   });
-  if (auth.loginRedirect || isUnauth(auth.status) || auth.status >= 200 && auth.status < 300 && sessionVerdict("muse", auth.text) === "out") {
+  if (auth.loginRedirect || auth.status === 401 || auth.status >= 200 && auth.status < 300 && sessionVerdict("muse", auth.text) === "out") {
     return done(ctx, null, { unauthenticated: true, detail: "\u539F\u751F\u63A5\u53E3\u672A\u767B\u5F55" });
   }
   const firstId = discoveredActionId ?? DEFAULT_MUSE_SUB_ACTION_ID;
@@ -5555,6 +5888,7 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
   try {
     if (window.__aiproAvatar) hook.hookAvatarSrc = String(window.__aiproAvatar).slice(0, 2048);
     if (window.__aiproName) hook.hookName = String(window.__aiproName).slice(0, 80);
+    if (window.__aiproEmail) hook.hookEmail = String(window.__aiproEmail).slice(0, 128);
     if (window.__aiproIdentityAt) hook.hookCollectedAt = window.__aiproIdentityAt;
   } catch {}
 
@@ -6016,7 +6350,7 @@ var EXTRACT_PROFILE_SCRIPT = `(() => {
   });
 
   if (outAvatars.length === 0 && nameCandidates.length === 0 &&
-      !scheduledTasks && !hook.hookAvatarSrc && !hook.hookName) {
+      !scheduledTasks && !hook.hookAvatarSrc && !hook.hookName && !hook.hookEmail) {
     return null;
   }
   return {
@@ -6190,7 +6524,7 @@ async function clearHookIdentity(wc) {
   if (wc.isDestroyed()) return;
   try {
     await wc.executeJavaScript(
-      'try{window.__aiproAvatar="";window.__aiproName="";window.__aiproIdentityAt=0;}catch(e){}',
+      'try{window.__aiproAvatar="";window.__aiproName="";window.__aiproEmail="";window.__aiproIdentityAt=0;}catch(e){}',
       true
     );
   } catch {
@@ -6260,8 +6594,10 @@ async function extractAndSyncProfile(wc, ses, platform, lastNotLoggedInAt = 0) {
       }
     }
     const uncertain = avatarPool.length > 0 && !avatarUrl || namePool.length > 0 && !name;
-    if (!name && !avatarUrl && !raw.scheduledTasks && !uncertain) return null;
+    const email = hookFresh && raw.hookEmail && /^[^\s@]{1,64}@[^\s@]{1,64}\.[^\s@]{2,24}$/.test(raw.hookEmail.trim()) ? raw.hookEmail.trim().slice(0, 128) : void 0;
+    if (!name && !avatarUrl && !email && !raw.scheduledTasks && !uncertain) return null;
     return {
+      email,
       name,
       nameConfidence,
       avatarUrl,
@@ -6701,10 +7037,6 @@ function normalizeUrl(raw) {
 function accountQuotaChanged(account, label) {
   return Boolean(account) && account.quotaLabel !== label;
 }
-function isPlaceholderAccountName(name) {
-  const t = name.trim();
-  return /^(Muse\s+\d+|主力号|备用号|新\s*Muse\s*账号|整理邮件)$/i.test(t) || /^Muse[，,\-\s]/i.test(t) || /助你办妥/i.test(t);
-}
 var ViewManager = class {
   mainWindow;
   store;
@@ -6712,6 +7044,9 @@ var ViewManager = class {
   runtime = /* @__PURE__ */ new Map();
   registeredSessions = /* @__PURE__ */ new Set();
   appliedProxies = /* @__PURE__ */ new Map();
+  /** Proxy-auth credentials per partition (memory only, from the
+   *  account/global proxy URL userinfo; answered on `login` events). */
+  proxyCredentials = /* @__PURE__ */ new Map();
   profileSyncTimers = /* @__PURE__ */ new Map();
   lastProfileSyncAt = /* @__PURE__ */ new Map();
   /** Extraction attempts since login was confirmed (reset on success/logout). */
@@ -7241,10 +7576,116 @@ var ViewManager = class {
     }
   }
   /**
+   * Quota-hook capture forwarded by the account-view preload bridge
+   * (AiProBridge -> postMessage -> IPC). This is the path that was
+   * missing on desktop: the hook published into the void, so a
+   * subscription/billing response the page itself fetched never
+   * reached the subtitle. Attributed by sender webContents (account
+   * tab or popout), label re-validated, muse/hark only.
+   */
+  handleQuotaHookResult(webContentsId, raw) {
+    const parsed = parseHookQuotaResult(raw);
+    if (!parsed) return;
+    let accountId;
+    for (const [id, group] of this.accountTabs.entries()) {
+      if (group.tabs.some(
+        (t) => !t.view.webContents.isDestroyed() && t.view.webContents.id === webContentsId
+      )) {
+        accountId = id;
+        break;
+      }
+    }
+    if (!accountId) {
+      for (const [win, id] of this.popoutAccountByWindow.entries()) {
+        if (!win.isDestroyed() && win.webContents.id === webContentsId) {
+          accountId = id;
+          break;
+        }
+      }
+    }
+    if (!accountId) return;
+    const account = this.store.getAccount(accountId);
+    const rt = this.runtime.get(accountId);
+    if (!account || !rt) return;
+    const platform = accountPlatform(account);
+    if (platform !== "muse" && platform !== "hark") return;
+    const capturedAt = parsed.cachedAt ?? Date.now();
+    const ageMs = Date.now() - capturedAt;
+    if (ageMs > 24 * 36e5) return;
+    const labelChanged = accountQuotaChanged(account, parsed.label) || rt.quotaLabel !== parsed.label;
+    if (!labelChanged && ageMs > 15 * 6e4) return;
+    if (!labelChanged && rt.quotaDiag?.reason === "ok" && Date.now() - (rt.quotaCheckedAt ?? 0) < 6e4) return;
+    rt.quotaLabel = parsed.label;
+    rt.quotaCheckedAt = capturedAt;
+    rt.quotaDiag = {
+      at: capturedAt,
+      reason: "ok",
+      payloadCount: 1,
+      lineCount: 0,
+      endpointsTried: [],
+      source: "page",
+      detail: "\u9875\u9762\u989D\u5EA6\u63A2\u9488\uFF08hook\uFF09"
+    };
+    this.lastQuotaAt.set(accountId, capturedAt);
+    const patch = { quotaCheckedAt: capturedAt };
+    if (accountQuotaChanged(account, parsed.label)) {
+      patch.quotaLabel = parsed.label;
+    }
+    if (account.quotaUnknownReason) patch.quotaUnknownReason = void 0;
+    this.store.updateAccount(accountId, patch, {
+      touch: Boolean(patch.quotaLabel)
+    });
+    if (patch.quotaLabel) this.maybeQuotaAlert(account, parsed.label);
+    this.emitSnapshot();
+  }
+  /**
+   * Make sure the in-page quota hook exists in this tab and replay
+   * the page's own subscription/billing fetch. The preload normally
+   * installs the hook at document-start, but (a) it is silently
+   * skipped when profileHookPreload.js is missing (unbuilt dev
+   * tree), (b) webFrame.executeJavaScript from preload is async, so
+   * the page's first quota fetch can beat the wrap, and (c) the
+   * hook's one self-trigger at +3.5s is spent if the user was still
+   * logging in. Nobody called __aiproTriggerQuota from the main
+   * process before. Muse/hark only; never on a login page.
+   */
+  async ensureQuotaHookAndTrigger(accountId, force = false) {
+    const account = this.store.getAccount(accountId);
+    if (!account) return false;
+    const platform = accountPlatform(account);
+    if (platform !== "muse" && platform !== "hark") return false;
+    const tab = this.getActiveTab(accountId);
+    if (!tab || tab.view.webContents.isDestroyed()) return false;
+    const wc = tab.view.webContents;
+    const url = wc.getURL();
+    if (!/^https?:/i.test(url) || isLoginUrl(platform, url)) return false;
+    try {
+      const hooked = await wc.executeJavaScript(
+        'typeof window.__aiproTriggerQuota === "function"',
+        true
+      );
+      if (!hooked) {
+        await wc.executeJavaScript(
+          `${DESKTOP_QUOTA_BRIDGE_SCRIPT};${QUOTA_HOOK_SCRIPT}`,
+          true
+        );
+      }
+      if (wc.isDestroyed()) return false;
+      return Boolean(await wc.executeJavaScript(
+        quotaTriggerScript(force),
+        true
+      ));
+    } catch {
+      return false;
+    }
+  }
+  /**
    * Native quota: protocol HTTP from the main process with this
    * account partition's own cookies (session.fromPartition(...)
-   * .cookies.get scoped to the platform origin) via the session's
-   * fetch, so the per-account proxy still applies. Muse server
+   * cookies across every provider cookie host) via net.request on
+   * the account session with credentials omitted, so the
+   * per-account proxy applies but only the manual Cookie header is
+   * sent （叠号 reqwest model). Muse server
    * action / Hark billing summary / ChatGPT backend-api (see
    * lib/nativeQuota.ts). Cookie values never leave the header.
    * Returns null for platforms without a native flow.
@@ -7254,45 +7695,87 @@ var ViewManager = class {
     if (!isNativeQuotaPlatform(platform)) return null;
     const origin = NATIVE_QUOTA_ORIGIN[platform];
     this.ensureDownloadListener(account.id);
-    await this.applyProxyForAccount(account).catch(() => void 0);
+    const effectiveProxy = account.proxyUrl.trim() || this.store.getSettings().globalProxyUrl.trim();
+    try {
+      await this.applyProxyForAccount(account);
+    } catch (err) {
+      if (effectiveProxy) {
+        return {
+          label: null,
+          endpointsTried: [],
+          cookieCount: 0,
+          detail: `\u4EE3\u7406\u4E0D\u53EF\u7528\uFF0C\u5DF2\u963B\u6B62\u76F4\u8FDE\uFF1A${err instanceof Error ? err.message : String(err)}`
+        };
+      }
+    }
     const ses = import_electron8.session.fromPartition(this.getPartition(account.id));
-    const queryUrls = platform === "hark" ? [`${origin}/`, "https://hark.com/"] : platform === "muse" ? [
-      `${origin}/`,
-      "https://www.muse.ai/",
-      "https://meta.com/",
-      "https://www.meta.com/",
-      "https://meta.ai/"
-    ] : [`${origin}/`];
-    const cookies = (await Promise.all(
-      queryUrls.map((url) => ses.cookies.get({ url }).catch(() => []))
-    )).flat();
-    const { header, count } = buildCookieHeader(
+    const cookies = await ses.cookies.get({}).catch(() => []);
+    const { header, count } = buildEntryCookieHeader(
       cookies,
-      Math.floor(Date.now() / 1e3),
-      new URL(origin).hostname
+      `${origin}/`,
+      Math.floor(Date.now() / 1e3)
     );
     return fetchNativeQuota({
       platform,
       cookieHeader: header,
       cookieCount: count,
       userAgent: cleanUserAgent(ses.getUserAgent()),
-      fetchFn: async (url, init) => {
-        const ctl = new AbortController();
-        const timer = setTimeout(() => ctl.abort(), 1e4);
-        try {
-          const res = await ses.fetch(url, {
-            method: init?.method ?? "GET",
-            headers: init?.headers,
-            body: init?.body,
-            signal: ctl.signal,
-            redirect: "follow"
-          });
-          const body = await res.text();
-          return { status: res.status, url: res.url, text: async () => body };
-        } finally {
-          clearTimeout(timer);
+      fetchFn: (url, init) => new Promise((resolve, reject2) => {
+        let finalUrl = url;
+        const req = import_electron8.net.request({
+          method: init?.method ?? "GET",
+          url,
+          session: ses,
+          credentials: "omit",
+          redirect: "follow"
+        });
+        for (const [k, v] of Object.entries(init?.headers ?? {})) {
+          try {
+            req.setHeader(k, v);
+          } catch {
+          }
         }
-      }
+        const timer = setTimeout(() => {
+          req.abort();
+          reject2(new Error("quota request timeout"));
+        }, 1e4);
+        req.on("login", (authInfo, callback) => {
+          const cred = this.proxyCredentials.get(
+            this.getPartition(account.id)
+          );
+          if (authInfo.isProxy && cred) {
+            callback(cred.username, cred.password);
+          } else {
+            callback();
+          }
+        });
+        req.on("redirect", (_status, _method, redirectUrl) => {
+          finalUrl = redirectUrl;
+        });
+        req.on("response", (res) => {
+          const chunks = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () => {
+            clearTimeout(timer);
+            const body = Buffer.concat(chunks).toString("utf8");
+            resolve({
+              status: res.statusCode ?? 0,
+              url: finalUrl,
+              text: async () => body
+            });
+          });
+          res.on("error", (err) => {
+            clearTimeout(timer);
+            reject2(err);
+          });
+        });
+        req.on("error", (err) => {
+          clearTimeout(timer);
+          reject2(err);
+        });
+        if (init?.body) req.write(init.body);
+        req.end();
+      })
     });
   }
   /**
@@ -7448,6 +7931,21 @@ var ViewManager = class {
           null
         );
       }
+      if (platform === "muse" || platform === "hark") {
+        const triggered = await this.ensureQuotaHookAndTrigger(
+          accountId,
+          force
+        );
+        if (triggered && !tab.view.webContents.isDestroyed()) {
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+        if (tab.view.webContents.isDestroyed()) {
+          return finish(
+            diagnoseQuotaProbe(null, null, { at: Date.now() }),
+            null
+          );
+        }
+      }
       const probe = await tab.view.webContents.executeJavaScript(
         QUOTA_PROBE_SCRIPT,
         true
@@ -7539,11 +8037,16 @@ var ViewManager = class {
     }
   }
   refreshQuotaAfterLoginCheck(accountId) {
-    const reason = this.runtime.get(accountId)?.quotaDiag?.reason;
-    const force = reason === "not_logged_in" || reason === "page_not_ready";
-    if (force && Date.now() - (this.lastQuotaAttemptAt.get(accountId) ?? 0) < 6e4) {
+    const rt = this.runtime.get(accountId);
+    const account = this.store.getAccount(accountId);
+    const reason = rt?.quotaDiag?.reason;
+    const hasLabel = Boolean(rt?.quotaLabel ?? account?.quotaLabel);
+    const force = shouldForceQuotaAfterLogin(hasLabel, reason);
+    const throttleMs = reason === "no_signal" ? 3e5 : 6e4;
+    if (force && Date.now() - (this.lastQuotaAttemptAt.get(accountId) ?? 0) < throttleMs) {
       return;
     }
+    if (force) void this.ensureQuotaHookAndTrigger(accountId);
     void this.refreshQuota(accountId, force);
   }
   // ------------------------------------------ Google sign-in block
@@ -7617,19 +8120,51 @@ var ViewManager = class {
     }
     return false;
   }
+  /**
+   * Apply the account's effective proxy (account > global > system).
+   * Throws on an unparseable/unsupported proxy URL or a setProxy
+   * failure; the applied-cache is written only AFTER success, so a
+   * failed apply is retried next time instead of being remembered
+   * as applied forever (both were fail-open bugs: quota requests
+   * silently went direct / via a stale proxy).
+   */
   async applyProxyForAccount(account) {
     const partition = this.getPartition(account.id);
     const effectiveProxy = account.proxyUrl.trim() || this.store.getSettings().globalProxyUrl.trim();
     if (this.appliedProxies.get(partition) === effectiveProxy) {
       return;
     }
-    this.appliedProxies.set(partition, effectiveProxy);
     const ses = import_electron8.session.fromPartition(partition);
     if (effectiveProxy) {
-      await ses.setProxy({ proxyRules: effectiveProxy });
+      const normalized = normalizeProxyRules(effectiveProxy);
+      if (!normalized) {
+        throw new Error(`\u4EE3\u7406\u5730\u5740\u683C\u5F0F\u4E0D\u652F\u6301\uFF1A${effectiveProxy.slice(0, 64)}`);
+      }
+      await ses.setProxy({ proxyRules: normalized.rules });
+      if (normalized.username) {
+        this.proxyCredentials.set(partition, {
+          username: normalized.username,
+          password: normalized.password ?? ""
+        });
+      } else {
+        this.proxyCredentials.delete(partition);
+      }
     } else {
       await ses.setProxy({ mode: "system" });
+      this.proxyCredentials.delete(partition);
     }
+    this.appliedProxies.set(partition, effectiveProxy);
+  }
+  /** Answer proxy-auth challenges for an embedded page from the
+   *  account proxy URL's userinfo (Electron has no other lever). */
+  attachProxyAuth(wc, accountId) {
+    wc.on("login", (event, _request, authInfo, callback) => {
+      if (!authInfo.isProxy) return;
+      const cred = this.proxyCredentials.get(this.getPartition(accountId));
+      if (!cred) return;
+      event.preventDefault();
+      callback(cred.username, cred.password);
+    });
   }
   ensureDownloadListener(accountId) {
     const partition = this.getPartition(accountId);
@@ -7797,6 +8332,9 @@ var ViewManager = class {
             nodeIntegration: false,
             sandbox: true,
             spellcheck: true,
+            additionalArguments: this.timezoneArgs(
+              this.store.getAccount(accountId) ?? {}
+            ),
             ...import_node_fs3.default.existsSync(import_node_path3.default.join(__dirname, "passkeyGuardPreload.js")) ? { preload: import_node_path3.default.join(__dirname, "passkeyGuardPreload.js") } : {}
           }
         }
@@ -7811,6 +8349,7 @@ var ViewManager = class {
       this.popoutWindows.add(popupWindow);
       popupWindow.on("closed", () => this.popoutWindows.delete(popupWindow));
       this.configurePopupRouting(popWc, partition, popupWindow, accountId);
+      this.attachProxyAuth(popWc, accountId);
       const checkPopupBlock = () => {
         void this.checkGoogleBlock(accountId, popWc).then((blocked) => {
           if (blocked && !popupWindow.isDestroyed()) popupWindow.close();
@@ -7818,12 +8357,21 @@ var ViewManager = class {
       };
       popWc.on("did-navigate", checkPopupBlock);
       popWc.on("did-stop-loading", checkPopupBlock);
+      popupWindow.on("closed", () => {
+        this.scheduleProfileCheck(accountId, 900);
+      });
     });
+  }
+  /** Per-account timezone passed to the preload via argv so the
+   *  override installs at document-start （叠号 initialization script). */
+  timezoneArgs(account) {
+    const tz = parseAccountTimezone(account.timezone);
+    return tz ? [`--aipro-timezone=${tz}`] : [];
   }
   async spawnTabView(account, targetUrl) {
     const partition = this.getPartition(account.id);
     this.ensureDownloadListener(account.id);
-    await this.applyProxyForAccount(account);
+    await this.applyProxyForAccount(account).catch(() => void 0);
     const hookPreload = import_node_path3.default.join(__dirname, "profileHookPreload.js");
     const view = new import_electron8.WebContentsView({
       webPreferences: {
@@ -7832,6 +8380,7 @@ var ViewManager = class {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: true,
+        additionalArguments: this.timezoneArgs(account),
         ...import_node_fs3.default.existsSync(hookPreload) ? { preload: hookPreload } : {}
       }
     });
@@ -7853,6 +8402,7 @@ var ViewManager = class {
     wc.setBackgroundThrottling(!this.isAccountVisible(account.id));
     this.configurePopupRouting(wc, partition, this.mainWindow, account.id);
     this.attachInputShortcuts(wc, account.id);
+    this.attachProxyAuth(wc, account.id);
     let crashReloads = 0;
     wc.on("render-process-gone", (_e, details) => {
       if (details.reason === "clean-exit" || wc.isDestroyed()) return;
@@ -7944,6 +8494,11 @@ var ViewManager = class {
       wc.setZoomFactor(this.store.getAccount(account.id)?.zoomFactor || 1);
       syncNav();
       void this.checkGoogleBlock(account.id, wc);
+      const rtQuota = this.runtime.get(account.id);
+      const quotaStale = !rtQuota?.quotaLabel || Date.now() - (rtQuota.quotaCheckedAt ?? 0) > 15 * 6e4;
+      if (quotaStale && isActiveTab()) {
+        void this.ensureQuotaHookAndTrigger(account.id);
+      }
     });
     wc.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return;
@@ -8022,7 +8577,10 @@ var ViewManager = class {
       (u) => !isLoginUrl(accountPlatform(account), u)
     );
     const urls = savedUrls.length > 0 ? savedUrls : [preferredInitialUrl(accountPlatform(account), account.url, {
-      identityComplete: this.identityComplete(account)
+      // Initial-URL choice only needs "looks logged in" (name+
+      // avatar present); the stricter identityComplete would
+      // send established Hark accounts back to the login page.
+      identityComplete: Boolean(account.avatarUrl) && !isPlaceholderAccountName(account.name)
     })];
     const tabs = [];
     for (const url of urls) {
@@ -8116,24 +8674,26 @@ var ViewManager = class {
     }
     this.emitSnapshot();
   }
-  /** Identity already fetched once (or fully customized): no auto re-fetch. */
+  /**
+   * Identity already fetched once after login (or fully customized):
+   * no auto re-fetch. Name+avatar merely being present is not enough
+   * (import/sync/typed-at-creation) — see isIdentityComplete.
+   */
   identityComplete(acct) {
-    const haveName = Boolean(acct.customName) || !isPlaceholderAccountName(acct.name);
-    const haveAvatar = Boolean(acct.customAvatar) || Boolean(acct.avatarUrl);
-    return haveName && haveAvatar;
+    return isIdentityComplete(acct);
+  }
+  /** No auto identity work left: Muse identity fetched once, or a
+   *  non-Muse platform (identity auto-refresh is Muse-only). */
+  identityAutoDone(acct) {
+    return !shouldAutoSyncIdentity(accountPlatform(acct), acct);
   }
   /** Debounced login check (navigation / open / SPA login transition). */
   scheduleProfileCheck(accountId, delayMs, force = false, resetCustom = false) {
     const acct = this.store.getAccount(accountId);
     if (!acct || accountPlatform(acct) === "custom") return;
-    if (!force && this.identityComplete(acct)) {
-      const rt = this.runtime.get(accountId);
-      if (rt && rt.profileSyncState !== "not_logged_in") {
-        rt.needsLogin = false;
-        if (rt.profileSyncState === "unknown" || rt.profileSyncState === "checking") {
-          rt.profileSyncState = "synced";
-        }
-      }
+    const rt0 = this.runtime.get(accountId);
+    if (!force && this.identityAutoDone(acct) && rt0?.profileSyncState === "synced") {
+      rt0.needsLogin = false;
       this.refreshQuotaAfterLoginCheck(accountId);
       return;
     }
@@ -8149,20 +8709,30 @@ var ViewManager = class {
     for (const id of this.getVisibleIds()) {
       const acct = this.store.getAccount(id);
       if (!acct || accountPlatform(acct) === "custom") continue;
-      if (this.identityComplete(acct)) {
+      const rt = this.runtime.get(id);
+      const state = rt?.profileSyncState ?? "unknown";
+      if (this.identityAutoDone(acct) && state === "synced") {
         this.refreshQuotaAfterLoginCheck(id);
         continue;
       }
-      const rt = this.runtime.get(id);
-      const state = rt?.profileSyncState ?? "unknown";
-      if (state === "not_logged_in" || state === "checking" || state === "logged_in_syncing") continue;
+      if (state === "checking" || state === "logged_in_syncing") continue;
       const tab = this.getActiveTab(acct.id);
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) continue;
+      if (state === "not_logged_in") {
+        const url = tab.view.webContents.getURL();
+        if (!/^https?:/i.test(url) || isLoginUrl(accountPlatform(acct), url)) continue;
+        if (Date.now() - (this.lastProfileCheckAt.get(id) ?? 0) < 6e4) {
+          continue;
+        }
+        void this.checkLoginAndSync(acct.id, false);
+        continue;
+      }
       const lastSync = this.lastProfileSyncAt.get(id) ?? 0;
       const lastCheck = this.lastProfileCheckAt.get(id) ?? 0;
       if (state === "synced" && Date.now() - lastSync < 10 * 6e4) continue;
       if (state === "sync_uncertain" && acct.avatarUrl && !isPlaceholderAccountName(acct.name) && Date.now() - lastSync < 10 * 6e4) continue;
       if ((state === "sync_failed" || state === "sync_uncertain") && Date.now() - lastCheck < profileRetryDelayMs(PROFILE_MAX_ATTEMPTS)) continue;
+      if ((state === "sync_failed" || state === "sync_uncertain") && acct.avatarUrl && !isPlaceholderAccountName(acct.name) && Date.now() - lastCheck < 10 * 6e4) continue;
       void this.checkLoginAndSync(acct.id, false);
     }
   }
@@ -8213,7 +8783,13 @@ var ViewManager = class {
       this.setProfileSyncState(accountId, "login_detected");
       if (!canFetchProfile(rt?.profileSyncState ?? "unknown")) return null;
       this.refreshQuotaAfterLoginCheck(accountId);
-      if (!force && this.identityComplete(account)) {
+      if (!force && platform !== "muse") {
+        this.profileSyncAttempts.delete(accountId);
+        this.setProfileSyncState(accountId, "sync_succeeded");
+        this.emitSnapshot();
+        return { name: account.name, avatarUrl: account.avatarUrl };
+      }
+      if (!force && this.identityComplete(account) && account.note?.trim()) {
         this.profileSyncAttempts.delete(accountId);
         if (!account.profileSyncedAt) {
           this.store.updateAccount(accountId, { profileSyncedAt: Date.now() });
@@ -8273,6 +8849,9 @@ var ViewManager = class {
         }
         patch.profileAvatarConfidence = decision.avatarConfidence;
         if (resetCustom) patch.customAvatar = false;
+      }
+      if (profile?.email && !fresh.note?.trim()) {
+        patch.note = profile.email;
       }
       if (profile?.scheduledTasks && platform === "muse") {
         if (JSON.stringify(fresh.scheduledTasks ?? []) !== JSON.stringify(profile.scheduledTasks)) {
@@ -8749,7 +9328,7 @@ var ViewManager = class {
     if (!account) return;
     const partition = this.getPartition(account.id);
     this.ensureDownloadListener(account.id);
-    await this.applyProxyForAccount(account);
+    await this.applyProxyForAccount(account).catch(() => void 0);
     const activeTab = this.getActiveTab(accountId);
     const targetUrl = activeTab && !activeTab.view.webContents.isDestroyed() ? activeTab.view.webContents.getURL() || account.url : account.url;
     const win = new import_electron8.BrowserWindow({
@@ -8764,6 +9343,7 @@ var ViewManager = class {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: true,
+        additionalArguments: this.timezoneArgs(account),
         ...import_node_fs3.default.existsSync(import_node_path3.default.join(__dirname, "profileHookPreload.js")) ? { preload: import_node_path3.default.join(__dirname, "profileHookPreload.js") } : {}
       }
     });
@@ -8773,6 +9353,7 @@ var ViewManager = class {
     wc.setAudioMuted(account.muted);
     wc.setZoomFactor(account.zoomFactor || 1);
     this.configurePopupRouting(wc, partition, win, account.id);
+    this.attachProxyAuth(wc, account.id);
     wc.on("context-menu", (_e, params) => {
       if (!win.isDestroyed()) {
         showWebContextMenu(win, this, account.id, wc, params, false);
@@ -8833,7 +9414,8 @@ var ViewManager = class {
     this.emitSnapshot();
     this.maybeClearCacheOnSwitch(previousVisible, id);
     this.scheduleProfileCheck(id, 900);
-    void this.refreshQuota(id);
+    const quotaForce = !rt.quotaLabel && Date.now() - (this.lastQuotaAttemptAt.get(id) ?? 0) > 6e4;
+    void this.refreshQuota(id, quotaForce);
   }
   async setSplitEnabled(enabled, secondaryId) {
     const accounts = this.store.getAccounts();
@@ -9047,9 +9629,15 @@ var ViewManager = class {
         avatarUrl: void 0,
         accentHexLight: void 0,
         accentHexDark: void 0,
-        profileAvatarConfidence: void 0,
-        profileNameConfidence: account.customName ? account.profileNameConfidence : void 0
+        profileAvatarConfidence: void 0
       });
+    }
+    if (!account.customName && account.profileNameConfidence != null) {
+      this.store.updateAccount(
+        id,
+        { profileNameConfidence: void 0 },
+        { touch: false }
+      );
     }
     this.store.updateAccount(id, { profileSyncedAt: void 0 }, { touch: false });
     const group = this.accountTabs.get(id);
@@ -9262,7 +9850,10 @@ var ViewManager = class {
     }
     if (applied.length > 0) {
       this.emitSnapshot();
-      for (const id of appliedIds) this.triggerQuotaRefresh(id);
+      for (const id of appliedIds) {
+        this.triggerQuotaRefresh(id);
+        this.scheduleProfileCheck(id, 1500);
+      }
     }
     return { applied, skipped, cookies: cookieCount };
   }
@@ -9360,6 +9951,7 @@ var ViewManager = class {
         rt.authExpired = false;
       }
       this.triggerQuotaRefresh(accountId);
+      this.scheduleProfileCheck(accountId, 1500);
     }
     return count;
   }
@@ -9570,7 +10162,7 @@ var ViewManager = class {
     const group = this.accountTabs.get(id);
     if (group) {
       if (prev.proxyUrl !== updated.proxyUrl) {
-        await this.applyProxyForAccount(updated);
+        await this.applyProxyForAccount(updated).catch(() => void 0);
       }
       for (const tab of group.tabs) {
         if (tab.view.webContents.isDestroyed()) continue;
@@ -9592,6 +10184,11 @@ var ViewManager = class {
     this.emitSnapshot();
     if (prev.url !== updated.url || prev.platform !== updated.platform) {
       this.triggerQuotaRefresh(id);
+    }
+    if ((prev.timezone ?? "") !== (updated.timezone ?? "") && this.accountTabs.has(id)) {
+      const wasVisible = this.isAccountVisible(id);
+      this.hibernateAccount(id);
+      if (wasVisible) void this.activateAccount(id);
     }
   }
   async deleteAccount(id) {
@@ -9748,7 +10345,7 @@ var ViewManager = class {
     if (prevSettings.globalProxyUrl !== nextSettings.globalProxyUrl) {
       for (const acct of this.store.getAccounts()) {
         if (!acct.proxyUrl.trim() && this.accountTabs.has(acct.id)) {
-          await this.applyProxyForAccount(acct);
+          await this.applyProxyForAccount(acct).catch(() => void 0);
         }
       }
     }
@@ -11148,6 +11745,9 @@ function registerIpcHandlers() {
   });
   import_electron9.ipcMain.on("account:page-activity", (event) => {
     viewManager?.handlePageActivity(event.sender.id);
+  });
+  import_electron9.ipcMain.on("account:quota-hook", (event, payload) => {
+    viewManager?.handleQuotaHookResult(event.sender.id, payload);
   });
   import_electron9.ipcMain.handle("privacy:set-pin", (_e, pin, currentPin) => {
     if (isLocked) return { ok: false, error: "\u5E94\u7528\u5DF2\u9501\u5B9A\uFF0C\u8BF7\u5148\u89E3\u9501" };

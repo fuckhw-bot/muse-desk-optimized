@@ -58,7 +58,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = os.environ.get("AI_PRO_SYNC_VERSION") or os.environ.get("TRIM_APPVER") or "2.0.9"
+VERSION = os.environ.get("AI_PRO_SYNC_VERSION") or os.environ.get("TRIM_APPVER") or "2.1.0"
 PORT = int(os.environ.get("AI_PRO_SYNC_PORT") or os.environ.get("TRIM_SERVICE_PORT") or "18787")
 HOST = os.environ.get("AI_PRO_SYNC_HOST") or "0.0.0.0"
 MAX_BLOB = 10 * 1024 * 1024  # 10 MiB cap

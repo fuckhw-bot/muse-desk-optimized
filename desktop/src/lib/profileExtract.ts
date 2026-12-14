@@ -43,6 +43,7 @@ export interface RawProfileExtraction {
   nameCandidates: RawNameCandidate[];
   scheduledTasks?: Array<{ title: string; timeText: string; frequency?: string }>;
   hookName?: string;
+  hookEmail?: string;
   hookAvatarSrc?: string;
   hookCollectedAt?: number;
 }
@@ -58,6 +59,7 @@ export const EXTRACT_PROFILE_SCRIPT = `(() => {
   try {
     if (window.__aiproAvatar) hook.hookAvatarSrc = String(window.__aiproAvatar).slice(0, 2048);
     if (window.__aiproName) hook.hookName = String(window.__aiproName).slice(0, 80);
+    if (window.__aiproEmail) hook.hookEmail = String(window.__aiproEmail).slice(0, 128);
     if (window.__aiproIdentityAt) hook.hookCollectedAt = window.__aiproIdentityAt;
   } catch {}
 
@@ -519,7 +521,7 @@ export const EXTRACT_PROFILE_SCRIPT = `(() => {
   });
 
   if (outAvatars.length === 0 && nameCandidates.length === 0 &&
-      !scheduledTasks && !hook.hookAvatarSrc && !hook.hookName) {
+      !scheduledTasks && !hook.hookAvatarSrc && !hook.hookName && !hook.hookEmail) {
     return null;
   }
   return {

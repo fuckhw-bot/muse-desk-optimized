@@ -1,7 +1,11 @@
 import { ipcRenderer, webFrame } from 'electron';
 import { PASSKEY_GUARD_SCRIPT } from '../src/lib/passkeyGuard';
 import { IDENTITY_HOOK_SCRIPT } from '../src/lib/identityHook';
-import { QUOTA_HOOK_SCRIPT } from '../src/lib/quotaHook';
+import { timezoneOverrideScript } from '../src/lib/timezone';
+import {
+  DESKTOP_QUOTA_BRIDGE_SCRIPT,
+  QUOTA_HOOK_SCRIPT,
+} from '../src/lib/quotaHook';
 
 // Suppress passkey autofill (conditional mediation) before any page
 // script can start it: in Electron it degrades to the modal Windows
@@ -17,6 +21,18 @@ try {
 
 
 try {
+  // Per-account timezone （叠号）: main passes --aipro-timezone=<IANA>
+  // via additionalArguments; install the override at document-start.
+  const arg = (process.argv || []).find((a) =>
+    a.startsWith('--aipro-timezone='));
+  const tz = arg ? arg.slice('--aipro-timezone='.length) : '';
+  const script = tz ? timezoneOverrideScript(tz) : '';
+  if (script) void webFrame.executeJavaScript(script);
+} catch {
+  // Non-fatal: page keeps the system timezone.
+}
+
+try {
   // Main-world injection at preload time ≈ document-start, before the
   // app's own API calls resolve.
   void webFrame.executeJavaScript(IDENTITY_HOOK_SCRIPT);
@@ -27,8 +43,29 @@ try {
 try {
   // Quota network hook (muse/hark only, self-gating by host):
   // captures subscription/billing responses into
-  // localStorage __muse_cached_quota__ for the quota probe.
-  void webFrame.executeJavaScript(QUOTA_HOOK_SCRIPT);
+  // localStorage __muse_cached_quota__ for the quota probe, and
+  // publishes each reading through AiProBridge. That bridge only
+  // existed on Android, so on desktop hook captures never reached
+  // the main process (subtitle stuck at 探针无信号 until a probe
+  // happened to read the cache). Install the desktop bridge in the
+  // SAME injection, before the hook, so even the document-start
+  // cached publish is forwarded; relay it to main over IPC. The
+  // main process re-validates the label (page scripts can
+  // postMessage too) and attributes it by sender webContents.
+  const host = ((globalThis as any).location?.hostname || '').toLowerCase();
+  if (/(^|\.)(muse\.ai|hark\.com)$/.test(host)) {
+    (globalThis as any).addEventListener?.('message', (event: any) => {
+      try {
+        if (event.origin !== (globalThis as any).location?.origin) return;
+        const payload = event.data?.__aiproQuotaResult;
+        if (typeof payload !== 'string' || payload.length > 2000) return;
+        ipcRenderer.send('account:quota-hook', payload);
+      } catch { /* gone */ }
+    });
+  }
+  void webFrame.executeJavaScript(
+    `${DESKTOP_QUOTA_BRIDGE_SCRIPT};${QUOTA_HOOK_SCRIPT}`
+  );
 } catch {
   // Non-fatal: native quota + probe endpoints still apply.
 }

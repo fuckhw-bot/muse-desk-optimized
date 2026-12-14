@@ -129,6 +129,30 @@ for f in files:
     except Exception as e:
         bad.append(f"BOUNDS CHECK ERROR: {f}: {e}")
 
+# Launcher-icon design guard: the chosen bubble-spark design -- flat
+# blue background (#0660BA), white bubble foreground, blue spark, spark
+# cut out of the monochrome layer. The inverted blue-bubble-on-pale
+# variant read as a contacts card on-device; fail CI if it returns.
+_colors = os.path.join(os.path.dirname(os.path.abspath(d)), "values", "colors.xml")
+_fg = os.path.join(d, "ic_launcher_foreground.xml")
+_mono = os.path.join(d, "ic_launcher_monochrome.xml")
+if os.path.isfile(_colors) and os.path.isfile(_fg):
+    _m = re.search(r'ic_launcher_background">#([0-9A-Fa-f]{6})<',
+                   open(_colors, encoding="utf-8", errors="ignore").read())
+    if not _m:
+        bad.append("ic_launcher_background color missing")
+    elif _m.group(1).upper() != "0660BA":
+        bad.append("ic_launcher_background must be flat blue #0660BA "
+                   "(chosen bubble-spark design)")
+    _fgtext = open(_fg, encoding="utf-8", errors="ignore").read()
+    if "#FFFFFF" not in _fgtext:
+        bad.append("ic_launcher_foreground lost the white bubble (#FFFFFF)")
+    if "#0660BA" not in _fgtext:
+        bad.append("ic_launcher_foreground lost the blue spark (#0660BA)")
+    if os.path.isfile(_mono) and "evenOdd" not in open(
+            _mono, encoding="utf-8", errors="ignore").read():
+        bad.append("ic_launcher_monochrome spark must be an evenOdd cut-out")
+
 # Referenced icons must exist (only when run inside the repo layout;
 # fixture dirs passed as $1 skip this).
 java_root = os.path.join(os.path.dirname(os.path.abspath(d)), "..", "java")

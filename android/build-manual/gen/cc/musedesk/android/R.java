@@ -27,6 +27,11 @@ public final class R {
     public static final int hairline=0x7f020008;
     public static final int hark_teal=0x7f020009;
     public static final int hark_teal_soft=0x7f02000a;
+    /**
+     * Flat blue ground of the chosen bubble-spark launcher icon
+     * (white bubble + blue spark foreground); the launcher masks
+     * this full-bleed color into the rounded square / circle.
+     */
     public static final int ic_launcher_background=0x7f02000b;
     public static final int ink=0x7f02000c;
     public static final int muse_coral=0x7f02000d;

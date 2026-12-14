@@ -692,6 +692,7 @@ export class ConfigStore {
         note: sync.note,
         pinned: sync.pinned,
         proxyUrl: '',
+        timezone: sync.timezone,
         zoomFactor: 1,
         muted: false,
         tags: [...sync.tags],
@@ -857,6 +858,8 @@ export class ConfigStore {
         note: capString(item.note, IMPORT_CAPS.note),
         pinned: Boolean(item.pinned),
         proxyUrl: typeof item.proxyUrl === 'string' ? item.proxyUrl : '',
+        timezone: typeof item.timezone === 'string' && item.timezone.trim()
+          ? item.timezone.trim().slice(0, 64) : undefined,
         zoomFactor: clampZoom(item.zoomFactor),
         muted: Boolean(item.muted),
         tags: Array.isArray(item.tags)

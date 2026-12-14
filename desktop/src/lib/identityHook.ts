@@ -32,6 +32,8 @@ export const IDENTITY_HOOK_SCRIPT = `(function(){try{
     if(m){var src=m[1].replace(/\\\\\\//g,'/');if(!BAD_AVATAR.test(src)){window.__aiproAvatar=src;window.__aiproIdentityAt=Date.now();}}
     var n=t.match(/"(?:display_name|displayName|full_name|fullName)"\\s*:\\s*"([^"\\\\]{1,40})"/);
     if(n){window.__aiproName=n[1];window.__aiproIdentityAt=Date.now();}
+    var em=t.match(/"email"\\s*:\\s*"([^"\\\\\\s@]{1,64}@[^"\\\\\\s@]{1,64}\\.[^"\\\\\\s@]{2,24})"/i);
+    if(em){window.__aiproEmail=em[1];window.__aiproIdentityAt=Date.now();}
   }catch(e){}}
   var of=window.fetch;
   if(of){window.fetch=function(){var reqUrl='';try{reqUrl=typeof arguments[0]==='string'?arguments[0]:(arguments[0]&&arguments[0].url)||'';}catch(e){}

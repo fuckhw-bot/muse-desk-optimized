@@ -223,13 +223,15 @@ export async function clearHookIdentity(wc: Electron.WebContents): Promise<void>
   if (wc.isDestroyed()) return;
   try {
     await wc.executeJavaScript(
-      'try{window.__aiproAvatar="";window.__aiproName="";window.__aiproIdentityAt=0;}catch(e){}',
+      'try{window.__aiproAvatar="";window.__aiproName="";window.__aiproEmail="";window.__aiproIdentityAt=0;}catch(e){}',
       true
     );
   } catch { /* page gone */ }
 }
 
 export interface ExtractedProfile {
+  /** Account email from identity APIs (blank 备注 auto-fill). */
+  email?: string;
   name?: string;
   nameConfidence?: number;
   avatarUrl?: string;
@@ -333,8 +335,12 @@ export async function extractAndSyncProfile(
     const uncertain =
       (avatarPool.length > 0 && !avatarUrl) ||
       (namePool.length > 0 && !name);
-    if (!name && !avatarUrl && !raw.scheduledTasks && !uncertain) return null;
+    const email = hookFresh && raw.hookEmail
+      && /^[^\s@]{1,64}@[^\s@]{1,64}\.[^\s@]{2,24}$/.test(raw.hookEmail.trim())
+      ? raw.hookEmail.trim().slice(0, 128) : undefined;
+    if (!name && !avatarUrl && !email && !raw.scheduledTasks && !uncertain) return null;
     return {
+      email,
       name,
       nameConfidence,
       avatarUrl,

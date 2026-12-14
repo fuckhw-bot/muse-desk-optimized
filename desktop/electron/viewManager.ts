@@ -4,6 +4,7 @@ import {
   WebContentsView,
   app,
   nativeTheme,
+  net,
   session,
   shell,
 } from 'electron';
@@ -46,23 +47,35 @@ import {
 } from '../src/lib/syncPayload';
 import {
   canFetchProfile,
+  isIdentityComplete,
   isLoginUrl,
+  isPlaceholderAccountName,
   nextProfileSyncState,
   PROFILE_MAX_ATTEMPTS,
   profileRetryDelayMs,
+  shouldAutoSyncIdentity,
   type ProfileSyncEvent,
 } from '../src/lib/loginState';
 import { decideProfileUpdate } from '../src/lib/profileValidation';
+import { parseAccountTimezone } from '../src/lib/timezone';
+import { normalizeProxyRules } from '../src/lib/proxyRules';
 import {
   diagnoseQuotaProbe,
+  parseHookQuotaResult,
   parseQuotaProbe,
   quotaAlertLevel,
   QUOTA_PROBE_SCRIPT,
+  shouldForceQuotaAfterLogin,
   type QuotaDiagnostics,
   type QuotaProbeResult,
 } from '../src/lib/quota';
 import {
-  buildCookieHeader,
+  DESKTOP_QUOTA_BRIDGE_SCRIPT,
+  QUOTA_HOOK_SCRIPT,
+  quotaTriggerScript,
+} from '../src/lib/quotaHook';
+import {
+  buildEntryCookieHeader,
   fetchNativeQuota,
   isNativeQuotaPlatform,
   NATIVE_QUOTA_ORIGIN,
@@ -140,15 +153,6 @@ function accountQuotaChanged(
   return Boolean(account) && account!.quotaLabel !== label;
 }
 
-function isPlaceholderAccountName(name: string): boolean {
-  const t = name.trim();
-  return (
-    /^(Muse\s+\d+|主力号|备用号|新\s*Muse\s*账号|整理邮件)$/i.test(t) ||
-    /^Muse[，,\-\s]/i.test(t) ||
-    /助你办妥/i.test(t)
-  );
-}
-
 export class ViewManager {
   private mainWindow: BrowserWindow;
   private store: ConfigStore;
@@ -156,6 +160,10 @@ export class ViewManager {
   private runtime = new Map<string, AccountRuntimeState>();
   private registeredSessions = new Set<string>();
   private appliedProxies = new Map<string, string>();
+  /** Proxy-auth credentials per partition (memory only, from the
+   *  account/global proxy URL userinfo; answered on `login` events). */
+  private proxyCredentials = new Map<
+    string, { username: string; password: string }>();
   private profileSyncTimers = new Map<string, NodeJS.Timeout[]>();
   private lastProfileSyncAt = new Map<string, number>();
   /** Extraction attempts since login was confirmed (reset on success/logout). */
@@ -774,10 +782,122 @@ export class ViewManager {
   }
 
   /**
+   * Quota-hook capture forwarded by the account-view preload bridge
+   * (AiProBridge -> postMessage -> IPC). This is the path that was
+   * missing on desktop: the hook published into the void, so a
+   * subscription/billing response the page itself fetched never
+   * reached the subtitle. Attributed by sender webContents (account
+   * tab or popout), label re-validated, muse/hark only.
+   */
+  public handleQuotaHookResult(webContentsId: number, raw: unknown): void {
+    const parsed = parseHookQuotaResult(raw);
+    if (!parsed) return;
+    let accountId: string | undefined;
+    for (const [id, group] of this.accountTabs.entries()) {
+      if (group.tabs.some(
+        (t) => !t.view.webContents.isDestroyed()
+          && t.view.webContents.id === webContentsId
+      )) { accountId = id; break; }
+    }
+    if (!accountId) {
+      for (const [win, id] of this.popoutAccountByWindow.entries()) {
+        if (!win.isDestroyed() && win.webContents.id === webContentsId) {
+          accountId = id;
+          break;
+        }
+      }
+    }
+    if (!accountId) return;
+    const account = this.store.getAccount(accountId);
+    const rt = this.runtime.get(accountId);
+    if (!account || !rt) return;
+    const platform = accountPlatform(account);
+    if (platform !== 'muse' && platform !== 'hark') return;
+    // A cached label republished at page load carries its capture
+    // time: it may fill an empty subtitle (with its real age, so the
+    // 24h stale rule still applies) but must not refresh the
+    // freshness clock of an identical existing reading.
+    const capturedAt = parsed.cachedAt ?? Date.now();
+    const ageMs = Date.now() - capturedAt;
+    if (ageMs > 24 * 3600_000) return;
+    const labelChanged = accountQuotaChanged(account, parsed.label)
+      || rt.quotaLabel !== parsed.label;
+    if (!labelChanged && ageMs > 15 * 60_000) return;
+    if (!labelChanged && rt.quotaDiag?.reason === 'ok'
+        && Date.now() - (rt.quotaCheckedAt ?? 0) < 60_000) return;
+    rt.quotaLabel = parsed.label;
+    rt.quotaCheckedAt = capturedAt;
+    rt.quotaDiag = {
+      at: capturedAt,
+      reason: 'ok',
+      payloadCount: 1,
+      lineCount: 0,
+      endpointsTried: [],
+      source: 'page',
+      detail: '页面额度探针（hook）',
+    };
+    this.lastQuotaAt.set(accountId, capturedAt);
+    const patch: Partial<Account> = { quotaCheckedAt: capturedAt };
+    if (accountQuotaChanged(account, parsed.label)) {
+      patch.quotaLabel = parsed.label;
+    }
+    if (account.quotaUnknownReason) patch.quotaUnknownReason = undefined;
+    this.store.updateAccount(accountId, patch, {
+      touch: Boolean(patch.quotaLabel),
+    });
+    if (patch.quotaLabel) this.maybeQuotaAlert(account, parsed.label);
+    this.emitSnapshot();
+  }
+
+  /**
+   * Make sure the in-page quota hook exists in this tab and replay
+   * the page's own subscription/billing fetch. The preload normally
+   * installs the hook at document-start, but (a) it is silently
+   * skipped when profileHookPreload.js is missing (unbuilt dev
+   * tree), (b) webFrame.executeJavaScript from preload is async, so
+   * the page's first quota fetch can beat the wrap, and (c) the
+   * hook's one self-trigger at +3.5s is spent if the user was still
+   * logging in. Nobody called __aiproTriggerQuota from the main
+   * process before. Muse/hark only; never on a login page.
+   */
+  private async ensureQuotaHookAndTrigger(
+    accountId: string,
+    force = false
+  ): Promise<boolean> {
+    const account = this.store.getAccount(accountId);
+    if (!account) return false;
+    const platform = accountPlatform(account);
+    if (platform !== 'muse' && platform !== 'hark') return false;
+    const tab = this.getActiveTab(accountId);
+    if (!tab || tab.view.webContents.isDestroyed()) return false;
+    const wc = tab.view.webContents;
+    const url = wc.getURL();
+    if (!/^https?:/i.test(url) || isLoginUrl(platform, url)) return false;
+    try {
+      const hooked = await wc.executeJavaScript(
+        'typeof window.__aiproTriggerQuota === "function"', true
+      ) as boolean;
+      if (!hooked) {
+        await wc.executeJavaScript(
+          `${DESKTOP_QUOTA_BRIDGE_SCRIPT};${QUOTA_HOOK_SCRIPT}`, true
+        );
+      }
+      if (wc.isDestroyed()) return false;
+      return Boolean(await wc.executeJavaScript(
+        quotaTriggerScript(force), true
+      ));
+    } catch {
+      return false; // page navigating; next load/login re-triggers
+    }
+  }
+
+  /**
    * Native quota: protocol HTTP from the main process with this
    * account partition's own cookies (session.fromPartition(...)
-   * .cookies.get scoped to the platform origin) via the session's
-   * fetch, so the per-account proxy still applies. Muse server
+   * cookies across every provider cookie host) via net.request on
+   * the account session with credentials omitted, so the
+   * per-account proxy applies but only the manual Cookie header is
+   * sent （叠号 reqwest model). Muse server
    * action / Hark billing summary / ChatGPT backend-api (see
    * lib/nativeQuota.ts). Cookie values never leave the header.
    * Returns null for platforms without a native flow.
@@ -792,55 +912,98 @@ export class ViewManager {
     // quota marker header (sleeping accounts may never have loaded
     // a view, and the marker must never reach the server).
     this.ensureDownloadListener(account.id);
-    await this.applyProxyForAccount(account).catch(() => undefined);
+    // Fail-closed proxy （叠号）: an account with a configured proxy
+    // must never silently fall back to a direct connection (wrong
+    // exit region -> WAF/403, and the account IP leaks). A proxy
+    // that cannot be applied fails this check with a clear detail.
+    const effectiveProxy = account.proxyUrl.trim()
+      || this.store.getSettings().globalProxyUrl.trim();
+    try {
+      await this.applyProxyForAccount(account);
+    } catch (err) {
+      if (effectiveProxy) {
+        return {
+          label: null,
+          endpointsTried: [],
+          cookieCount: 0,
+          detail: `代理不可用，已阻止直连：${
+            err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }
     const ses = session.fromPartition(this.getPartition(account.id));
-    // Hark session cookies may live on hark.com while the API is on
-    // app.hark.com; query both origins and merge (domain cookies
-    // come back for either, host-only ones only for their host).
-    // 叠号 collects across every provider cookie_host: Muse session
-    // cookies can sit on www.muse.ai / .meta.com, Hark's on hark.com.
-    const queryUrls = platform === 'hark'
-      ? [`${origin}/`, 'https://hark.com/']
-      : platform === 'muse'
-        ? [`${origin}/`, 'https://www.muse.ai/', 'https://meta.com/',
-           'https://www.meta.com/', 'https://meta.ai/']
-        : [`${origin}/`];
-    const cookies = (
-      await Promise.all(
-        queryUrls.map((url) => ses.cookies.get({ url }).catch(() => []))
-      )
-    ).flat();
-    // Domain-filtered for the entry host: cookies collected from
-    // sibling origins (www/meta) that a browser would not send to
-    // the API host are dropped, exact-domain + path=/ win dupes.
-    const { header, count } = buildCookieHeader(
-      cookies, Math.floor(Date.now() / 1000), new URL(origin).hostname
+    // 叠号-desktop cookie source: the cookies a browser would send
+    // to the entry URL, duplicate names kept, longer paths first
+    // (buildEntryCookieHeader). Read the whole partition jar and
+    // match locally — cookies.get({url}) pre-filtering hid the
+    // deep-path duplicates whose order matters.
+    const cookies = await ses.cookies.get({}).catch(() => []);
+    const { header, count } = buildEntryCookieHeader(
+      cookies, `${origin}/`, Math.floor(Date.now() / 1000)
     );
     return fetchNativeQuota({
       platform,
       cookieHeader: header,
       cookieCount: count,
       userAgent: cleanUserAgent(ses.getUserAgent()),
-      fetchFn: async (url, init) => {
-        const ctl = new AbortController();
-        const timer = setTimeout(() => ctl.abort(), 10_000);
-        try {
-          const res = await ses.fetch(url, {
-            method: init?.method ?? 'GET',
-            headers: init?.headers,
-            body: init?.body,
-            signal: ctl.signal,
-            redirect: 'follow',
-          });
-          // Read the body inside the timeout (a hanging body used
-          // to hang the check forever) and surface the redirect
-          // final URL so a login page is detected as 未登录.
-          const body = await res.text();
-          return { status: res.status, url: res.url, text: async () => body };
-        } finally {
-          clearTimeout(timer);
+      fetchFn: (url, init) => new Promise((resolve, reject) => {
+        // net.request on the account session (per-account proxy
+        // applies) with credentials omitted: ONLY the manual Cookie
+        // header above is sent, exactly like 叠号's reqwest client
+        // (no cookie jar). ses.fetch additionally attached the
+        // partition's own cookies, so the server saw a merged/
+        // duplicated Cookie header that could shadow the session.
+        let finalUrl = url;
+        const req = net.request({
+          method: init?.method ?? 'GET',
+          url,
+          session: ses,
+          credentials: 'omit',
+          redirect: 'follow',
+        });
+        for (const [k, v] of Object.entries(init?.headers ?? {})) {
+          try { req.setHeader(k, v); } catch { /* bad header */ }
         }
-      },
+        const timer = setTimeout(() => {
+          req.abort();
+          reject(new Error('quota request timeout'));
+        }, 10_000);
+        req.on('login', (authInfo, callback) => {
+          const cred = this.proxyCredentials.get(
+            this.getPartition(account.id));
+          if (authInfo.isProxy && cred) {
+            callback(cred.username, cred.password);
+          } else {
+            callback();
+          }
+        });
+        req.on('redirect', (_status, _method, redirectUrl) => {
+          finalUrl = redirectUrl;
+        });
+        req.on('response', (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => {
+            clearTimeout(timer);
+            const body = Buffer.concat(chunks).toString('utf8');
+            resolve({
+              status: res.statusCode ?? 0,
+              url: finalUrl,
+              text: async () => body,
+            });
+          });
+          res.on('error', (err: Error) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+        });
+        req.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+        if (init?.body) req.write(init.body);
+        req.end();
+      }),
     });
   }
 
@@ -1049,6 +1212,24 @@ export class ViewManager {
           null
         );
       }
+      // Replay the page's own quota fetch through the hook first:
+      // its capture lands via the bridge (subtitle updates even if
+      // this probe still finds nothing) and in the hook cache the
+      // probe reads as fallback. Brief wait only on this
+      // native-failed path, and only when a trigger actually fired.
+      if (platform === 'muse' || platform === 'hark') {
+        const triggered = await this.ensureQuotaHookAndTrigger(
+          accountId, force
+        );
+        if (triggered && !tab.view.webContents.isDestroyed()) {
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+        if (tab.view.webContents.isDestroyed()) {
+          return finish(
+            diagnoseQuotaProbe(null, null, { at: Date.now() }), null
+          );
+        }
+      }
       const probe = (await tab.view.webContents.executeJavaScript(
         QUOTA_PROBE_SCRIPT, true
       )) as QuotaProbeResult;
@@ -1157,14 +1338,26 @@ export class ViewManager {
   }
 
   private refreshQuotaAfterLoginCheck(accountId: string): void {
-    const reason = this.runtime.get(accountId)?.quotaDiag?.reason;
-    const force = reason === 'not_logged_in' || reason === 'page_not_ready';
-    // The profile poll calls this every 30s; a forced re-probe is
-    // still throttled to once a minute per account.
+    const rt = this.runtime.get(accountId);
+    const account = this.store.getAccount(accountId);
+    const reason = rt?.quotaDiag?.reason;
+    const hasLabel = Boolean(rt?.quotaLabel ?? account?.quotaLabel);
+    // Missing label forces a re-probe after login whatever the last
+    // diagnostic (a guest-page no_signal used to suppress probing
+    // for 15 minutes past the login transition). The hook trigger
+    // runs alongside: the page is logged in now, so its own
+    // subscription/billing fetch can finally answer.
+    const force = shouldForceQuotaAfterLogin(hasLabel, reason);
+    // The profile poll calls this every 30s; forced re-probes are
+    // throttled (1 min after a login verdict, 5 min while a logged-in
+    // account keeps returning no_signal).
+    const throttleMs = reason === 'no_signal' ? 300_000 : 60_000;
     if (force
-        && Date.now() - (this.lastQuotaAttemptAt.get(accountId) ?? 0) < 60_000) {
+        && Date.now() - (this.lastQuotaAttemptAt.get(accountId) ?? 0)
+          < throttleMs) {
       return;
     }
+    if (force) void this.ensureQuotaHookAndTrigger(accountId);
     void this.refreshQuota(accountId, force);
   }
 
@@ -1240,6 +1433,14 @@ export class ViewManager {
     return false;
   }
 
+  /**
+   * Apply the account's effective proxy (account > global > system).
+   * Throws on an unparseable/unsupported proxy URL or a setProxy
+   * failure; the applied-cache is written only AFTER success, so a
+   * failed apply is retried next time instead of being remembered
+   * as applied forever (both were fail-open bugs: quota requests
+   * silently went direct / via a stale proxy).
+   */
   private async applyProxyForAccount(account: Account): Promise<void> {
     const partition = this.getPartition(account.id);
     const effectiveProxy =
@@ -1247,13 +1448,38 @@ export class ViewManager {
     if (this.appliedProxies.get(partition) === effectiveProxy) {
       return;
     }
-    this.appliedProxies.set(partition, effectiveProxy);
     const ses = session.fromPartition(partition);
     if (effectiveProxy) {
-      await ses.setProxy({ proxyRules: effectiveProxy });
+      const normalized = normalizeProxyRules(effectiveProxy);
+      if (!normalized) {
+        throw new Error(`代理地址格式不支持：${effectiveProxy.slice(0, 64)}`);
+      }
+      await ses.setProxy({ proxyRules: normalized.rules });
+      if (normalized.username) {
+        this.proxyCredentials.set(partition, {
+          username: normalized.username,
+          password: normalized.password ?? '',
+        });
+      } else {
+        this.proxyCredentials.delete(partition);
+      }
     } else {
       await ses.setProxy({ mode: 'system' });
+      this.proxyCredentials.delete(partition);
     }
+    this.appliedProxies.set(partition, effectiveProxy);
+  }
+
+  /** Answer proxy-auth challenges for an embedded page from the
+   *  account proxy URL's userinfo (Electron has no other lever). */
+  private attachProxyAuth(wc: Electron.WebContents, accountId: string): void {
+    wc.on('login', (event, _request, authInfo, callback) => {
+      if (!authInfo.isProxy) return;
+      const cred = this.proxyCredentials.get(this.getPartition(accountId));
+      if (!cred) return;
+      event.preventDefault();
+      callback(cred.username, cred.password);
+    });
   }
 
   private ensureDownloadListener(accountId: string): void {
@@ -1467,6 +1693,9 @@ export class ViewManager {
             nodeIntegration: false,
             sandbox: true,
             spellcheck: true,
+            additionalArguments: this.timezoneArgs(
+              this.store.getAccount(accountId) ?? ({} as Account)
+            ),
             ...(fs.existsSync(path.join(__dirname, 'passkeyGuardPreload.js'))
               ? { preload: path.join(__dirname, 'passkeyGuardPreload.js') }
               : {}),
@@ -1484,6 +1713,7 @@ export class ViewManager {
       this.popoutWindows.add(popupWindow);
       popupWindow.on('closed', () => this.popoutWindows.delete(popupWindow));
       this.configurePopupRouting(popWc, partition, popupWindow, accountId);
+      this.attachProxyAuth(popWc, accountId);
       // Google OAuth often runs in this popup; when Google blocks the
       // embedded browser, close the dead-end popup and surface the
       // alternatives banner in the main window instead.
@@ -1494,13 +1724,29 @@ export class ViewManager {
       };
       popWc.on('did-navigate', checkPopupBlock);
       popWc.on('did-stop-loading', checkPopupBlock);
+      // OAuth login finishing in the popup often leaves the main tab
+      // on the same URL (SPA state flip, no navigation): without
+      // this, no login check — hence no identity fetch and no quota
+      // re-probe — was ever scheduled after login.
+      popupWindow.on('closed', () => {
+        this.scheduleProfileCheck(accountId, 900);
+      });
     });
+  }
+
+  /** Per-account timezone passed to the preload via argv so the
+   *  override installs at document-start （叠号 initialization script). */
+  private timezoneArgs(account: Account): string[] {
+    const tz = parseAccountTimezone(account.timezone);
+    return tz ? [`--aipro-timezone=${tz}`] : [];
   }
 
   private async spawnTabView(account: Account, targetUrl: string): Promise<TabInstance> {
     const partition = this.getPartition(account.id);
     this.ensureDownloadListener(account.id);
-    await this.applyProxyForAccount(account);
+    // A bad proxy string must not brick opening the account; the
+    // quota path re-applies and fails closed with a clear detail.
+    await this.applyProxyForAccount(account).catch(() => undefined);
 
     // Document-start identity hook: collects only, applied after login.
     const hookPreload = path.join(__dirname, 'profileHookPreload.js');
@@ -1511,6 +1757,7 @@ export class ViewManager {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: true,
+        additionalArguments: this.timezoneArgs(account),
         ...(fs.existsSync(hookPreload) ? { preload: hookPreload } : {}),
       },
     });
@@ -1541,6 +1788,7 @@ export class ViewManager {
 
     this.configurePopupRouting(wc, partition, this.mainWindow, account.id);
     this.attachInputShortcuts(wc, account.id);
+    this.attachProxyAuth(wc, account.id);
 
     let crashReloads = 0;
     wc.on('render-process-gone', (_e, details) => {
@@ -1646,6 +1894,16 @@ export class ViewManager {
       wc.setZoomFactor(this.store.getAccount(account.id)?.zoomFactor || 1);
       syncNav(); // schedules the login check; fetch is login-gated
       void this.checkGoogleBlock(account.id, wc);
+      // Quota hook: preload injection is async and its one
+      // self-trigger may have been spent pre-login. When the
+      // subtitle has no (fresh) label, ensure the hook is installed
+      // and replay the page's quota fetch now that the page loaded.
+      const rtQuota = this.runtime.get(account.id);
+      const quotaStale = !rtQuota?.quotaLabel
+        || Date.now() - (rtQuota.quotaCheckedAt ?? 0) > 15 * 60_000;
+      if (quotaStale && isActiveTab()) {
+        void this.ensureQuotaHookAndTrigger(account.id);
+      }
     });
 
     wc.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -1746,7 +2004,11 @@ export class ViewManager {
     const urls = savedUrls.length > 0
       ? savedUrls
       : [preferredInitialUrl(accountPlatform(account), account.url, {
-          identityComplete: this.identityComplete(account),
+          // Initial-URL choice only needs "looks logged in" (name+
+          // avatar present); the stricter identityComplete would
+          // send established Hark accounts back to the login page.
+          identityComplete: Boolean(account.avatarUrl)
+            && !isPlaceholderAccountName(account.name),
         })];
     const tabs: TabInstance[] = [];
     for (const url of urls) {
@@ -1855,27 +2117,35 @@ export class ViewManager {
     this.emitSnapshot();
   }
 
-  /** Identity already fetched once (or fully customized): no auto re-fetch. */
+  /**
+   * Identity already fetched once after login (or fully customized):
+   * no auto re-fetch. Name+avatar merely being present is not enough
+   * (import/sync/typed-at-creation) — see isIdentityComplete.
+   */
   private identityComplete(acct: Account): boolean {
-    const haveName = Boolean(acct.customName) || !isPlaceholderAccountName(acct.name);
-    const haveAvatar = Boolean(acct.customAvatar) || Boolean(acct.avatarUrl);
-    return haveName && haveAvatar;
+    return isIdentityComplete(acct);
+  }
+
+  /** No auto identity work left: Muse identity fetched once, or a
+   *  non-Muse platform (identity auto-refresh is Muse-only). */
+  private identityAutoDone(acct: Account): boolean {
+    return !shouldAutoSyncIdentity(accountPlatform(acct), acct);
   }
 
   /** Debounced login check (navigation / open / SPA login transition). */
   private scheduleProfileCheck(accountId: string, delayMs: number, force = false, resetCustom = false): void {
     const acct = this.store.getAccount(accountId);
     if (!acct || accountPlatform(acct) === 'custom') return;
-    // Identity once: a complete identity is only refreshed manually.
-    // (Login-state verdicts still come from navigation to a login URL.)
-    if (!force && this.identityComplete(acct)) {
-      const rt = this.runtime.get(accountId);
-      if (rt && rt.profileSyncState !== 'not_logged_in') {
-        rt.needsLogin = false;
-        if (rt.profileSyncState === 'unknown' || rt.profileSyncState === 'checking') {
-          rt.profileSyncState = 'synced';
-        }
-      }
+    // Identity once: a fetched/custom identity is only refreshed
+    // manually. The shortcut is taken only after a logged-in verdict
+    // this session (state 'synced'): it used to also fire from
+    // 'unknown', marking the account synced + not-needs-login with
+    // no login check at all, so the first post-login fetch (and the
+    // quota re-probe keyed off it) never happened.
+    const rt0 = this.runtime.get(accountId);
+    if (!force && this.identityAutoDone(acct)
+        && rt0?.profileSyncState === 'synced') {
+      rt0.needsLogin = false;
       this.refreshQuotaAfterLoginCheck(accountId);
       return;
     }
@@ -1892,15 +2162,31 @@ export class ViewManager {
     for (const id of this.getVisibleIds()) {
       const acct = this.store.getAccount(id);
       if (!acct || accountPlatform(acct) === 'custom') continue;
-      if (this.identityComplete(acct)) { this.refreshQuotaAfterLoginCheck(id); continue; }
       const rt = this.runtime.get(id);
       const state = rt?.profileSyncState ?? 'unknown';
-      // Not logged in: no fetch, no retry loop. The login transition
-      // (navigation) re-triggers the check.
-      if (state === 'not_logged_in' || state === 'checking' ||
-          state === 'logged_in_syncing') continue;
+      if (this.identityAutoDone(acct) && state === 'synced') {
+        this.refreshQuotaAfterLoginCheck(id);
+        continue;
+      }
+      if (state === 'checking' || state === 'logged_in_syncing') continue;
       const tab = this.getActiveTab(acct.id);
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) continue;
+      // Not logged in: no identity fetch, but DO re-check the verdict
+      // at a slow cadence when the tab is no longer on a login URL.
+      // Login can complete without any main-tab navigation (OAuth
+      // popup, SPA state flip, cookie import into a sleeping tab);
+      // the poll used to skip not_logged_in forever, so identity and
+      // quota never refreshed after such a login.
+      if (state === 'not_logged_in') {
+        const url = tab.view.webContents.getURL();
+        if (!/^https?:/i.test(url)
+            || isLoginUrl(accountPlatform(acct), url)) continue;
+        if (Date.now() - (this.lastProfileCheckAt.get(id) ?? 0) < 60_000) {
+          continue;
+        }
+        void this.checkLoginAndSync(acct.id, false);
+        continue;
+      }
       // Periodic refresh only while (previously confirmed) logged in:
       // synced accounts refresh at most every 10 minutes; sync_failed
       // retries after the longest backoff. Unknown accounts get a check.
@@ -1914,6 +2200,12 @@ export class ViewManager {
           Date.now() - lastSync < 10 * 60_000) continue;
       if ((state === 'sync_failed' || state === 'sync_uncertain') &&
           Date.now() - lastCheck < profileRetryDelayMs(PROFILE_MAX_ATTEMPTS)) continue;
+      // Legacy account (good name+avatar, no sync record) whose one
+      // re-fetch keeps failing: re-check on the 10-minute cadence,
+      // not every poll — the displayed identity is already whole.
+      if ((state === 'sync_failed' || state === 'sync_uncertain') &&
+          acct.avatarUrl && !isPlaceholderAccountName(acct.name) &&
+          Date.now() - lastCheck < 10 * 60_000) continue;
       void this.checkLoginAndSync(acct.id, false);
     }
   }
@@ -1981,9 +2273,22 @@ export class ViewManager {
       if (!canFetchProfile(rt?.profileSyncState ?? 'unknown')) return null;
 
       this.refreshQuotaAfterLoginCheck(accountId);
-      // Identity once after first login: a complete identity (or full
-      // custom override) is never auto re-fetched; manual refresh only.
-      if (!force && this.identityComplete(account)) {
+      // Identity auto-refresh is Muse-only, once after first login:
+      // other platforms keep their platform icon / existing name and
+      // are never auto-fetched (manual 同步形象 with force still can).
+      if (!force && platform !== 'muse') {
+        this.profileSyncAttempts.delete(accountId);
+        this.setProfileSyncState(accountId, 'sync_succeeded');
+        this.emitSnapshot();
+        return { name: account.name, avatarUrl: account.avatarUrl };
+      }
+      // A fetched/custom identity is never auto re-fetched; manual
+      // refresh only. (Name+avatar present but never synced does NOT
+      // count — that was the name-never-refreshes bug.)
+      // Blank 备注 also needs one extraction pass (auto-fill email,
+      // 叠号 auto_alias) even when name/avatar are already synced.
+      if (!force && this.identityComplete(account)
+          && account.note?.trim()) {
         this.profileSyncAttempts.delete(accountId);
         if (!account.profileSyncedAt) {
           this.store.updateAccount(accountId, { profileSyncedAt: Date.now() });
@@ -2053,6 +2358,11 @@ export class ViewManager {
         }
         patch.profileAvatarConfidence = decision.avatarConfidence;
         if (resetCustom) patch.customAvatar = false;
+      }
+      // 备注 blank -> auto-fill the account email once （叠号
+      // auto_alias). A user-written remark is never overwritten.
+      if (profile?.email && !fresh.note?.trim()) {
+        patch.note = profile.email;
       }
       if (profile?.scheduledTasks && platform === 'muse') {
         if (JSON.stringify(fresh.scheduledTasks ?? []) !==
@@ -2598,7 +2908,7 @@ export class ViewManager {
     if (!account) return;
     const partition = this.getPartition(account.id);
     this.ensureDownloadListener(account.id);
-    await this.applyProxyForAccount(account);
+    await this.applyProxyForAccount(account).catch(() => undefined);
 
     const activeTab = this.getActiveTab(accountId);
     const targetUrl =
@@ -2618,6 +2928,7 @@ export class ViewManager {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: true,
+        additionalArguments: this.timezoneArgs(account),
         ...(fs.existsSync(path.join(__dirname, 'profileHookPreload.js'))
           ? { preload: path.join(__dirname, 'profileHookPreload.js') }
           : {}),
@@ -2630,6 +2941,7 @@ export class ViewManager {
     wc.setAudioMuted(account.muted);
     wc.setZoomFactor(account.zoomFactor || 1);
     this.configurePopupRouting(wc, partition, win, account.id);
+    this.attachProxyAuth(wc, account.id);
 
     wc.on('context-menu', (_e, params) => {
       if (!win.isDestroyed()) {
@@ -2702,7 +3014,12 @@ export class ViewManager {
     this.maybeClearCacheOnSwitch(previousVisible, id);
     // Account open: confirm login, then sync identity once if needed.
     this.scheduleProfileCheck(id, 900);
-    void this.refreshQuota(id);
+    // No quota label yet: force past the 15-minute attempt throttle
+    // (opening the account is the user asking), but not more than
+    // once a minute across rapid account switching.
+    const quotaForce = !rt.quotaLabel
+      && Date.now() - (this.lastQuotaAttemptAt.get(id) ?? 0) > 60_000;
+    void this.refreshQuota(id, quotaForce);
   }
 
   public async setSplitEnabled(enabled: boolean, secondaryId?: string | null): Promise<void> {
@@ -2956,10 +3273,16 @@ export class ViewManager {
         accentHexLight: undefined,
         accentHexDark: undefined,
         profileAvatarConfidence: undefined,
-        profileNameConfidence: account.customName
-          ? account.profileNameConfidence
-          : undefined,
       });
+    }
+    // Non-custom name confidence belongs to the cleared login too:
+    // leaving it (when there was no avatar to clear) made
+    // isIdentityComplete keep short-circuiting the name fetch after
+    // the next login.
+    if (!account.customName && account.profileNameConfidence != null) {
+      this.store.updateAccount(
+        id, { profileNameConfidence: undefined }, { touch: false }
+      );
     }
     this.store.updateAccount(id, { profileSyncedAt: undefined }, { touch: false });
     // Reload every tab, not just the active one: background tabs would
@@ -3187,7 +3510,10 @@ export class ViewManager {
       this.emitSnapshot();
       // Fresh synced cookies = fresh quota: re-check each applied
       // account instead of waiting for the 15-minute sweep.
-      for (const id of appliedIds) this.triggerQuotaRefresh(id);
+      for (const id of appliedIds) {
+        this.triggerQuotaRefresh(id);
+        this.scheduleProfileCheck(id, 1500);
+      }
     }
     return { applied, skipped, cookies: cookieCount };
   }
@@ -3297,6 +3623,11 @@ export class ViewManager {
       const rt = this.runtime.get(accountId);
       if (rt) { rt.needsLogin = false; rt.authExpired = false; }
       this.triggerQuotaRefresh(accountId);
+      // Imported login = first login for identity purposes: fetch
+      // name/avatar once (Muse, custom protected). Explicitly
+      // scheduled — the reload above may be same-URL/sleeping-tab
+      // and produce no navigation trigger.
+      this.scheduleProfileCheck(accountId, 1500);
     }
     return count;
   }
@@ -3527,7 +3858,7 @@ export class ViewManager {
     const group = this.accountTabs.get(id);
     if (group) {
       if (prev.proxyUrl !== updated.proxyUrl) {
-        await this.applyProxyForAccount(updated);
+        await this.applyProxyForAccount(updated).catch(() => undefined);
       }
       for (const tab of group.tabs) {
         if (tab.view.webContents.isDestroyed()) continue;
@@ -3549,6 +3880,14 @@ export class ViewManager {
     // Platform/URL change invalidates the old quota reading's source.
     if (prev.url !== updated.url || prev.platform !== updated.platform) {
       this.triggerQuotaRefresh(id);
+    }
+    // Timezone rides additionalArguments fixed at view creation:
+    // respawn the account's views so the new zone actually applies.
+    if ((prev.timezone ?? '') !== (updated.timezone ?? '')
+        && this.accountTabs.has(id)) {
+      const wasVisible = this.isAccountVisible(id);
+      this.hibernateAccount(id);
+      if (wasVisible) void this.activateAccount(id);
     }
   }
 
@@ -3734,7 +4073,7 @@ export class ViewManager {
     if (prevSettings.globalProxyUrl !== nextSettings.globalProxyUrl) {
       for (const acct of this.store.getAccounts()) {
         if (!acct.proxyUrl.trim() && this.accountTabs.has(acct.id)) {
-          await this.applyProxyForAccount(acct);
+          await this.applyProxyForAccount(acct).catch(() => undefined);
         }
       }
     }

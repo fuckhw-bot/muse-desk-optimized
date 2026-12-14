@@ -3,6 +3,9 @@
      dark values live there + values-night/themes.xml. Secondary/tertiary
      meet WCAG AA (>=4.5:1 on page) since 1.7.2. -->
 <resources>
+    <!-- Flat blue ground of the chosen bubble-spark launcher icon
+         (white bubble + blue spark foreground); the launcher masks
+         this full-bleed color into the rounded square / circle. -->
     <color name="ic_launcher_background">#0660BA</color>
     <color name="canvas">#EDEDED</color>
     <color name="page">#FFFFFF</color>

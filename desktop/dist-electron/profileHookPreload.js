@@ -59,6 +59,8 @@ var IDENTITY_HOOK_SCRIPT = `(function(){try{
     if(m){var src=m[1].replace(/\\\\\\//g,'/');if(!BAD_AVATAR.test(src)){window.__aiproAvatar=src;window.__aiproIdentityAt=Date.now();}}
     var n=t.match(/"(?:display_name|displayName|full_name|fullName)"\\s*:\\s*"([^"\\\\]{1,40})"/);
     if(n){window.__aiproName=n[1];window.__aiproIdentityAt=Date.now();}
+    var em=t.match(/"email"\\s*:\\s*"([^"\\\\\\s@]{1,64}@[^"\\\\\\s@]{1,64}\\.[^"\\\\\\s@]{2,24})"/i);
+    if(em){window.__aiproEmail=em[1];window.__aiproIdentityAt=Date.now();}
   }catch(e){}}
   var of=window.fetch;
   if(of){window.fetch=function(){var reqUrl='';try{reqUrl=typeof arguments[0]==='string'?arguments[0]:(arguments[0]&&arguments[0].url)||'';}catch(e){}
@@ -71,6 +73,71 @@ var IDENTITY_HOOK_SCRIPT = `(function(){try{
     if(isIdentityUrl(x.__aiproUrl)){x.addEventListener('load',function(){try{scan(x.__aiproUrl,x.responseText);}catch(e){}});}
     return os.apply(this,arguments);};
 }catch(e){}})()`;
+
+// src/lib/timezone.ts
+function parseAccountTimezone(raw) {
+  const tz = (raw ?? "").trim();
+  if (!tz) return null;
+  if (tz.length > 64 || !/^[A-Za-z0-9_+\-/]+$/.test(tz)) return null;
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+}
+function timezoneOverrideScript(timezone) {
+  const tz = parseAccountTimezone(timezone);
+  if (!tz) return "";
+  return `(function(){try{
+var TZ=${JSON.stringify(tz)};
+if(window.__aiproTimezone===TZ)return;
+var NativeDate=window.Date,NativeIntl=window.Intl;
+if(!NativeDate||!NativeIntl||!NativeIntl.DateTimeFormat)return;
+var NativeDTF=NativeIntl.DateTimeFormat;
+try{new NativeDTF('en-US',{timeZone:TZ});}catch(e){return;}
+window.__aiproTimezone=TZ;
+var partsFmt=new NativeDTF('en-US',{timeZone:TZ,year:'numeric',month:'2-digit',
+day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+var nativeFormatToParts=NativeDTF.prototype.formatToParts;
+var nativeValueOf=NativeDate.prototype.valueOf;
+function wallParts(ms){
+var parts=nativeFormatToParts.call(partsFmt,new NativeDate(ms));
+var o={year:1970,month:1,day:1,hour:0,minute:0,second:0};
+for(var i=0;i<parts.length;i++){var p=parts[i];
+if(p.type==='year')o.year=+p.value;else if(p.type==='month')o.month=+p.value;
+else if(p.type==='day')o.day=+p.value;else if(p.type==='hour')o.hour=(+p.value)%24;
+else if(p.type==='minute')o.minute=+p.value;else if(p.type==='second')o.second=+p.value;}
+return o;}
+function offsetMinutes(ms){
+if(!isFinite(ms))return 0;
+var w=wallParts(ms);
+var wallUtc=NativeDate.UTC(w.year,w.month-1,w.day,w.hour,w.minute,w.second);
+return Math.round((Math.floor(ms/1000)*1000-wallUtc)/60000);}
+function shifted(d){
+var ms=nativeValueOf.call(d);
+if(!isFinite(ms))return null;
+return new NativeDate(ms-offsetMinutes(ms)*60000);}
+var WrappedDTF=function(locales,options){
+var opts=(!options||typeof options!=='object')?{timeZone:TZ}
+:(options.timeZone===undefined?Object.assign({},options,{timeZone:TZ}):options);
+return new.target?new NativeDTF(locales,opts):NativeDTF(locales,opts);};
+WrappedDTF.prototype=NativeDTF.prototype;
+WrappedDTF.supportedLocalesOf=NativeDTF.supportedLocalesOf.bind(NativeDTF);
+try{Object.defineProperty(NativeIntl,'DateTimeFormat',
+{configurable:true,writable:true,value:WrappedDTF});}catch(e){}
+var dp=NativeDate.prototype;
+dp.getTimezoneOffset=function(){var ms=nativeValueOf.call(this);
+return isFinite(ms)?offsetMinutes(ms):NaN;};
+var getters={getFullYear:'getUTCFullYear',getMonth:'getUTCMonth',
+getDate:'getUTCDate',getDay:'getUTCDay',getHours:'getUTCHours',
+getMinutes:'getUTCMinutes',getSeconds:'getUTCSeconds',
+getMilliseconds:'getUTCMilliseconds'};
+for(var local in getters){(function(local,utc){
+var nativeUtc=NativeDate.prototype[utc];
+dp[local]=function(){var s=shifted(this);
+return s?nativeUtc.call(s):NaN;};})(local,getters[local]);}
+}catch(e){}})()`;
+}
 
 // src/lib/quotaHook.ts
 var QUOTA_HOOK_SCRIPT = `(function(){try{
@@ -300,6 +367,17 @@ if(!cached||Date.now()-(cached.at||0)>15*60*1000){
 setTimeout(function(){window.__aiproTriggerQuota(false);},3500);}
 }catch(e){}
 }catch(e){}})()`;
+var DESKTOP_QUOTA_BRIDGE_SCRIPT = `(function(){try{
+if(window.__aiproQuotaBridge)return;window.__aiproQuotaBridge=true;
+window.AiProBridge={quotaResult:function(s){try{
+var payload=String(s||'');
+try{var o=JSON.parse(payload);
+if(window.__aiproCachedQuota&&window.__aiproCachedQuota.at)
+o.cachedAt=window.__aiproCachedQuota.at;
+payload=JSON.stringify(o);}catch(e){}
+window.postMessage({__aiproQuotaResult:payload},window.location.origin);
+}catch(e){}}};
+}catch(e){}})()`;
 
 // electron/profileHookPreload.ts
 try {
@@ -307,11 +385,32 @@ try {
 } catch {
 }
 try {
+  const arg = (process.argv || []).find((a) => a.startsWith("--aipro-timezone="));
+  const tz = arg ? arg.slice("--aipro-timezone=".length) : "";
+  const script = tz ? timezoneOverrideScript(tz) : "";
+  if (script) void import_electron.webFrame.executeJavaScript(script);
+} catch {
+}
+try {
   void import_electron.webFrame.executeJavaScript(IDENTITY_HOOK_SCRIPT);
 } catch {
 }
 try {
-  void import_electron.webFrame.executeJavaScript(QUOTA_HOOK_SCRIPT);
+  const host = (globalThis.location?.hostname || "").toLowerCase();
+  if (/(^|\.)(muse\.ai|hark\.com)$/.test(host)) {
+    globalThis.addEventListener?.("message", (event) => {
+      try {
+        if (event.origin !== globalThis.location?.origin) return;
+        const payload = event.data?.__aiproQuotaResult;
+        if (typeof payload !== "string" || payload.length > 2e3) return;
+        import_electron.ipcRenderer.send("account:quota-hook", payload);
+      } catch {
+      }
+    });
+  }
+  void import_electron.webFrame.executeJavaScript(
+    `${DESKTOP_QUOTA_BRIDGE_SCRIPT};${QUOTA_HOOK_SCRIPT}`
+  );
 } catch {
 }
 try {

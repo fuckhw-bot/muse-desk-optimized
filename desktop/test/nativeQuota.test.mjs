@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildCookieHeader,
+  buildEntryCookieHeader,
   extractFetchSubscriptionActionId,
   extractNextStaticChunks,
   fetchNativeQuota,
@@ -31,44 +31,40 @@ function fakeFetch(routes, seen) {
   };
 }
 
-test('cookie header: path=/ wins dupes, expired/malformed dropped', () => {
-  const { header, count } = buildCookieHeader([
-    { name: 'session', value: 'deep', path: '/api/auth' },
-    { name: 'session', value: 'root', path: '/' },
-    { name: 'old', value: 'x', expirationDate: 1000 },
-    { name: 'bad name', value: 'x' },
-    { name: 'empty', value: '' },
-    { name: 'theme', value: 'dark' },
-  ], 2000);
-  assert.equal(count, 2);
-  assert.match(header, /session=root/);
+test('entry cookie header: duplicates kept, longer path first (diehao)', () => {
+  const { header, count } = buildEntryCookieHeader([
+    { name: 'session', value: 'root', domain: '.muse.ai', path: '/' },
+    { name: 'session', value: 'deep', domain: 'muse.ai', path: '/api' },
+    { name: 'theme', value: 'dark', domain: 'muse.ai', path: '/' },
+    { name: 'old', value: 'x', domain: 'muse.ai', path: '/', expirationDate: 1000 },
+    { name: 'bad name', value: 'x', domain: 'muse.ai', path: '/' },
+  ], 'https://muse.ai/api/auth/check', 2000);
+  // Both session copies sent, deep-path first (browser order) — the
+  // old dedupe sent only path=/ and could pick the wrong session.
+  assert.equal(count, 3);
+  assert.ok(header.indexOf('session=deep') < header.indexOf('session=root'));
   assert.match(header, /theme=dark/);
   assert.doesNotMatch(header, /old=/);
 });
 
-test('cookie header: entry-domain priority + domain filter', () => {
-  const { header, count } = buildCookieHeader([
-    // Parent-domain root cookie vs exact-host deep cookie: the
-    // entry domain wins the duplicate name.
-    { name: 'session', value: 'parent', domain: '.muse.ai', path: '/' },
-    { name: 'session', value: 'exact', domain: 'muse.ai', path: '/api' },
-    // Sibling/other domains a browser would not send to muse.ai.
-    { name: 'wwwonly', value: 'x', domain: 'www.muse.ai', path: '/', hostOnly: true },
-    { name: 'meta', value: 'x', domain: '.meta.com', path: '/' },
-    { name: 'sub', value: 'x', domain: '.api.muse.ai', path: '/' },
-    // Parent-domain cookie for a unique name still applies.
-    { name: 'shared', value: 'y', domain: '.muse.ai', path: '/' },
-  ], 2000, 'muse.ai');
-  assert.equal(count, 2);
-  assert.match(header, /session=exact/);
-  assert.match(header, /shared=y/);
-  assert.doesNotMatch(header, /wwwonly|meta=|sub=/);
-  // app.hark.com: .hark.com parent applies, hark.com host-only does not.
-  const hark = buildCookieHeader([
+test('entry cookie header: browser domain/path matching', () => {
+  const { header, count } = buildEntryCookieHeader([
+    { name: 'a', value: '1', domain: '.muse.ai', path: '/' },
+    { name: 'b', value: '2', domain: 'www.muse.ai', path: '/', hostOnly: true },
+    { name: 'c', value: '3', domain: '.meta.com', path: '/' },
+    { name: 'd', value: '4', domain: 'muse.ai', path: '/api', hostOnly: true },
+    { name: 'e', value: '5', domain: '.api.muse.ai', path: '/' },
+  ], 'https://muse.ai/', 2000);
+  // Only the parent-domain cookie matches entry muse.ai/ (path /api
+  // does not match /, sibling/meta domains do not match).
+  assert.equal(count, 1);
+  assert.equal(header, 'a=1');
+  // Hark: .hark.com parent applies to app.hark.com, host-only does not.
+  const hark = buildEntryCookieHeader([
     { name: 'a', value: '1', domain: '.hark.com', path: '/' },
     { name: 'b', value: '2', domain: 'hark.com', path: '/', hostOnly: true },
     { name: 'c', value: '3', domain: 'app.hark.com', path: '/', hostOnly: true },
-  ], 2000, 'app.hark.com');
+  ], 'https://app.hark.com/', 2000);
   assert.equal(hark.count, 2);
   assert.doesNotMatch(hark.header, /b=2/);
 });
@@ -407,4 +403,46 @@ test('action id cache: verified on success, invalidated on failure', async () =>
   });
   assert.match(third.label, /剩余 90%/);
   invalidateDiscoveredActionId();
+});
+
+test('muse 403 does not veto: auth/check and action fall through', async () => {
+  invalidateDiscoveredActionId();
+  const seen = [];
+  const flight = '1:{"subscription":{"usage":{"percentUsed":40,"state":"ACTIVE"}}}';
+  const fetchFn = fakeFetch([
+    ['https://muse.ai/api/auth/check', { status: 403, body: 'waf' }],
+    [(url, init) => url === 'https://muse.ai/' && init.method === 'POST',
+      { status: 200, body: flight }],
+  ], seen);
+  const res = await fetchNativeQuota({
+    platform: 'muse', cookieHeader: 's=1', cookieCount: 1, fetchFn,
+  });
+  assert.match(res.label, /剩余 60%/);
+  assert.notEqual(res.unauthenticated, true);
+
+  // Action 403 (stale id) triggers discovery instead of 未登录.
+  invalidateDiscoveredActionId();
+  let posts = 0;
+  const fetchFn2 = async (url, init = {}) => {
+    if (url.endsWith('/api/auth/check')) {
+      return { status: 200, text: async () => '{"ok":true}' };
+    }
+    if (init.method === 'POST') {
+      posts += 1;
+      return posts === 1
+        ? { status: 403, text: async () => 'forbidden' }
+        : { status: 200, text: async () => flight };
+    }
+    if (url.endsWith('.js')) {
+      return { status: 200, text: async () =>
+        `fetchSubscriptionAction=createServerReference("${OTHER_ID}",fetchSubscriptionAction)` };
+    }
+    return { status: 200, text: async () =>
+      '<script src="/_next/static/chunks/a.js"></script>' };
+  };
+  const res2 = await fetchNativeQuota({
+    platform: 'muse', cookieHeader: 's=1', cookieCount: 1, fetchFn: fetchFn2,
+  });
+  assert.match(res2.label, /剩余 60%/);
+  assert.notEqual(res2.unauthenticated, true);
 });

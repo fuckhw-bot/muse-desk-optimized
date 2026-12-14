@@ -237,3 +237,43 @@ if(!cached||Date.now()-(cached.at||0)>15*60*1000){
 setTimeout(function(){window.__aiproTriggerQuota(false);},3500);}
 }catch(e){}
 }catch(e){}})()`;
+
+/**
+ * Desktop-only bridge (NOT part of the Android twin script): the hook
+ * publishes via window.AiProBridge.quotaResult, which only exists on
+ * Android — on desktop every hook capture was silently dropped and
+ * only a later page probe reading localStorage could surface it.
+ * This installs AiProBridge in the page main world and forwards each
+ * reading to the preload's isolated world via postMessage (the
+ * preload relays it to the main process over IPC; the main process
+ * re-validates the label). cachedAt carries when the hook captured
+ * the reading so a cached label republished at page load does not
+ * masquerade as a fresh one. Must run BEFORE QUOTA_HOOK_SCRIPT in
+ * the same injection so the document-start cached publish is heard.
+ */
+export const DESKTOP_QUOTA_BRIDGE_SCRIPT = `(function(){try{
+if(window.__aiproQuotaBridge)return;window.__aiproQuotaBridge=true;
+window.AiProBridge={quotaResult:function(s){try{
+var payload=String(s||'');
+try{var o=JSON.parse(payload);
+if(window.__aiproCachedQuota&&window.__aiproCachedQuota.at)
+o.cachedAt=window.__aiproCachedQuota.at;
+payload=JSON.stringify(o);}catch(e){}
+window.postMessage({__aiproQuotaResult:payload},window.location.origin);
+}catch(e){}}};
+}catch(e){}})()`;
+
+/**
+ * Main-process trigger for the hook's own quota fetch. The hook only
+ * self-triggers once, 3.5s after document-start — if the user was
+ * still on the login page then (or logs in via SPA/popup without a
+ * document reload), nothing ever replays the subscription/billing
+ * fetch. The main process calls this after load and after a
+ * logged-in verdict; `force` bypasses the hook's 60s throttle for
+ * manual 重新检测.
+ */
+export function quotaTriggerScript(force: boolean): string {
+  return `(function(){try{return typeof window.__aiproTriggerQuota==='function'`
+    + `?window.__aiproTriggerQuota(${force ? 'true' : 'false'})===true:false;`
+    + `}catch(e){return false;}})()`;
+}

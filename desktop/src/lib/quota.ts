@@ -294,7 +294,7 @@ export function quotaReasonLabel(reason: QuotaReason | undefined): string {
 export function isQuotaLabel(label: string | undefined | null): boolean {
   if (!label) return false;
   const q = label.trim();
-  if (!q || q.length > 64) return false;
+  if (!q || q.length > 80) return false;
   return q.split(/\s*·\s*/).every((seg) =>
     /^(已使用|已用|剩余|已用额度|剩余额度|额度已用|额度剩余)\s*\d+(?:\.\d+)?\s*%(（已用\s*\d+(?:\.\d+)?\s*%）)?$/.test(seg)
     || /^剩余\s*\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?(\s*条)?$/.test(seg)
@@ -343,6 +343,10 @@ export function quotaAlertLevel(label: string | undefined | null): QuotaAlertLev
 export interface QuotaProbeResult {
   lines: string[];
   payloads: string[];
+  /** Fresh (<24h) label cached by the in-page quota hook
+   *  (window.__aiproCachedQuota / localStorage __muse_cached_quota__).
+   *  Fallback only: fresh probe payloads/lines win over the cache. */
+  hookLabel?: string;
   diag?: {
     host?: string;
     endpoints?: string[];
@@ -395,7 +399,52 @@ export function parseQuotaProbe(r: QuotaProbeResult | null | undefined): string 
     const label = parseQuotaPayload(p);
     if (label) return label;
   }
-  return parseQuotaLabel(r.lines ?? []);
+  const fromLines = parseQuotaLabel(r.lines ?? []);
+  if (fromLines) return fromLines;
+  // Hook cache last: it may be minutes old, while the payloads above
+  // were fetched by this very probe. (It used to enter via the generic
+  // storage scan FIRST, shadowing a fresh Hark billing response.)
+  return r.hookLabel && isQuotaLabel(r.hookLabel) ? r.hookLabel.trim() : null;
+}
+
+/**
+ * Validate a quota-hook bridge payload (desktop preload postMessage /
+ * Android AiProBridge JSON): {label, reason:'ok', source:'hook'} plus
+ * the desktop bridge's cachedAt (when the hook captured the reading).
+ * Returns null for anything that is not a strict quota label — page
+ * scripts can postMessage too, so this is the trust boundary.
+ */
+export function parseHookQuotaResult(
+  raw: unknown
+): { label: string; cachedAt?: number } | null {
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === 'string') {
+    if (raw.length > 2000) return null;
+    try { obj = JSON.parse(raw) as Record<string, unknown>; } catch { return null; }
+  } else if (raw && typeof raw === 'object') {
+    obj = raw as Record<string, unknown>;
+  }
+  if (!obj || obj.source !== 'hook' || obj.reason !== 'ok') return null;
+  const label = typeof obj.label === 'string' ? obj.label.trim() : '';
+  if (!isQuotaLabel(label)) return null;
+  const cachedAt = typeof obj.cachedAt === 'number' && obj.cachedAt > 0
+    ? obj.cachedAt : undefined;
+  return { label, cachedAt };
+}
+
+/**
+ * After a logged-in verdict, a missing quota label must force a fresh
+ * probe whatever the last diagnostic was. Previously only
+ * not_logged_in/page_not_ready forced; a pre-login/guest no_signal
+ * verdict then suppressed probing for the full 15-minute attempt
+ * throttle, so the subtitle stayed 额度未知·探针无信号 after login.
+ */
+export function shouldForceQuotaAfterLogin(
+  hasLabel: boolean,
+  reason: QuotaReason | undefined
+): boolean {
+  if (!hasLabel) return true;
+  return reason === 'not_logged_in' || reason === 'page_not_ready';
 }
 
 /** Turn a probe outcome into stored diagnostics (pure; unit-tested). */
@@ -518,11 +567,25 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
     if (out.payloads.length > 12) out.payloads.length = 12;
     return true;
   };
+  // Quota-hook cache (__muse_cached_quota__): read explicitly, fresh
+  // only, and kept OUT of the generic storage scan below so a stale
+  // cached reading can never shadow this probe's fresh fetches.
+  // parseQuotaProbe uses it strictly as the last fallback.
+  try {
+    let rec = window.__aiproCachedQuota || null;
+    if (!rec || !rec.label) {
+      try { rec = JSON.parse(localStorage.getItem('__muse_cached_quota__') || 'null'); } catch (e) {}
+    }
+    if (rec && typeof rec.label === 'string' && rec.label &&
+        Date.now() - (rec.at || 0) < 24 * 3600 * 1000) {
+      out.hookLabel = rec.label.slice(0, 80);
+    }
+  } catch (e) {}
   try {
     for (const store of [localStorage, sessionStorage]) {
       for (let i = 0; i < store.length && i < 200; i++) {
         const k = store.key(i);
-        if (k && /(usage|quota|subscription|billing|entitlement|plan|limit)/i.test(k)) scanJson(store.getItem(k));
+        if (k && k !== '__muse_cached_quota__' && /(usage|quota|subscription|billing|entitlement|plan|limit)/i.test(k)) scanJson(store.getItem(k));
       }
     }
   } catch (e) {}

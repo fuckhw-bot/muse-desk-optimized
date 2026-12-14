@@ -170,6 +170,9 @@ export interface Account {
   note: string;
   pinned: boolean;
   proxyUrl: string;
+  /** Per-account IANA timezone (e.g. America/New_York); empty/undefined
+   *  = system zone. Injected at document-start （叠号 model). */
+  timezone?: string;
   zoomFactor: number;
   muted: boolean;
   cooldownUntil?: number | null;

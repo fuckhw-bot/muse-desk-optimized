@@ -1566,6 +1566,11 @@ function registerIpcHandlers(): void {
   ipcMain.on('account:page-activity', (event) => {
     viewManager?.handlePageActivity(event.sender.id);
   });
+  // Quota-hook capture forwarded by the account-view preload bridge;
+  // attributed + label-validated inside the view manager.
+  ipcMain.on('account:quota-hook', (event, payload: unknown) => {
+    viewManager?.handleQuotaHookResult(event.sender.id, payload);
+  });
 
   ipcMain.handle('privacy:set-pin', (_e, pin: string, currentPin?: string) => {
     if (isLocked) return { ok: false, error: '应用已锁定，请先解锁' };
