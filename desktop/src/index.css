@@ -276,3 +276,13 @@ input.peer:focus-visible + .wf-switch { outline:2px solid var(--wf-accent); outl
 html[data-theme='dark'] .wf-platform-dot { filter:brightness(2.6); }
 .wf-dialog-title { font-size:17px; font-weight:600; line-height:24px; color:var(--wf-ink); letter-spacing:0; }
 .wf-dialog-subtitle { font-size:12px; line-height:18px; color:var(--wf-secondary); margin-top:4px; }
+
+/* 2.1.3 motion polish (Motion/Anime principles): spring-like ease-out,
+   compositor-only transform/opacity, 120-220ms, reduced-motion honored above. */
+:root { --wf-spring: cubic-bezier(0.22, 1.2, 0.36, 1); --wf-ease-out: cubic-bezier(0.16, 1, 0.3, 1); }
+.wf-view-enter { animation: wfViewEnter 200ms var(--wf-ease-out); }
+.wf-menu-pop { animation: wfMenuPop 180ms var(--wf-spring); }
+.wf-modal-pop { animation: wfModalPop 200ms var(--wf-spring); }
+button { transition: transform 120ms var(--wf-ease-out), background-color 150ms ease-out, color 150ms ease-out, opacity 150ms ease-out; }
+button:active:not(:disabled) { transform: scale(0.98); }
+@keyframes wfRowEnter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
