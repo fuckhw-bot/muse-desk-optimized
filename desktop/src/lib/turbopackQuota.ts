@@ -49,6 +49,47 @@ export const TURBOPACK_QUOTA_SCRIPT = `
     };
     const hasSignal = (text) => /(percentUsed|quotaStatus|usageRowValueLabel|topup|resetsAt|"state"\\s*:\\s*"(UNLIMITED|ACTIVE|DEPLETED)")/
       .test(text || '');
+    // ---- runtime discovery: Turbopack OR webpack ----
+    // muse.ai may ship a webpack build (self.webpackChunk_N_E)
+    // rather than Turbopack (globalThis.TURBOPACK): the Windows
+    // diagnostic turbopack:no-runtime on a fully loaded page means
+    // the TURBOPACK global simply is not there. Scan both, plus any
+    // webpackChunk* sibling, and wait briefly for hydration.
+    const runtimeArrays = () => {
+      const out = [];
+      const seen = new Set();
+      const push = (v) => {
+        if (Array.isArray(v) && !seen.has(v)) { seen.add(v); out.push(v); }
+      };
+      push(globalThis.TURBOPACK);
+      push(globalThis.webpackChunk_N_E);
+      try {
+        for (const k of Object.keys(globalThis)) {
+          if (/^webpackChunk/.test(k)) push(globalThis[k]);
+        }
+      } catch (e) {}
+      return out;
+    };
+    const runtimeFingerprint = () => {
+      let names = [];
+      try {
+        names = Object.keys(globalThis)
+          .filter((k) => /turbopack|webpack|__next/i.test(k)).slice(0, 6);
+      } catch (e) {}
+      const ready = typeof document !== 'undefined'
+        ? document.readyState : '?';
+      const scripts = typeof document !== 'undefined'
+        && document.scripts ? document.scripts.length : 0;
+      return (names.join('+') || 'none') + '/' + ready + '/' + scripts + 's';
+    };
+    const waitRuntime = async () => {
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        if (runtimeArrays().length) return true;
+        if (Date.now() >= deadline) return false;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    };
     // ---- collect [moduleId, factory] pairs from chunk registrations ----
     // Shapes: [script, id, factory, ...], several ids sharing one
     // factory, [script, {id: factory}], nested groups, and entry
@@ -88,11 +129,22 @@ export const TURBOPACK_QUOTA_SCRIPT = `
           }
         }
       };
-      const chunks = globalThis.TURBOPACK;
-      if (Array.isArray(chunks)) {
+      for (const chunks of runtimeArrays()) {
         for (const entry of chunks) {
-          if (Array.isArray(entry)) walk(entry.slice(1));
-          else if (entry && typeof entry === 'object') walk([entry]);
+          if (Array.isArray(entry)) {
+            // Webpack: [[chunkIds], {id: factory}, runtimeFn?]
+            if (entry[1] && typeof entry[1] === 'object'
+                && !Array.isArray(entry[1])) walk([entry[1]]);
+            walk(entry.slice(1));
+          } else if (entry && typeof entry === 'object') walk([entry]);
+        }
+      }
+      // Webpack require.m holds every registered factory, including
+      // chunks whose registration entry was already drained.
+      const req = window.__aiproWebpackRequire;
+      if (req && req.m && typeof req.m === 'object') {
+        for (const k of Object.keys(req.m)) {
+          add(/^\d+$/.test(k) ? Number(k) : k, req.m[k]);
         }
       }
       return mods;
@@ -158,9 +210,10 @@ export const TURBOPACK_QUOTA_SCRIPT = `
       if (Date.now() - (window.__aiproTurbopackCtxFailAt || 0) < 30000) {
         return null;
       }
-      const chunks = globalThis.TURBOPACK;
-      if (!Array.isArray(chunks) || typeof chunks.push !== 'function') {
-        return null;
+      const chunks = Array.isArray(globalThis.TURBOPACK)
+        ? globalThis.TURBOPACK : null;
+      if (!chunks || typeof chunks.push !== 'function') {
+        return captureWebpackCtx();
       }
       let fakeId = 1900000000 + Math.floor(Math.random() * 100000000);
       while (mods.has(String(fakeId))) fakeId += 1;
@@ -189,6 +242,37 @@ export const TURBOPACK_QUOTA_SCRIPT = `
       if (captured && typeof captured.i === 'function') {
         window.__aiproTurbopackCtx = captured;
         return captured;
+      }
+      window.__aiproTurbopackCtxFailAt = Date.now();
+      return null;
+    };
+    // Webpack: push a chunk whose runtime callback receives
+    // __webpack_require__; adapt it to the tp.i/tp.A/tp.c shape.
+    const captureWebpackCtx = async () => {
+      const cachedReq = window.__aiproWebpackRequire;
+      const adapt = (req) => ({
+        i: (id) => req(id),
+        A: async (id) => req(id),
+        c: req.c || {},
+      });
+      if (typeof cachedReq === 'function') return adapt(cachedReq);
+      const arrays = runtimeArrays()
+        .filter((a) => a !== globalThis.TURBOPACK);
+      for (const arr of arrays) {
+        if (typeof arr.push !== 'function') continue;
+        let capturedReq = null;
+        try {
+          arr.push([[], {}, (req) => { capturedReq = req; }]);
+        } catch (e) {}
+        const deadline = Date.now() + 1500;
+        while (!capturedReq && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        if (typeof capturedReq === 'function') {
+          window.__aiproWebpackRequire = capturedReq;
+          window.__aiproTurbopackCtx = adapt(capturedReq);
+          return window.__aiproTurbopackCtx;
+        }
       }
       window.__aiproTurbopackCtxFailAt = Date.now();
       return null;
@@ -293,10 +377,15 @@ export const TURBOPACK_QUOTA_SCRIPT = `
       actionId: knownActionId || '', via: 'turbopack',
       diag: 'turbopack:' + stage });
     try {
-      if (!Array.isArray(globalThis.TURBOPACK)) return fail('no-runtime');
+      if (!(await waitRuntime())) {
+        return fail('no-runtime-' + runtimeFingerprint());
+      }
       let mods = collect();
       const tp = await captureCtx(mods);
-      if (!tp) return fail('no-ctx-' + mods.size + 'm');
+      if (tp) mods = collect();
+      if (!tp) {
+        return fail('no-ctx-' + mods.size + 'm-' + runtimeFingerprint());
+      }
       let found = scan(mods);
       let fallbackText = '';
       const attemptSubs = async () => {

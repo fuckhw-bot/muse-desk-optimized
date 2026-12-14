@@ -468,6 +468,57 @@ test('hook trigger diag: no Turbopack runtime is recorded, wait resolves', async
   const waited = vm.runInContext(quotaTriggerScript(true, true), sandbox);
   assert.equal(typeof waited.then, 'function');
   assert.equal(await waited, true);
-  assert.equal(sandbox.__aiproQuotaTriggerDiag, 'turbopack:no-runtime');
+  assert.match(sandbox.__aiproQuotaTriggerDiag, /^turbopack:no-runtime-/);
   assert.equal(fetches, 1); // raw POST fallback still tried
+});
+
+test('hook trigger: webpackChunk_N_E runtime (no TURBOPACK global)', async () => {
+  const holder = {};
+  const factory = (module, exports, require) => {
+    var callServer = function () {};
+    var findSourceMapURL = function () {};
+    var createServerReference = function (id) {
+      return async function (args) {
+        holder.subArgs = args;
+        holder.subId = id;
+        return { subscription: { usage: {
+          percentUsed: 30, state: 'ACTIVE',
+          resetsAt: '2026-12-20T00:00:00Z',
+        } } };
+      };
+    };
+    exports.fetchSubscriptionAction = (0, createServerReference)("a1b2c3d4e5f60718293a4b5c6d7e8f90", callServer, void 0, findSourceMapURL, "fetchSubscriptionAction");
+  };
+  const req = (id) => {
+    if (!req.c[id]) {
+      const module = { exports: {} };
+      req.c[id] = module;
+      req.m[id](module, module.exports, req);
+    }
+    return req.c[id].exports;
+  };
+  req.m = { 4242: factory };
+  req.c = {};
+  const chunks = [[[123], { 4242: factory }]];
+  const origPush = chunks.push.bind(chunks);
+  chunks.push = (entry) => {
+    const n = origPush(entry);
+    if (typeof entry[2] === 'function') entry[2](req);
+    return n;
+  };
+  let fetches = 0;
+  const { sandbox } = turbopackHookPage({ chunks: undefined }, () => {
+    fetches += 1;
+    return Promise.resolve({
+      ok: false, status: 409,
+      headers: { get: () => 'text/x-component' },
+      clone() { return this; }, text: () => Promise.resolve(''),
+    });
+  });
+  sandbox.webpackChunk_N_E = chunks;
+  assert.equal(sandbox.__aiproTriggerQuota(true), true);
+  await sleep(80);
+  assert.equal(fetches, 0);
+  assert.equal(JSON.stringify(holder.subArgs), '{"includeAgreement":true}');
+  assert.match(sandbox.__aiproCachedQuota.label, /^剩余 70%（已用 30%）/);
 });
