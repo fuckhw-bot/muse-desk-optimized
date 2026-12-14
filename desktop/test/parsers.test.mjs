@@ -167,3 +167,26 @@ test('stress: 300 accounts + 2000 proxy lines + 1000 cookies', () => {
   assert.equal(cookies.skipped, 500);
   assert.ok(Date.now() - start < 5000, 'stress parse should stay fast');
 });
+
+test('cookie JSON full fidelity: sameSite/hostOnly/session preserved', () => {
+  const text = JSON.stringify({ cookies: [
+    { name: 's', value: '1', domain: 'muse.ai', path: '/api', secure: true,
+      httpOnly: true, hostOnly: true, session: false,
+      sameSite: 'lax', expirationDate: 1893456000.5 },
+    { name: 't', value: '2', domain: '.muse.ai', path: '/', secure: true,
+      httpOnly: false, hostOnly: false, session: true,
+      sameSite: 'no_restriction' },
+  ] });
+  const r = parseCookies(text, museDomains, 'muse.ai');
+  assert.equal(r.cookies.length, 2);
+  assert.equal(r.cookies[0].sameSite, 'lax');
+  assert.equal(r.cookies[0].hostOnly, true);
+  assert.equal(r.cookies[0].path, '/api');
+  assert.equal(r.cookies[0].expirationDate, 1893456000);
+  assert.equal(r.cookies[1].session, true);
+  assert.equal(r.cookies[1].expirationDate, undefined);
+  assert.equal(r.cookies[1].sameSite, 'no_restriction');
+  // Header paste attributes to the account host, not .meta.com.
+  const h = parseCookies('a=1', museDomains, 'muse.ai');
+  assert.equal(h.cookies[0].domain, 'muse.ai');
+});

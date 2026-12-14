@@ -236,6 +236,7 @@ function fakeTurbopack(entries) {
     cache[key] = mod;
     const ctx = {
       c: cache,
+      M: factories,
       i: (target) => instantiate(target),
       A: async (target) => {
         const ns = instantiate(target);
@@ -293,7 +294,10 @@ function fakeTurbopack(entries) {
     register(entry);
     return chunks.length;
   };
-  return { chunks, cache, instantiate };
+  // Drained production shape: runtime replaced the queue array
+  // with { push: registerChunk }; factories only in ctx.M.
+  const drained = { push: (entry) => { register(entry); } };
+  return { chunks, cache, instantiate, drained };
 }
 
 const TP_ACTION_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
@@ -521,4 +525,25 @@ test('hook trigger: webpackChunk_N_E runtime (no TURBOPACK global)', async () =>
   assert.equal(fetches, 0);
   assert.equal(JSON.stringify(holder.subArgs), '{"includeAgreement":true}');
   assert.match(sandbox.__aiproCachedQuota.label, /^剩余 70%（已用 30%）/);
+});
+
+test('hook trigger: drained Turbopack {push} runtime, factories via ctx.M', async () => {
+  const holder = {};
+  const runtime = fakeTurbopack([subModuleEntry(holder, 25)]);
+  let fetches = 0;
+  const { sandbox } = turbopackHookPage(
+    { chunks: runtime.drained }, () => {
+      fetches += 1;
+      return Promise.resolve({
+        ok: false, status: 409,
+        headers: { get: () => 'text/x-component' },
+        clone() { return this; }, text: () => Promise.resolve(''),
+      });
+    });
+  assert.equal(Array.isArray(sandbox.TURBOPACK), false);
+  assert.equal(sandbox.__aiproTriggerQuota(true), true);
+  await sleep(120);
+  assert.equal(fetches, 0);
+  assert.equal(JSON.stringify(holder.subArgs), '{"includeAgreement":true}');
+  assert.match(sandbox.__aiproCachedQuota.label, /^剩余 75%（已用 25%）/);
 });

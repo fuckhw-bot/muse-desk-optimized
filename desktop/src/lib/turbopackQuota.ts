@@ -9,11 +9,25 @@
  *
  * Clean-room reimplementation of the approach used by
  * ldjx7/multi-agent-account-manager （叠号， Apache-2.0; see NOTICE):
- * scan `globalThis.TURBOPACK` chunk registrations, find module
- * factories whose source mentions fetchSubscriptionAction /
- * preloadHatchSettingsData, capture a Turbopack context, preload
- * the settings chunk when the action module is not registered yet,
- * then invoke the action in-page. No code copied.
+ * capture a Turbopack context, find module factories whose source
+ * mentions fetchSubscriptionAction / preloadHatchSettingsData,
+ * preload the settings chunk when the action module is not
+ * registered yet, then invoke the action in-page. No code copied.
+ *
+ * Runtime shape (verified against public Next/Turbopack runtime
+ * chunks, 2026-12-14): chunks register as
+ * `(globalThis.TURBOPACK ||= []).push([script, id, factory, ...])`,
+ * but once the runtime chunk executes it drains that queue and
+ * REPLACES the global: `globalThis.TURBOPACK = { push: registerChunk }`.
+ * On a fully loaded page TURBOPACK is therefore a plain object with
+ * a push function, NOT an array, and the queue no longer holds any
+ * factories — the Windows diagnostic
+ * `turbopack:no-runtime-TURBOPACK+__next_f+__webpack_hash__/complete/275s`
+ * was exactly this state misread as "no runtime". Factories live in
+ * the runtime's moduleFactories Map, exposed on every module
+ * context as `ctx.M`; registerChunk([chunkPath, id, factory]) +
+ * registerChunk([chunkPath, {otherChunks, runtimeModuleIds}])
+ * instantiates a throwaway module whose factory receives that ctx.
  *
  * This is a script fragment (not a module): quota.ts embeds it in
  * QUOTA_PROBE_SCRIPT and quotaHook.ts in QUOTA_HOOK_SCRIPT (whose
@@ -50,11 +64,17 @@ export const TURBOPACK_QUOTA_SCRIPT = `
     const hasSignal = (text) => /(percentUsed|quotaStatus|usageRowValueLabel|topup|resetsAt|"state"\\s*:\\s*"(UNLIMITED|ACTIVE|DEPLETED)")/
       .test(text || '');
     // ---- runtime discovery: Turbopack OR webpack ----
-    // muse.ai may ship a webpack build (self.webpackChunk_N_E)
-    // rather than Turbopack (globalThis.TURBOPACK): the Windows
-    // diagnostic turbopack:no-runtime on a fully loaded page means
-    // the TURBOPACK global simply is not there. Scan both, plus any
-    // webpackChunk* sibling, and wait briefly for hydration.
+    // TURBOPACK starts as a chunk queue array; after the runtime
+    // loads it is { push: registerChunk } (see header). Both count
+    // as a live runtime. Webpack builds expose webpackChunk_N_E /
+    // webpackChunk* arrays instead. Wait briefly for hydration.
+    const turbopackPush = () => {
+      const tp = globalThis.TURBOPACK;
+      return tp && typeof tp.push === 'function'
+        ? tp.push.bind(tp) : null;
+    };
+    const runtimePresent = () => Boolean(turbopackPush())
+      || runtimeArrays().length > 0;
     const runtimeArrays = () => {
       const out = [];
       const seen = new Set();
@@ -80,12 +100,17 @@ export const TURBOPACK_QUOTA_SCRIPT = `
         ? document.readyState : '?';
       const scripts = typeof document !== 'undefined'
         && document.scripts ? document.scripts.length : 0;
-      return (names.join('+') || 'none') + '/' + ready + '/' + scripts + 's';
+      const tp = globalThis.TURBOPACK;
+      const shape = Array.isArray(tp) ? 'array'
+        : tp && typeof tp.push === 'function' ? 'obj-push'
+        : tp ? typeof tp : 'none';
+      return (names.join('+') || 'none') + ':' + shape
+        + '/' + ready + '/' + scripts + 's';
     };
     const waitRuntime = async () => {
       const deadline = Date.now() + 5000;
       for (;;) {
-        if (runtimeArrays().length) return true;
+        if (runtimePresent()) return true;
         if (Date.now() >= deadline) return false;
         await new Promise((r) => setTimeout(r, 100));
       }
@@ -94,7 +119,7 @@ export const TURBOPACK_QUOTA_SCRIPT = `
     // Shapes: [script, id, factory, ...], several ids sharing one
     // factory, [script, {id: factory}], nested groups, and entry
     // objects {otherChunks, runtimeModuleIds} (no factories).
-    const collect = () => {
+    const collect = (tp) => {
       const mods = new Map();
       const add = (id, factory) => {
         if ((typeof id !== 'number' && typeof id !== 'string')
@@ -137,6 +162,18 @@ export const TURBOPACK_QUOTA_SCRIPT = `
                 && !Array.isArray(entry[1])) walk([entry[1]]);
             walk(entry.slice(1));
           } else if (entry && typeof entry === 'object') walk([entry]);
+        }
+      }
+      // Turbopack ctx.M is the runtime moduleFactories Map — after
+      // the queue is drained this is the ONLY place factories live.
+      const factories = tp && tp.M;
+      if (factories && typeof factories.forEach === 'function') {
+        try {
+          factories.forEach((factory, id) => add(id, factory));
+        } catch (e) {}
+      } else if (factories && typeof factories === 'object') {
+        for (const k of Object.keys(factories)) {
+          add(/^\d+$/.test(k) ? Number(k) : k, factories[k]);
         }
       }
       // Webpack require.m holds every registered factory, including
@@ -210,34 +247,48 @@ export const TURBOPACK_QUOTA_SCRIPT = `
       if (Date.now() - (window.__aiproTurbopackCtxFailAt || 0) < 30000) {
         return null;
       }
-      const chunks = Array.isArray(globalThis.TURBOPACK)
-        ? globalThis.TURBOPACK : null;
-      if (!chunks || typeof chunks.push !== 'function') {
+      const push = turbopackPush();
+      if (!push) {
         return captureWebpackCtx();
       }
       let fakeId = 1900000000 + Math.floor(Math.random() * 100000000);
       while (mods.has(String(fakeId))) fakeId += 1;
       let captured = null;
       const factory = (ctx) => { captured = ctx; };
-      // Injected code has no currentScript; borrow a real Next
-      // chunk script element so registration looks like a chunk.
+      // registerChunk(registration): length 2 means the second item
+      // is runtimeParams {otherChunks, runtimeModuleIds}; any other
+      // length installs [id, factory, ...] from offset 1. The first
+      // item is the chunk: a string path is accepted as-is, a script
+      // element contributes its src. Newer shared-runtime builds
+      // also accept a bare push({otherChunks, runtimeModuleIds}).
+      const chunkPath = 'static/chunks/aipro-quota-probe.js';
       const script = typeof document !== 'undefined'
-        ? document.currentScript
-          || (typeof document.querySelector === 'function'
-            ? document.querySelector('script[src*="/_next/static/"]')
-            : null)
+        && typeof document.querySelector === 'function'
+        ? document.querySelector('script[src*="/_next/static/"]')
         : null;
-      try {
-        chunks.push([script, fakeId, factory]);
-        chunks.push([script,
-          { otherChunks: [], runtimeModuleIds: [fakeId] }]);
-      } catch (e) {
-        window.__aiproTurbopackCtxFailAt = Date.now();
-        return null;
-      }
-      const deadline = Date.now() + 1500;
-      while (!captured && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 25));
+      const attempts = [
+        () => {
+          push([chunkPath, fakeId, factory]);
+          push([chunkPath,
+            { otherChunks: [], runtimeModuleIds: [fakeId] }]);
+        },
+        () => {
+          push({ otherChunks: [], runtimeModuleIds: [fakeId] });
+        },
+        () => {
+          if (!script) throw new Error('no script');
+          push([script, fakeId + 1, factory]);
+          push([script,
+            { otherChunks: [], runtimeModuleIds: [fakeId + 1] }]);
+        },
+      ];
+      for (const attempt of attempts) {
+        if (captured) break;
+        try { attempt(); } catch (e) { continue; }
+        const deadline = Date.now() + 800;
+        while (!captured && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
       }
       if (captured && typeof captured.i === 'function') {
         window.__aiproTurbopackCtx = captured;
@@ -382,7 +433,7 @@ export const TURBOPACK_QUOTA_SCRIPT = `
       }
       let mods = collect();
       const tp = await captureCtx(mods);
-      if (tp) mods = collect();
+      if (tp) mods = collect(tp);
       if (!tp) {
         return fail('no-ctx-' + mods.size + 'm-' + runtimeFingerprint());
       }
@@ -405,7 +456,7 @@ export const TURBOPACK_QUOTA_SCRIPT = `
       // preload, rescan the newly pushed chunks, retry.
       for (const pre of found.preload.slice(0, 3)) {
         await tryPreload(tp, pre).catch(() => false);
-        mods = collect();
+        mods = collect(tp);
         const rescanned = scan(mods);
         if (rescanned.aid) found.aid = rescanned.aid;
         found.subs = rescanned.subs;

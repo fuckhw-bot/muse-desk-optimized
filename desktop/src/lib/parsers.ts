@@ -15,6 +15,10 @@ export interface ParsedCookie {
   expirationDate?: number;
   /** Electron cookies.set sameSite value, when the source carried one. */
   sameSite?: 'lax' | 'strict' | 'no_restriction';
+  /** Chrome export hostOnly: true = exact host only, no subdomains. */
+  hostOnly?: boolean;
+  /** Chrome export session cookie: no expiry, dies with the session. */
+  session?: boolean;
 }
 
 export interface CookieParseResult {
@@ -66,7 +70,10 @@ export function cookieDomainAllowed(cookieDomain: string, allowed: string[]): bo
 }
 
 function normalizeCookie(
-  raw: Partial<ParsedCookie> & { name?: unknown; value?: unknown },
+  raw: Partial<ParsedCookie> & {
+    name?: unknown; value?: unknown; sameSite?: unknown;
+    hostOnly?: unknown; session?: unknown; expirationDate?: unknown;
+  },
   fallbackDomain: string
 ): ParsedCookie | null {
   const name = typeof raw.name === 'string' ? raw.name.trim() : '';
@@ -76,10 +83,18 @@ function normalizeCookie(
     typeof raw.domain === 'string' && raw.domain.trim()
       ? raw.domain.trim().toLowerCase()
       : fallbackDomain;
-  const exp =
-    typeof raw.expirationDate === 'number' && raw.expirationDate > 0
-      ? Math.floor(raw.expirationDate)
-      : undefined;
+  const expNum = typeof raw.expirationDate === 'number'
+    ? raw.expirationDate
+    : typeof raw.expirationDate === 'string'
+      ? Number(raw.expirationDate) : NaN;
+  const session = raw.session === true;
+  const exp = !session && Number.isFinite(expNum) && expNum > 0
+    ? Math.floor(expNum) : undefined;
+  const sameSiteRaw = typeof raw.sameSite === 'string'
+    ? raw.sameSite.toLowerCase() : '';
+  const sameSite = sameSiteRaw === 'lax' || sameSiteRaw === 'strict'
+    || sameSiteRaw === 'no_restriction' ? sameSiteRaw
+    : sameSiteRaw === 'none' ? 'no_restriction' as const : undefined;
   return {
     name,
     value,
@@ -88,6 +103,9 @@ function normalizeCookie(
     secure: Boolean(raw.secure),
     httpOnly: Boolean(raw.httpOnly),
     expirationDate: exp,
+    ...(sameSite ? { sameSite } : {}),
+    ...(typeof raw.hostOnly === 'boolean' ? { hostOnly: raw.hostOnly } : {}),
+    ...(session ? { session: true } : {}),
   };
 }
 
@@ -97,10 +115,17 @@ function normalizeCookie(
  * `Cookie:` header. Cookies whose domain is outside `allowedDomains`
  * are dropped and counted in `skipped`.
  */
-export function parseCookies(text: string, allowedDomains: string[]): CookieParseResult {
+export function parseCookies(
+  text: string,
+  allowedDomains: string[],
+  fallbackHost?: string
+): CookieParseResult {
   const trimmed = (text ?? '').trim();
   if (!trimmed) return { cookies: [], skipped: 0, format: 'empty' };
-  const fallbackDomain = allowedDomains[0] ?? '';
+  // Header pastes carry no domain: attribute them to the account's
+  // own host, never to the first allowed (possibly .meta.com) entry.
+  const fallbackDomain = fallbackHost?.trim().toLowerCase()
+    || allowedDomains[0] || '';
   const finish = (
     list: (ParsedCookie | null)[],
     format: CookieParseResult['format']
@@ -122,11 +147,13 @@ export function parseCookies(text: string, allowedDomains: string[]): CookiePars
   if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed) as unknown;
+      const wrapped = parsed as { cookies?: unknown; data?: unknown };
       const arr = Array.isArray(parsed)
         ? parsed
-        : Array.isArray((parsed as { cookies?: unknown }).cookies)
-          ? ((parsed as { cookies: unknown[] }).cookies)
-          : null;
+        : Array.isArray(wrapped.cookies)
+          ? (wrapped.cookies as unknown[])
+          : Array.isArray(wrapped.data)
+            ? (wrapped.data as unknown[]) : null;
       if (arr) {
         return finish(
           arr.map((item) =>

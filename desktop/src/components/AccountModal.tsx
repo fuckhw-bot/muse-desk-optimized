@@ -552,10 +552,27 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           <div>
             <label className="wf-label" htmlFor="acct-cookie">Cookie 登录 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选 · 请求头 / cookies.txt / JSON</span></label>
             <p className="wf-helper mb-2">
-              {platform === 'hark'
-                ? 'Hark 推荐：Chrome 打开 app.hark.com 登录 → Cookie 导出扩展或开发者工具复制 Cookie → 粘贴到这里保存。仅写入该账号隔离分区，不保存到配置、不导出。'
-                : '内嵌登录被拦截时使用；仅写入该账号隔离分区，不保存到配置、不导出。'}
+              叠号同款全量导入（额度最准）：① 在 Chrome / Edge 登录该账号
+              {platform === 'hark' ? '（app.hark.com）' : platform === 'muse' ? '（muse.ai）' : ''}；
+              ② 装 Cookie-Editor 或 EditThisCookie 扩展，在该站点点扩展 →
+              Export → JSON（全量含 HttpOnly、域名、路径、SameSite，不要只复制请求头）；
+              ③ 粘贴到下方或选导出的 .json / cookies.txt 文件，保存即导入。
+              仅写入该账号隔离分区，不保存到配置、不导出、不上传。
             </p>
+            <label className="wf-press inline-flex items-center gap-1.5 h-8 px-3 mb-2 rounded-full border border-[var(--wf-hairline)] text-[12.5px] text-[var(--wf-ink)] cursor-pointer hover:bg-[var(--wf-well)]">
+              选择 Cookie 文件（.json / .txt）
+              <input type="file" accept=".json,.txt,application/json,text/plain" className="hidden"
+                aria-label="选择 Cookie 文件"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  void f.text().then((t) => {
+                    setCookieHeader(t);
+                    setCookieFeedback(`已读取文件 ${f.name}，点保存导入`);
+                  }).catch(() => setCookieFeedback('文件读取失败，请直接粘贴'));
+                  e.target.value = '';
+                }} />
+            </label>
             <textarea id="acct-cookie" ref={cookieInputRef} aria-label="Cookie 登录"
               value={cookieHeader}
               onChange={(e) => setCookieHeader(e.target.value)}

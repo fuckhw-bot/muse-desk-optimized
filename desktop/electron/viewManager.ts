@@ -3645,7 +3645,9 @@ export class ViewManager {
       return { ok: false, error: '账号网址无效，无法确定 Cookie 域名' };
     }
     const allowed = platformCookieDomains(platform, def?.cookieDomain ?? '', account.url);
-    const { cookies, skipped } = parseCookies(cookieText, allowed);
+    let fallbackHost = '';
+    try { fallbackHost = new URL(account.url).hostname; } catch { /* checked above */ }
+    const { cookies, skipped } = parseCookies(cookieText, allowed, fallbackHost);
     if (cookies.length === 0) {
       return {
         ok: false,
@@ -3677,18 +3679,28 @@ export class ViewManager {
     for (const cookie of cookies) {
       try {
         const host = cookie.domain.replace(/^\./, '');
+        // Full-fidelity write （叠号 browser capture): keep the
+        // exported domain/hostOnly/path/secure/httpOnly/sameSite/
+        // expiry exactly; only header pastes (no attrs) get the
+        // https + long-expiry defaults.
+        const isDomainCookie = cookie.hostOnly === false
+          || cookie.domain.startsWith('.');
         await ses.cookies.set({
-          url: `https://${host}${cookie.path || '/'}`,
+          url: `${cookie.secure || account.url.startsWith('https:')
+            ? 'https' : 'http'}://${host}${cookie.path || '/'}`,
           name: cookie.name,
           value: cookie.value,
-          ...(cookie.domain.startsWith('.') ? { domain: cookie.domain } : {}),
+          ...(isDomainCookie
+            ? { domain: cookie.domain.startsWith('.')
+              ? cookie.domain : `.${host}` } : {}),
           path: cookie.path || '/',
-          secure: cookie.secure || account.url.startsWith('https:'),
+          secure: cookie.secure || cookie.sameSite === 'no_restriction',
           httpOnly: cookie.httpOnly,
           ...(cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
-          expirationDate:
-            cookie.expirationDate ??
-            Math.floor(Date.now() / 1000) + 180 * 24 * 3600,
+          ...(cookie.session ? {} : {
+            expirationDate: cookie.expirationDate
+              ?? Math.floor(Date.now() / 1000) + 180 * 24 * 3600,
+          }),
         });
         count += 1;
       } catch { /* skip malformed cookie */ }
