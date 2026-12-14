@@ -6,7 +6,7 @@
     <!-- Flat blue ground of the chosen bubble-spark launcher icon
          (white bubble + blue spark foreground); the launcher masks
          this full-bleed color into the rounded square / circle. -->
-    <color name="ic_launcher_background">#0660BA</color>
+    <color name="aipro_launcher_background">#0660BA</color>
     <color name="canvas">#EDEDED</color>
     <color name="page">#FFFFFF</color>
     <color name="ink">#1A1A1A</color>

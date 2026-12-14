@@ -158,7 +158,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.1.7";
+    private static final String APP_VERSION = "2.1.8";
 
     static final class Account {
         String id;
@@ -10336,7 +10336,7 @@ public class MainActivity extends Activity {
                 shortcuts.add(new ShortcutInfo.Builder(this, "acct-" + a.id)
                         .setShortLabel(Features18.truncate(displayName(a), 12))
                         .setLongLabel(displayName(a) + " · " + a.platformLabel())
-                        .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
+                        .setIcon(Icon.createWithResource(this, R.mipmap.aipro_launcher))
                         .setIntent(i)
                         .build());
             }

@@ -130,28 +130,112 @@ for f in files:
         bad.append(f"BOUNDS CHECK ERROR: {f}: {e}")
 
 # Launcher-icon design guard: the chosen bubble-spark design -- flat
-# blue background (#0660BA), white bubble foreground, blue spark, spark
-# cut out of the monochrome layer. The inverted blue-bubble-on-pale
-# variant read as a contacts card on-device; fail CI if it returns.
-_colors = os.path.join(os.path.dirname(os.path.abspath(d)), "values", "colors.xml")
-_fg = os.path.join(d, "ic_launcher_foreground.xml")
-_mono = os.path.join(d, "ic_launcher_monochrome.xml")
-if os.path.isfile(_colors) and os.path.isfile(_fg):
-    _m = re.search(r'ic_launcher_background">#([0-9A-Fa-f]{6})<',
+# blue background (#0660BA), white bubble foreground, blue spark.
+# The resource is named aipro_launcher (never ic_launcher): launchers
+# cached the old white-card icon under the ic_launcher name and kept
+# showing it after the resources changed. Any ic_launcher* file, a
+# monochrome/themed layer, or a non-blue-dominant legacy PNG fails CI
+# so that icon can never come back.
+_res = os.path.dirname(os.path.abspath(d))
+for _root, _dirs, _files in os.walk(_res):
+    for _f in _files:
+        if _f.startswith("ic_launcher"):
+            bad.append(f"OLD launcher icon resource must not exist: "
+                       f"{os.path.join(_root, _f)}")
+_colors = os.path.join(_res, "values", "colors.xml")
+_fg = os.path.join(d, "aipro_launcher_foreground.xml")
+if not os.path.isfile(_fg):
+    bad.append("aipro_launcher_foreground.xml missing")
+elif os.path.isfile(_colors):
+    _m = re.search(r'aipro_launcher_background">#([0-9A-Fa-f]{6})<',
                    open(_colors, encoding="utf-8", errors="ignore").read())
     if not _m:
-        bad.append("ic_launcher_background color missing")
+        bad.append("aipro_launcher_background color missing")
     elif _m.group(1).upper() != "0660BA":
-        bad.append("ic_launcher_background must be flat blue #0660BA "
+        bad.append("aipro_launcher_background must be flat blue #0660BA "
                    "(chosen bubble-spark design)")
     _fgtext = open(_fg, encoding="utf-8", errors="ignore").read()
     if "#FFFFFF" not in _fgtext:
-        bad.append("ic_launcher_foreground lost the white bubble (#FFFFFF)")
+        bad.append("aipro_launcher_foreground lost the white bubble (#FFFFFF)")
     if "#0660BA" not in _fgtext:
-        bad.append("ic_launcher_foreground lost the blue spark (#0660BA)")
-    if os.path.isfile(_mono) and "evenOdd" not in open(
-            _mono, encoding="utf-8", errors="ignore").read():
-        bad.append("ic_launcher_monochrome spark must be an evenOdd cut-out")
+        bad.append("aipro_launcher_foreground lost the blue spark (#0660BA)")
+for _name in ("aipro_launcher.xml", "aipro_launcher_round.xml"):
+    _p = os.path.join(_res, "mipmap-anydpi-v26", _name)
+    if not os.path.isfile(_p):
+        bad.append(f"adaptive icon missing: {_p}")
+        continue
+    _t = open(_p, encoding="utf-8", errors="ignore").read()
+    if "<monochrome" in _t:
+        bad.append(f"adaptive icon must not declare a monochrome/themed "
+                   f"layer (launcher substitution): {_p}")
+    if "@color/aipro_launcher_background" not in _t or \
+            "@drawable/aipro_launcher_foreground" not in _t:
+        bad.append(f"adaptive icon must use aipro_launcher bg+fg: {_p}")
+# Legacy PNGs must be the blue bubble: flat-blue is the dominant
+# opaque colour in every density, white card can never pass.
+import struct as _st, zlib as _zl
+def _png_pixels(path):
+    data = open(path, "rb").read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos, idat, w, h, depth, ctype = 8, b"", 0, 0, 8, 6
+    while pos < len(data):
+        ln = _st.unpack(">I", data[pos:pos+4])[0]
+        typ = data[pos+4:pos+8]
+        chunk = data[pos+8:pos+8+ln]
+        if typ == b"IHDR":
+            w, h, depth, ctype = _st.unpack(">IIBB", chunk[:10])
+        elif typ == b"IDAT":
+            idat += chunk
+        pos += 12 + ln
+    if depth != 8 or ctype not in (2, 6):
+        return None
+    bpp = 4 if ctype == 6 else 3
+    raw = _zl.decompress(idat)
+    stride = w * bpp
+    out, prev, i = [], bytearray(stride), 0
+    for _y in range(h):
+        f = raw[i]; i += 1
+        line = bytearray(raw[i:i+stride]); i += stride
+        for x in range(stride):
+            a = line[x-bpp] if x >= bpp else 0
+            b = prev[x]
+            c = prev[x-bpp] if x >= bpp else 0
+            if f == 1: line[x] = (line[x] + a) & 255
+            elif f == 2: line[x] = (line[x] + b) & 255
+            elif f == 3: line[x] = (line[x] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[x] = (line[x] + pr) & 255
+        out.append(bytes(line)); prev = line
+    return w, h, bpp, out
+for _dpi in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
+    for _name in ("aipro_launcher.png", "aipro_launcher_round.png"):
+        _p = os.path.join(_res, f"mipmap-{_dpi}", _name)
+        if not os.path.isfile(_p):
+            bad.append(f"legacy launcher PNG missing: {_p}")
+            continue
+        _px = _png_pixels(_p)
+        if not _px:
+            bad.append(f"legacy launcher PNG unreadable: {_p}")
+            continue
+        _w, _h, _bpp, _rows = _px
+        _blue = _white = _opaque = 0
+        for _row in _rows:
+            for _x in range(_w):
+                _r, _g, _b = _row[_x*_bpp:_x*_bpp+3]
+                _a = _row[_x*_bpp+3] if _bpp == 4 else 255
+                if _a < 200: continue
+                _opaque += 1
+                if abs(_r-6) < 40 and abs(_g-96) < 50 and abs(_b-186) < 50:
+                    _blue += 1
+                elif _r > 240 and _g > 240 and _b > 240:
+                    _white += 1
+        if not _opaque or _blue < _opaque * 0.4 or _blue <= _white:
+            bad.append(f"legacy launcher PNG is not the blue bubble "
+                       f"(blue={_blue} white={_white} opaque={_opaque}): {_p}")
 
 # Referenced icons must exist (only when run inside the repo layout;
 # fixture dirs passed as $1 skip this).

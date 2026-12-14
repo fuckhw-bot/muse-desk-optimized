@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AI Pro launcher icon: chosen design only - flat blue #0660BA
+     background, white speech bubble, blue four-point spark.
+     Deliberately NO monochrome/themed layer and a resource name
+     (aipro_launcher) that has never shipped before, so no launcher
+     cache or themed-icon substitution can resurrect the old
+     white-card icon. The old launcher resources are deleted. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/aipro_launcher_background"/>
+    <foreground android:drawable="@drawable/aipro_launcher_foreground"/>
+</adaptive-icon>

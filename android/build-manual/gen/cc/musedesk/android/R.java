@@ -9,30 +9,32 @@ package cc.musedesk.android;
 
 public final class R {
   public static final class anim {
-    public static final int sheet_slide_down=0x7f010000;
-    public static final int sheet_slide_up=0x7f010001;
+    public static final int dialog_enter=0x7f010000;
+    public static final int dialog_exit=0x7f010001;
+    public static final int sheet_slide_down=0x7f010002;
+    public static final int sheet_slide_up=0x7f010003;
   }
   public static final class color {
     public static final int accent=0x7f020000;
     public static final int accent_text=0x7f020001;
     /**
-     * WeChat unread red, white 10sp text
-     */
-    public static final int badge_muted=0x7f020002;
-    public static final int badge_red=0x7f020003;
-    public static final int canvas=0x7f020004;
-    public static final int chip=0x7f020005;
-    public static final int custom_soft=0x7f020006;
-    public static final int danger=0x7f020007;
-    public static final int hairline=0x7f020008;
-    public static final int hark_teal=0x7f020009;
-    public static final int hark_teal_soft=0x7f02000a;
-    /**
      * Flat blue ground of the chosen bubble-spark launcher icon
      * (white bubble + blue spark foreground); the launcher masks
      * this full-bleed color into the rounded square / circle.
      */
-    public static final int ic_launcher_background=0x7f02000b;
+    public static final int aipro_launcher_background=0x7f020002;
+    /**
+     * WeChat unread red, white 10sp text
+     */
+    public static final int badge_muted=0x7f020003;
+    public static final int badge_red=0x7f020004;
+    public static final int canvas=0x7f020005;
+    public static final int chip=0x7f020006;
+    public static final int custom_soft=0x7f020007;
+    public static final int danger=0x7f020008;
+    public static final int hairline=0x7f020009;
+    public static final int hark_teal=0x7f02000a;
+    public static final int hark_teal_soft=0x7f02000b;
     public static final int ink=0x7f02000c;
     public static final int muse_coral=0x7f02000d;
     public static final int muse_coral_soft=0x7f02000e;
@@ -89,62 +91,62 @@ public final class R {
     public static final int touch_min=0x7f030020;
   }
   public static final class drawable {
-    public static final int dialog_bg_dark=0x7f040000;
-    public static final int dialog_bg_light=0x7f040001;
-    public static final int ic_back=0x7f040002;
-    public static final int ic_bell=0x7f040003;
-    public static final int ic_broadcast=0x7f040004;
-    public static final int ic_camera=0x7f040005;
-    public static final int ic_chevron_right=0x7f040006;
-    public static final int ic_file=0x7f040007;
-    public static final int ic_filter=0x7f040008;
-    public static final int ic_folder=0x7f040009;
-    public static final int ic_group=0x7f04000a;
-    public static final int ic_health=0x7f04000b;
-    public static final int ic_history=0x7f04000c;
-    public static final int ic_image=0x7f04000d;
-    public static final int ic_info=0x7f04000e;
-    public static final int ic_launcher_foreground=0x7f04000f;
-    public static final int ic_launcher_monochrome=0x7f040010;
-    public static final int ic_list=0x7f040011;
-    public static final int ic_lock=0x7f040012;
-    public static final int ic_minus_circle=0x7f040013;
-    public static final int ic_moon=0x7f040014;
-    public static final int ic_more=0x7f040015;
-    public static final int ic_note=0x7f040016;
-    public static final int ic_person_add=0x7f040017;
-    public static final int ic_plus_circle=0x7f040018;
-    public static final int ic_refresh=0x7f040019;
-    public static final int ic_screenshot=0x7f04001a;
-    public static final int ic_search=0x7f04001b;
-    public static final int ic_share=0x7f04001c;
-    public static final int ic_storage=0x7f04001d;
-    public static final int ic_tab_contacts_outline=0x7f04001e;
-    public static final int ic_tab_discover_outline=0x7f04001f;
-    public static final int ic_tab_me_outline=0x7f040020;
-    public static final int ic_tab_message_outline=0x7f040021;
-    public static final int ic_tag=0x7f040022;
-    public static final int ic_template=0x7f040023;
-    public static final int ic_text_size=0x7f040024;
-    public static final int ic_update=0x7f040025;
+    public static final int aipro_launcher_foreground=0x7f040000;
+    public static final int dialog_bg_dark=0x7f040001;
+    public static final int dialog_bg_light=0x7f040002;
+    public static final int ic_back=0x7f040003;
+    public static final int ic_bell=0x7f040004;
+    public static final int ic_broadcast=0x7f040005;
+    public static final int ic_camera=0x7f040006;
+    public static final int ic_chevron_right=0x7f040007;
+    public static final int ic_file=0x7f040008;
+    public static final int ic_filter=0x7f040009;
+    public static final int ic_folder=0x7f04000a;
+    public static final int ic_group=0x7f04000b;
+    public static final int ic_health=0x7f04000c;
+    public static final int ic_history=0x7f04000d;
+    public static final int ic_image=0x7f04000e;
+    public static final int ic_info=0x7f04000f;
+    public static final int ic_list=0x7f040010;
+    public static final int ic_lock=0x7f040011;
+    public static final int ic_minus_circle=0x7f040012;
+    public static final int ic_moon=0x7f040013;
+    public static final int ic_more=0x7f040014;
+    public static final int ic_note=0x7f040015;
+    public static final int ic_person_add=0x7f040016;
+    public static final int ic_plus_circle=0x7f040017;
+    public static final int ic_refresh=0x7f040018;
+    public static final int ic_screenshot=0x7f040019;
+    public static final int ic_search=0x7f04001a;
+    public static final int ic_share=0x7f04001b;
+    public static final int ic_storage=0x7f04001c;
+    public static final int ic_tab_contacts_outline=0x7f04001d;
+    public static final int ic_tab_discover_outline=0x7f04001e;
+    public static final int ic_tab_me_outline=0x7f04001f;
+    public static final int ic_tab_message_outline=0x7f040020;
+    public static final int ic_tag=0x7f040021;
+    public static final int ic_template=0x7f040022;
+    public static final int ic_text_size=0x7f040023;
+    public static final int ic_update=0x7f040024;
   }
   public static final class mipmap {
-    public static final int ic_launcher=0x7f050000;
-    public static final int ic_launcher_round=0x7f050001;
+    public static final int aipro_launcher=0x7f050000;
+    public static final int aipro_launcher_round=0x7f050001;
   }
   public static final class style {
     public static final int BottomSheetAnim=0x7f060000;
-    public static final int DialogBodyDark=0x7f060001;
-    public static final int DialogBodyLight=0x7f060002;
-    public static final int DialogBtnPositiveDark=0x7f060003;
-    public static final int DialogBtnPositiveLight=0x7f060004;
-    public static final int DialogBtnSecondaryDark=0x7f060005;
-    public static final int DialogBtnSecondaryLight=0x7f060006;
-    public static final int DialogDark=0x7f060007;
-    public static final int DialogLight=0x7f060008;
-    public static final int DialogListItemDark=0x7f060009;
-    public static final int DialogListItemLight=0x7f06000a;
-    public static final int DialogTitleDark=0x7f06000b;
+    public static final int DialogAnim=0x7f060001;
+    public static final int DialogBodyDark=0x7f060002;
+    public static final int DialogBodyLight=0x7f060003;
+    public static final int DialogBtnPositiveDark=0x7f060004;
+    public static final int DialogBtnPositiveLight=0x7f060005;
+    public static final int DialogBtnSecondaryDark=0x7f060006;
+    public static final int DialogBtnSecondaryLight=0x7f060007;
+    public static final int DialogDark=0x7f060008;
+    public static final int DialogLight=0x7f060009;
+    public static final int DialogListItemDark=0x7f06000a;
+    public static final int DialogListItemLight=0x7f06000b;
+    public static final int DialogTitleDark=0x7f06000c;
     /**
      * Dialogs follow the app theme pref (MainActivity.dialog()), not the
      * system theme, so forced dark/light stays consistent. Type scale
@@ -153,8 +155,8 @@ public final class R {
      * 12dp corners like the bottom sheets. Previously every dialog
      * used stock Material sizes, all-accent buttons and square corners.
      */
-    public static final int DialogTitleLight=0x7f06000c;
-    public static final int Theme_MuseDesk=0x7f06000d;
+    public static final int DialogTitleLight=0x7f06000d;
+    public static final int Theme_MuseDesk=0x7f06000e;
   }
   public static final class xml {
     public static final int file_paths=0x7f070000;

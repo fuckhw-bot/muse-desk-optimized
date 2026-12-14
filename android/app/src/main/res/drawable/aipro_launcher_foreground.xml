@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- AI Pro launcher foreground: chosen bubble-spark design (same as
+<!-- AI Pro launcher foreground (aipro_launcher): chosen bubble-spark design (same as
      desktop/assets/icon.svg) - white oval speech bubble with a
      bottom-left tail and a blue four-point spark, on the flat blue
-     adaptive background (@color/ic_launcher_background #0660BA), which
+     adaptive background (@color/aipro_launcher_background #0660BA), which
      the launcher masks into the rounded square / circle.
      Geometry stays inside the adaptive safe zone (center 72 of 108;
      farthest point is the bubble side at 24 from center, tail tip
