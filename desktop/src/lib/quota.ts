@@ -925,6 +925,9 @@ export const QUOTA_PROBE_SCRIPT = `(async () => {
       // the existing parsers.
       const tpResult = await __aiproTurbopackQuota(KNOWN_ACTION_ID)
         .catch(() => null);
+      if (tpResult && tpResult.diag) {
+        out.diag.endpoints.push(tpResult.diag);
+      }
       if (tpResult && tpResult.text) {
         out.diag.endpoints.push('turbopack-action:200');
         out.diag.actionFound = true;

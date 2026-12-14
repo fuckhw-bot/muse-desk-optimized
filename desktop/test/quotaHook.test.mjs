@@ -454,3 +454,20 @@ test('probe: Turbopack result object serialized to payload label', async () => {
     (c) => c.init?.headers?.['Next-Action']), false);
   assert.equal(JSON.stringify(holder.subArgs), '{"includeAgreement":true}');
 });
+
+test('hook trigger diag: no Turbopack runtime is recorded, wait resolves', async () => {
+  let fetches = 0;
+  const { sandbox } = turbopackHookPage({ chunks: undefined }, () => {
+    fetches += 1;
+    return Promise.resolve({
+      ok: false, status: 409,
+      headers: { get: () => 'text/x-component' },
+      clone() { return this; }, text: () => Promise.resolve(''),
+    });
+  });
+  const waited = vm.runInContext(quotaTriggerScript(true, true), sandbox);
+  assert.equal(typeof waited.then, 'function');
+  assert.equal(await waited, true);
+  assert.equal(sandbox.__aiproQuotaTriggerDiag, 'turbopack:no-runtime');
+  assert.equal(fetches, 1); // raw POST fallback still tried
+});

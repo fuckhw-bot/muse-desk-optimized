@@ -890,7 +890,7 @@ export class ViewManager {
       }
       if (wc.isDestroyed()) return false;
       return Boolean(await wc.executeJavaScript(
-        quotaTriggerScript(force), true
+        quotaTriggerScript(force, force), true
       ));
     } catch {
       return false; // page navigating; next load/login re-triggers
@@ -1093,7 +1093,7 @@ export class ViewManager {
   ): Promise<QuotaDiagnostics | undefined> {
     const now = Date.now();
     const platform = accountPlatform(account);
-    const tab = this.getActiveTab(accountId);
+    let tab = this.getActiveTab(accountId);
     const record = (diag: QuotaDiagnostics, label: string | null) => {
       // Strict whitelist at the storage boundary: whatever the
       // native/page/hook path produced, a non-quota label (chat
@@ -1243,6 +1243,21 @@ export class ViewManager {
           null
         );
       }
+      // Manual refresh on a sleeping account: wake its page in the
+      // background (layout stays on the current account) so the
+      // in-page Turbopack/hook path can run — native raw POST alone
+      // now answers 409. 叠号 triggers are native-only (startup /
+      // 15-min sweep / manual, no page); this wake is our fallback
+      // for when that protocol call is refused.
+      if (force && (platform === 'muse' || platform === 'hark')
+          && (!tab || tab.view.webContents.isDestroyed())) {
+        tab = await this.ensureAccountHasTab(account).catch(() => tab);
+        const deadline = Date.now() + 12_000;
+        while (tab && tab.loading && Date.now() < deadline
+            && !tab.view.webContents.isDestroyed()) {
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
       // 2) In-page probe fallback (needs a live, loaded tab).
       if (!tab || tab.loading || tab.view.webContents.isDestroyed()) {
         if (!isRetry && !native?.unauthenticated) {
@@ -1276,7 +1291,7 @@ export class ViewManager {
           accountId, force
         );
         if (triggered && !tab.view.webContents.isDestroyed()) {
-          await new Promise((r) => setTimeout(r, 1200));
+          await new Promise((r) => setTimeout(r, force ? 300 : 1200));
         }
         if (tab.view.webContents.isDestroyed()) {
           return finish(
@@ -1303,8 +1318,11 @@ export class ViewManager {
           source: 'page',
           // Keep the native attempt visible in diagnostics.
           endpointsTried: [
+            ...diag.endpointsTried.filter(
+              (e) => e.startsWith('turbopack')),
             ...(nativeDiag?.endpointsTried ?? []),
-            ...diag.endpointsTried,
+            ...diag.endpointsTried.filter(
+              (e) => !e.startsWith('turbopack')),
           ].slice(0, 20),
           actionFound: diag.actionFound ?? nativeDiag?.actionFound,
           detail: label

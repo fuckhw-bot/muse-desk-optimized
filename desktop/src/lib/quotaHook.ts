@@ -223,23 +223,25 @@ headers:{'Accept':'application/json'}})
 return true;}
 var actionId=window.__aiproQuotaActionId||'40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
 var rawPost=function(){
-fetch('/',{method:'POST',credentials:'include',
+return fetch('/',{method:'POST',credentials:'include',
 headers:{'Next-Action':actionId,'Accept':'text/x-component',
 'Content-Type':'text/plain;charset=UTF-8'},
 body:'[{"includeAgreement":true}]'})
 .then(function(r){return r.ok?r.text():'';})
-.then(function(t){if(t&&window.__aiproScanQuota(t))
-window.__aiproQuotaActionId=actionId;}).catch(function(){});};
+.then(function(t){if(t&&window.__aiproScanQuota(t)){
+window.__aiproQuotaActionId=actionId;return true;}
+return false;}).catch(function(){return false;});};
 // Turbopack path first: the page's own action reference / callServer
 // attaches the Next router state whose absence made the raw POST
 // answer 409. The result object is serialized and handed to the
 // same scan/parser as a network response.
-__aiproTurbopackQuota(actionId).then(function(r){
+window.__aiproQuotaTriggerPromise=__aiproTurbopackQuota(actionId).then(function(r){
+window.__aiproQuotaTriggerDiag=r&&r.diag?r.diag:'turbopack-action:200';
 if(r&&r.text&&window.__aiproScanQuota(r.text)){
 if(r.actionId)window.__aiproQuotaActionId=r.actionId;
-return;}
-rawPost();
-}).catch(function(){rawPost();});
+return true;}
+return rawPost();
+}).catch(function(){return rawPost();});
 return true;
 }catch(e){return false;}};
 // Cached reading first (instant list update), then one delayed
@@ -291,8 +293,17 @@ window.postMessage({__aiproQuotaResult:payload},window.location.origin);
  * logged-in verdict; `force` bypasses the hook's 60s throttle for
  * manual 重新检测.
  */
-export function quotaTriggerScript(force: boolean): string {
-  return `(function(){try{return typeof window.__aiproTriggerQuota==='function'`
-    + `?window.__aiproTriggerQuota(${force ? 'true' : 'false'})===true:false;`
+export function quotaTriggerScript(force: boolean, wait = false): string {
+  return `(function(){try{`
+    + `if(typeof window.__aiproTriggerQuota!=='function')return false;`
+    + `var fired=window.__aiproTriggerQuota(${force ? 'true' : 'false'})===true;`
+    + (wait
+      ? `var p=window.__aiproQuotaTriggerPromise;`
+        + `return fired&&p&&typeof p.then==='function'`
+        + `?Promise.race([p,new Promise(function(r){`
+        + `setTimeout(function(){r(false);},10000);})])`
+        + `.then(function(){return true;},function(){return true;})`
+        + `:fired;`
+      : `return fired;`)
     + `}catch(e){return false;}})()`;
 }

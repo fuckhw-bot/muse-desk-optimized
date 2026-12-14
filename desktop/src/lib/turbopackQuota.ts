@@ -289,11 +289,14 @@ export const TURBOPACK_QUOTA_SCRIPT = `
       }
       return '';
     };
+    const fail = (stage) => ({ text: '',
+      actionId: knownActionId || '', via: 'turbopack',
+      diag: 'turbopack:' + stage });
     try {
-      if (!Array.isArray(globalThis.TURBOPACK)) return null;
+      if (!Array.isArray(globalThis.TURBOPACK)) return fail('no-runtime');
       let mods = collect();
       const tp = await captureCtx(mods);
-      if (!tp) return null;
+      if (!tp) return fail('no-ctx-' + mods.size + 'm');
       let found = scan(mods);
       let fallbackText = '';
       const attemptSubs = async () => {
@@ -333,9 +336,10 @@ export const TURBOPACK_QUOTA_SCRIPT = `
         return { text: fallbackText,
           actionId: found.aid || knownActionId || '', via: 'turbopack' };
       }
-      return null;
+      return fail((found.subs.length ? 'invoke-empty' : 'no-subs')
+        + '-' + mods.size + 'm' + found.preload.length + 'p');
     } catch (e) {
-      return null;
+      return fail('error');
     }
   };
 `;
