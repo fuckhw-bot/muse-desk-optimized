@@ -31,6 +31,14 @@ android {
                 storePassword mhKeystorePassword
                 keyAlias mhKeyAlias
                 keyPassword mhKeyPassword
+                // minSdk 26: v1 unnecessary; v2+v3 required by CI scheme
+                // check (diehao v0.9.0). Same certificate, so overwrite
+                // upgrades are unaffected. v4 needs a .idsig sidecar we
+                // do not ship.
+                enableV1Signing false
+                enableV2Signing true
+                enableV3Signing true
+                enableV4Signing false
             }
         }
     }

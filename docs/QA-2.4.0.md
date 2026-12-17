@@ -15,7 +15,8 @@ Release 说明：doc extraction、protocol/group chat fixes、Pro extension hook
   实现：`desktop/src/lib/docExtract.ts`、`android/.../DocExtract.java`
   （零新依赖）；NOTICE 已署名（Apache-2.0）。
 - **Android CI 签名方案校验**：apksigner verify --min-sdk-version 26
-  --verbose，要求 v2+v3 scheme 为 true（叠号 d3a228e 同类校验）。
+  --verbose，要求 v2+v3 scheme 为 true（叠号 d3a228e 同类校验）；build.gradle 同步启用
+  enableV2/V3Signing（同证书，覆盖升级不受影响），v1/v4 关闭。
 
 ## 未抄（及原因）
 
