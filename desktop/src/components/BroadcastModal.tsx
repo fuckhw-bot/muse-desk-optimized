@@ -1,9 +1,16 @@
 import React, { useRef, useState } from 'react';
-import { NotebookPen, Play, Square, X } from 'lucide-react';
+import { FileText, NotebookPen, Paperclip, Play, Square, X } from 'lucide-react';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
 import { PlatformIcon } from './PlatformIcon';
 import type { Account } from '../types';
 import { useModalA11y } from '../lib/useModalA11y';
+import {
+  DOC_MAX_BYTES,
+  extractDocumentText,
+  isDocumentName,
+  promptWithDocuments,
+  type ExtractedDoc,
+} from '../lib/docExtract';
 
 interface Props {
   open: boolean;
@@ -34,6 +41,9 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<ResultRow[]>([]);
   const [feedback, setFeedback] = useState('');
+  const [docs, setDocs] = useState<ExtractedDoc[]>([]);
+  const [docBusy, setDocBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef(false);
   // Generation guard: cancel-then-restart must not let the old run's
   // loops keep writing rows / sending into the new run.
@@ -109,8 +119,35 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
     return null;
   };
 
+  const attachDocs = async (files: FileList | null) => {
+    if (!files?.length || docBusy) return;
+    setDocBusy(true);
+    setFeedback('');
+    try {
+      const added: ExtractedDoc[] = [];
+      for (const file of Array.from(files).slice(0, 10)) {
+        if (!isDocumentName(file.name, file.type)) {
+          setFeedback(`「${file.name}」不是支持的文档格式（docx/xlsx/pptx/ods/pdf/txt/md/csv/json/html 等）`);
+          continue;
+        }
+        if (file.size > DOC_MAX_BYTES) {
+          setFeedback(`「${file.name}」超过 50MB，未添加`);
+          continue;
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const text = await extractDocumentText(file.name, file.type, bytes);
+        added.push({ name: file.name, text });
+      }
+      if (added.length) setDocs((prev) => [...prev, ...added].slice(0, 10));
+    } finally {
+      setDocBusy(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
   const run = async () => {
-    if (chosen.length === 0 || !prompt.trim() || running) return;
+    const fullPrompt = promptWithDocuments(prompt, docs);
+    if (chosen.length === 0 || !fullPrompt || running) return;
     cancelRef.current = false;
     const gen = ++runGenRef.current;
     setRunning(true);
@@ -125,15 +162,15 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
     );
     try {
       if (mode === 'parallel') {
-        await Promise.all(chosen.map((acct) => runOne(acct, prompt.trim(), gen)));
+        await Promise.all(chosen.map((acct) => runOne(acct, fullPrompt, gen)));
       } else {
         let previous: string | null = null;
         let previousName = '';
         for (const acct of chosen) {
           if (cancelRef.current) break;
           const text = previous
-            ? `${prompt.trim()}\n\n上一位「${previousName}」的回复：\n${previous}\n\n请在此基础上继续。`
-            : prompt.trim();
+            ? `${fullPrompt}\n\n上一位「${previousName}」的回复：\n${previous}\n\n请在此基础上继续。`
+            : fullPrompt;
           previous = await runOne(acct, text, gen);
           previousName = acct.note?.trim() || acct.name;
         }
@@ -156,7 +193,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
       return;
     }
     await window.museDesk.addNote({
-      title: `群聊：${prompt.trim().slice(0, 40)}`,
+      title: `群聊：${(prompt.trim() || docs.map((d) => d.name).join('、')).slice(0, 40)}`,
       body: done.map((r) => `## ${r.name}\n\n${r.reply}`).join('\n\n'),
       tags: ['群聊'],
       pinned: false,
@@ -288,6 +325,52 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
               placeholder="例如：用一句话总结你对这个方案的看法…"
               className="w-full px-3.5 py-3 rounded-xl bg-[var(--wf-well)] text-[14px] leading-relaxed text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text resize-y disabled:opacity-60"
             />
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                className="hidden"
+                accept=".docx,.xlsx,.pptx,.ods,.pdf,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.log,.html,.htm"
+                onChange={(e) => void attachDocs(e.target.files)}
+              />
+              <button
+                type="button"
+                disabled={running || docBusy}
+                onClick={() => fileRef.current?.click()}
+                className="wf-press h-8 px-3 rounded-full bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[12px] font-medium text-[var(--wf-ink)] inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Paperclip className="w-3.5 h-3.5" />
+                {docBusy ? '正在提取文档…' : '附件文档'}
+              </button>
+              {docs.map((doc, i) => (
+                <span
+                  key={`${doc.name}-${i}`}
+                  className="h-8 pl-2.5 pr-1.5 rounded-full bg-[var(--wf-accent-soft)] text-[12px] text-[var(--wf-ink)] inline-flex items-center gap-1.5 max-w-[260px]"
+                  title={doc.text ? `已提取 ${Array.from(doc.text).length} 字，发送时随问题一起发给每个账号` : '未能提取文本，发送时会注明'}
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0 text-[var(--wf-accent)]" />
+                  <span className="truncate">{doc.name}</span>
+                  <span className="shrink-0 text-[var(--wf-tertiary)]">
+                    {doc.text ? `${Array.from(doc.text).length}字` : '未提取'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={running}
+                    aria-label={`移除 ${doc.name}`}
+                    onClick={() => setDocs((prev) => prev.filter((_, j) => j !== i))}
+                    className="w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[var(--wf-secondary)] hover:bg-[var(--wf-well)] disabled:opacity-50"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+              {docs.length > 0 && (
+                <span className="text-[12px] text-[var(--wf-tertiary)]">
+                  文档在本机提取文本后随问题发送，不上传原文件
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -329,12 +412,12 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
               <button
                 type="button"
                 onClick={() => void run()}
-                disabled={chosen.length === 0 || !prompt.trim()}
+                disabled={chosen.length === 0 || (!prompt.trim() && docs.length === 0)}
                 title={
                   chosen.length === 0
                     ? '先选择至少一个账号'
-                    : !prompt.trim()
-                      ? '先输入问题'
+                    : !prompt.trim() && docs.length === 0
+                      ? '先输入问题或添加附件文档'
                       : undefined
                 }
                 className="wf-press h-10 px-5 rounded-full bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"

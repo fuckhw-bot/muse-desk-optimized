@@ -1,6 +1,12 @@
 package cc.musedesk.android;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Calendar;
+import java.util.zip.Deflater;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 public class PureLogicTest {
     static int failures = 0;
@@ -12,7 +18,19 @@ public class PureLogicTest {
             System.out.println("ok " + name);
         }
     }
-    public static void main(String[] args) {
+
+    static byte[] zipOf(String[][] entries) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bos)) {
+            for (String[] e : entries) {
+                zip.putNextEntry(new ZipEntry(e[0]));
+                zip.write(e[1].getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return bos.toByteArray();
+    }
+    public static void main(String[] args) throws Exception {
         check("ver newer", Integer.signum(VersionCompare.compare("1.6.4", "1.6.3")), 1);
         check("ver older", Integer.signum(VersionCompare.compare("1.6.3", "1.6.4")), -1);
         check("ver equal v-prefix", VersionCompare.compare("v1.6.4", "1.6.4"), 0);
@@ -1390,6 +1408,49 @@ public class PureLogicTest {
                 NativeQuota.isMuseAction409NoLabel("muse", r409), false);
         check("409 null result safe",
                 NativeQuota.isMuseAction409NoLabel("muse", null), false);
+
+
+        // DocExtract (diehao v0.9.0 doc extraction, adapted)
+        String docxXml = "<w:document xmlns:w=\"x\"><w:body>"
+                + "<w:p><w:r><w:t>第一段正文</w:t></w:r></w:p>"
+                + "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>字段A</w:t></w:r></w:p></w:tc>"
+                + "<w:tc><w:p><w:r><w:t>数值B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+                + "</w:body></w:document>";
+        String docxText = DocExtract.extract("demo.docx", "",
+                zipOf(new String[][]{{"word/document.xml", docxXml}}));
+        check("docx paragraph", docxText != null && docxText.contains("第一段正文"), true);
+        check("docx table row", docxText != null && docxText.contains("| 字段A | 数值B |"), true);
+        String xlsxText = DocExtract.extract("sales.xlsx", "", zipOf(new String[][]{
+                {"xl/workbook.xml", "<workbook xmlns:r=\"x\"><sheets><sheet name=\"销售表\" r:id=\"rId1\"/></sheets></workbook>"},
+                {"xl/_rels/workbook.xml.rels", "<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>"},
+                {"xl/sharedStrings.xml", "<sst><si><t>产品</t></si><si><t>销量</t></si></sst>"},
+                {"xl/worksheets/sheet1.xml", "<worksheet><sheetData>"
+                        + "<row><c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c></row>"
+                        + "<row><c t=\"inlineStr\"><is><t>叠号</t></is></c><c><v>42</v></c></row>"
+                        + "</sheetData></worksheet>"}}));
+        check("xlsx sheet title", xlsxText != null && xlsxText.contains("### Sheet: 销售表"), true);
+        check("xlsx cells", xlsxText != null && xlsxText.contains("| 叠号 | 42 |"), true);
+        byte[] pdfContent = "BT (Hello PDF) Tj ET".getBytes(StandardCharsets.UTF_8);
+        Deflater deflater = new Deflater();
+        deflater.setInput(pdfContent);
+        deflater.finish();
+        byte[] compressed = new byte[256];
+        int compressedLen = deflater.deflate(compressed);
+        deflater.end();
+        ByteArrayOutputStream pdfBos = new ByteArrayOutputStream();
+        pdfBos.write("%PDF-1.4\n1 0 obj<</Filter/FlateDecode>>stream\n".getBytes(StandardCharsets.UTF_8));
+        pdfBos.write(compressed, 0, compressedLen);
+        pdfBos.write("\nendstream endobj".getBytes(StandardCharsets.UTF_8));
+        String pdfText = DocExtract.extract("a.pdf", "application/pdf", pdfBos.toByteArray());
+        check("pdf Tj text", pdfText != null && pdfText.contains("Hello PDF"), true);
+        check("scanned pdf null", DocExtract.extract("scan.pdf", "",
+                "%PDF-1.4 no streams".getBytes(StandardCharsets.UTF_8)), null);
+        check("scanned pdf notice", DocExtract.formatBlock(Arrays.asList(
+                new DocExtract.Doc("scan.pdf", null))).contains("扫描图片版 PDF"), true);
+        check("doc gate png", DocExtract.isDocument("a.png", "image/png"), false);
+        check("doc prompt block", DocExtract.promptWithDocuments("总结",
+                Arrays.asList(new DocExtract.Doc("a.txt", "正文"))),
+                "总结\n\n[附件文档内容: a.txt]\n正文");
 
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");

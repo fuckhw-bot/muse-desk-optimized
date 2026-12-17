@@ -51,3 +51,18 @@
 能不靠私有协议做的，本轮全部补齐并安放在微信式归属里；做不到的
 （协议直连、额度、PKCE、iLink/QQ、浏览器扩展、二级中转、iOS）
 逐项写明阻塞与替代，不静默省略、不做假入口。
+
+## 叠号 v0.9.0 对标（2026-12-17，AI Pro 2.4.0）
+
+v0.9.0（doc extraction、protocol/group chat fixes、Pro extension hooks）：
+- ✅ 文档提取：桌面+安卓群聊附件文档（docx/xlsx/pptx/ods/pdf/txt/md/csv/
+  json/html 等），本机提取文本随问题发送；上限与文档块形状同叠号，
+  另加 pptx、GB18030 回退、zip-bomb 上限。旧版 doc/xls/xlsb 不支持，明示。
+- ✅ Android CI 签名方案校验：apksigner verify --min-sdk-version 26
+  要求 v2+v3（叠号 d3a228e 同类校验，其 minSdk 更低故含 v1）。
+- ❌ Pro 扩展钩子（远程控制/群任务卡/接力模板/本地网关/官方同步）：
+  实现不在开源仓（extensions_local 私有 overlay，OSS 仅 stub），不抄空壳。
+- ❌ 翻译：用户此前明确删翻译/总结类花哨功能，不加回。
+- ⏸ 协议直聊/旁聊/串话隔离、导入前清旧 Cookie、同步防覆盖：价值在，
+  但属协议/登录态高风险面，老账号额度未真机验证前不叠加改动，留待后续轮次。
+- 本轮 diff 无额度/图标修复，不宣称额度/图标已修。

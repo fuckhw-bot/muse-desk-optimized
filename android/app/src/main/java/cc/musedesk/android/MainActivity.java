@@ -159,7 +159,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.3.2";
+    private static final String APP_VERSION = "2.4.0";
 
     static final class Account {
         String id;
@@ -336,6 +336,11 @@ public class MainActivity extends Activity {
     private int liveCapOverride;          // group chat temporarily keeps more views live
     private String pendingCustomAvatarId;
     private static final int REQ_CUSTOM_AVATAR = 73;
+    // Group-chat document attachments (diehao v0.9.0 doc extraction):
+    // extracted locally, text rides along with the group prompt.
+    private static final int REQ_GROUP_DOC = 74;
+    private final List<DocExtract.Doc> pendingGroupDocs = new ArrayList<>();
+    private TextView groupDocStatus;
     private boolean applyingSync;
     private String shortcutSignature = "";
     // Open window.open popups (OAuth / verification), shown as overlays
@@ -6428,25 +6433,139 @@ public class MainActivity extends Activity {
     }
 
     private void groupChatCompose(List<Account> selected) {
+        pendingGroupDocs.clear();
         EditText input = formInput("发给 " + selected.size()
                 + " 个账号的同一条消息…", true);
         input.setMinLines(3);
-        dialog().setTitle("群聊（" + selected.size() + " 个账号）")
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView attach = label("附件文档（docx/xlsx/pptx/pdf/txt…）", 13, ACCENT_TEXT, true);
+        attach.setGravity(Gravity.CENTER);
+        attach.setBackground(rounded(CHIP, 0, 999));
+        attach.setPadding(dp(14), dp(9), dp(14), dp(9));
+        LinearLayout.LayoutParams attachLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        attachLp.setMargins(0, dp(10), 0, 0);
+        attach.setLayoutParams(attachLp);
+        attach.setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.setType("*/*");
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            try {
+                startActivityForResult(i, REQ_GROUP_DOC);
+            } catch (Exception e) {
+                toast("无法打开文件选择器");
+            }
+        });
+        box.addView(attach);
+        groupDocStatus = label("", 12, SECONDARY, false);
+        groupDocStatus.setPadding(0, dp(8), 0, 0);
+        box.addView(groupDocStatus);
+        AlertDialog dlg = dialog()
+                .setTitle("群聊（" + selected.size() + " 个账号）")
                 .setMessage("未打开的账号会自动打开（需已登录）；"
-                        + "回复会以未读角标/通知提醒。")
-                .setView(dialogForm(input))
+                        + "回复会以未读角标/通知提醒。附件文档在本机提取"
+                        + "文本后随消息发送，不上传原文件。")
+                .setView(dialogForm(box))
                 .setPositiveButton("直接发送", (d, w) -> {
-                    String text = input.getText().toString().trim();
+                    String text = DocExtract.promptWithDocuments(
+                            input.getText().toString(), pendingGroupDocs);
                     if (text.isEmpty()) { toast("消息不能为空"); return; }
                     groupChatSend(selected, text, true);
                 })
                 .setNeutralButton("只填入输入框", (d, w) -> {
-                    String text = input.getText().toString().trim();
+                    String text = DocExtract.promptWithDocuments(
+                            input.getText().toString(), pendingGroupDocs);
                     if (text.isEmpty()) { toast("消息不能为空"); return; }
                     groupChatSend(selected, text, false);
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        dlg.setOnDismissListener(d -> {
+            pendingGroupDocs.clear();
+            groupDocStatus = null;
+        });
+        dlg.show();
+    }
+
+    private void handleGroupDocResult(Intent data) {
+        List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount() && uris.size() < 10; i++) {
+                Uri u = data.getClipData().getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (uris.isEmpty()) return;
+        if (groupDocStatus != null) groupDocStatus.setText("正在提取文档…");
+        new Thread(() -> {
+            List<DocExtract.Doc> added = new ArrayList<>();
+            String error = null;
+            for (Uri uri : uris) {
+                String name = "附件文档";
+                try (android.database.Cursor c = getContentResolver().query(
+                        uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME},
+                        null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        String n = c.getString(0);
+                        if (n != null && !n.trim().isEmpty()) name = n.trim();
+                    }
+                } catch (Exception ignored) { }
+                String mime = getContentResolver().getType(uri);
+                if (!DocExtract.isDocument(name, mime)) {
+                    error = "「" + name + "」不是支持的文档格式";
+                    continue;
+                }
+                try (java.io.InputStream in =
+                             getContentResolver().openInputStream(uri)) {
+                    if (in == null) { error = "无法读取「" + name + "」"; continue; }
+                    java.io.ByteArrayOutputStream buf =
+                            new java.io.ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    int n;
+                    boolean oversize = false;
+                    while ((n = in.read(chunk)) > 0) {
+                        if (buf.size() + n > DocExtract.MAX_BYTES) {
+                            oversize = true;
+                            break;
+                        }
+                        buf.write(chunk, 0, n);
+                    }
+                    if (oversize) {
+                        error = "「" + name + "」超过 50MB，未添加";
+                        continue;
+                    }
+                    added.add(new DocExtract.Doc(name,
+                            DocExtract.extract(name, mime, buf.toByteArray())));
+                } catch (Exception e) {
+                    error = "读取「" + name + "」失败";
+                }
+            }
+            String finalError = error;
+            uiHandler.post(() -> {
+                for (DocExtract.Doc doc : added) {
+                    if (pendingGroupDocs.size() < 10) pendingGroupDocs.add(doc);
+                }
+                if (groupDocStatus != null) {
+                    StringBuilder sb = new StringBuilder();
+                    for (DocExtract.Doc doc : pendingGroupDocs) {
+                        if (sb.length() > 0) sb.append("\n");
+                        sb.append(doc.name).append(doc.text != null
+                                ? "（" + doc.text.codePointCount(0, doc.text.length()) + "字）"
+                                : "（未提取到文本）");
+                    }
+                    groupDocStatus.setText(sb.toString());
+                }
+                if (finalError != null) toast(finalError);
+            });
+        }).start();
     }
 
     private void groupChatSend(List<Account> selected, String text,
@@ -11589,6 +11708,12 @@ public class MainActivity extends Activity {
                 handleCustomAvatarResult(data.getData());
             } else {
                 pendingCustomAvatarId = null;
+            }
+            return;
+        }
+        if (requestCode == REQ_GROUP_DOC) {
+            if (resultCode == RESULT_OK && data != null) {
+                handleGroupDocResult(data);
             }
             return;
         }

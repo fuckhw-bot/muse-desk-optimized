@@ -36,3 +36,12 @@ Warm-pool/background-quiet, quota-detail and in-page quota network-hook
 localStorage __muse_cached_quota__) design lessons adapted from
 lucaisgrowing/muse-switcher (MIT License, Copyright (c) 2026 muse-switcher
 contributors); clean-room reimplementation, no code copied.
+
+Document text extraction for group-chat attachments (docx/xlsx/ods/pdf/
+plain-text parsing, 36k-char-per-doc and 60k-total caps, the
+"[附件文档内容: name]" prompt block and the scanned-PDF notice) and the
+Android CI apksigner signature-scheme check are adapted from that
+project's v0.9.0 src-tauri/src/doc_extract.rs and release workflow,
+used under the Apache License 2.0 with attribution here; the
+TypeScript/Java implementations are rewritten dependency-free and
+modified (pptx support, GB18030 fallback, zip-bomb/entry caps).

@@ -100,6 +100,12 @@ jobs:
             FP=$("$APKSIGNER" verify --print-certs AI-Pro-Android.apk | grep -i "SHA-256 digest" | head -1 | awk '{print $NF}')
             echo "cert sha256: $FP"
             [ "$FP" = "54c6a5e3e5e92b8a2cf260abc6af289af72f61995fd1f284d6c5905d8d3a5319" ] || { echo "::error::Signing certificate fingerprint mismatch - wrong keystore secret"; exit 1; }
+            # Signature schemes (adapted from ldjx7/multi-agent-account-manager
+            # v0.9.0 CI, Apache-2.0): minSdk 26 needs v2+v3; v1 is for <24.
+            SCHEMES=$("$APKSIGNER" verify --min-sdk-version 26 --verbose AI-Pro-Android.apk)
+            echo "$SCHEMES" | grep -E "Verified using v[0-9]+ scheme" || true
+            echo "$SCHEMES" | grep -q "Verified using v2 scheme.*: true" || { echo "::error::APK v2 signature scheme missing"; exit 1; }
+            echo "$SCHEMES" | grep -q "Verified using v3 scheme.*: true" || { echo "::error::APK v3 signature scheme missing"; exit 1; }
           fi
       - name: Verify APK asset exists
         run: |

@@ -20,8 +20,8 @@ android {
         applicationId 'cc.musedesk.android'
         minSdk 26
         targetSdk 34
-        versionCode 20302
-        versionName '2.3.2'
+        versionCode 20400
+        versionName '2.4.0'
     }
 
     signingConfigs {
