@@ -59,3 +59,9 @@ webview_scripts.rs auto-approve guards), used under the Apache
 License 2.0 with attribution here; implementations are rewritten
 for Electron/Android and modified (local-only diagnostics, no
 telemetry or remote reporting; permission asked once in context).
+
+The compact group-round status summary （本轮 done/total with
+active/blocked counts and a collapse toggle) is adapted from that
+project's v0.9.3 mobile group-round status bar, used under the
+Apache License 2.0 with attribution here; rewritten for the
+desktop broadcast modal and the Android group-results dialog.

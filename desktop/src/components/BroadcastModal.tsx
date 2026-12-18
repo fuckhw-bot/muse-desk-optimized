@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { FileText, NotebookPen, Paperclip, Play, Square, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, FileText, NotebookPen, Paperclip, Play, Square, X } from 'lucide-react';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
 import { PlatformIcon } from './PlatformIcon';
 import type { Account } from '../types';
@@ -11,6 +11,7 @@ import {
   promptWithDocuments,
   type ExtractedDoc,
 } from '../lib/docExtract';
+import { groupRoundSummaryText, summarizeGroupRound } from '../lib/groupRound';
 
 interface Props {
   open: boolean;
@@ -42,6 +43,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
   const [results, setResults] = useState<ResultRow[]>([]);
   const [feedback, setFeedback] = useState('');
   const [docs, setDocs] = useState<ExtractedDoc[]>([]);
+  const [rowsExpanded, setRowsExpanded] = useState(true);
   const [docBusy, setDocBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef(false);
@@ -429,7 +431,21 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
 
           {results.length > 0 && (
             <div className="space-y-2">
-              {results.map((row) => (
+              <button
+                type="button"
+                onClick={() => setRowsExpanded((v) => !v)}
+                aria-expanded={rowsExpanded}
+                className="wf-press w-full flex items-center gap-2 rounded-xl border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-4 py-2.5 text-[13px] font-medium text-[var(--wf-ink)]"
+              >
+                <span>{groupRoundSummaryText(summarizeGroupRound(results))}</span>
+                <span className="flex-1" />
+                {rowsExpanded ? (
+                  <ChevronUp className="w-4 h-4 text-[var(--wf-secondary)]" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[var(--wf-secondary)]" />
+                )}
+              </button>
+              {rowsExpanded && results.map((row) => (
                 <div
                   key={row.accountId}
                   className="rounded-xl border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-4 py-3.5"

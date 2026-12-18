@@ -159,7 +159,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.5.0";
+    private static final String APP_VERSION = "2.5.1";
 
     static final class Account {
         String id;
@@ -6659,11 +6659,26 @@ public class MainActivity extends Activity {
         liveCapOverride = 0;
         evictOverflow(activeId);
         List<String> items = new ArrayList<>();
+        // Compact round summary in the title （叠号 v0.9.3 本轮状态条）:
+        // done/total plus manual/blocked counts, no scanning every row.
+        int done = 0, manual = 0, blocked = 0;
         for (Account a : selected) {
+            String st = status.get(a.id);
             items.add(displayName(a) + " · " + a.platformLabel()
-                    + "\n" + status.get(a.id));
+                    + "\n" + st);
+            if (st != null && (st.startsWith("已发送") || st.equals("已填入输入框"))) {
+                done++;
+            } else if (st != null && st.contains("未找到发送按钮")) {
+                manual++;
+            } else {
+                blocked++;
+            }
         }
-        listDialog("群聊结果（点按查看该账号回复）", items,
+        StringBuilder title = new StringBuilder("群聊结果 · 本轮 ")
+                .append(done).append("/").append(selected.size());
+        if (manual > 0) title.append(" · ").append(manual).append(" 待手动发送");
+        if (blocked > 0) title.append(" · ").append(blocked).append(" 受阻");
+        listDialog(title.toString(), items,
                 idx -> showAccount(selected.get(idx).id));
     }
 
