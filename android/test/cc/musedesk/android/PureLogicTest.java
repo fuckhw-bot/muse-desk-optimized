@@ -1452,6 +1452,48 @@ public class PureLogicTest {
                 Arrays.asList(new DocExtract.Doc("a.txt", "正文"))),
                 "总结\n\n[附件文档内容: a.txt]\n正文");
 
+        // CrashGuard.redact (diagnostics redaction)
+        check("redact email", CrashGuard.redact("user alice@example.com failed"),
+                "user [REDACTED-EMAIL] failed");
+        check("redact phone", CrashGuard.redact("tel 13812345678 end"),
+                "tel [REDACTED-PHONE] end");
+        check("redact phone +86 grouped",
+                CrashGuard.redact("tel +86 138-1234-5678 end"),
+                "tel [REDACTED-PHONE] end");
+        check("redact bearer",
+                CrashGuard.redact("Authorization: Bearer abcDEF123._-xyz"),
+                "Authorization: Bearer [REDACTED]");
+        check("redact token kv",
+                CrashGuard.redact("url?access_token=sekrit123&next=/chat"),
+                "url?access_token=[REDACTED]&next=/chat");
+        check("redact api_key quoted",
+                CrashGuard.redact("api_key: \"sk-live-123456\""),
+                "api_key: [REDACTED]");
+        check("redact cookie header",
+                CrashGuard.redact("Cookie: session=abc; theme=dark\nnext line"),
+                "Cookie: [REDACTED]\nnext line");
+        check("redact jwt",
+                CrashGuard.redact("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig_part-1 end"),
+                "jwt [REDACTED-JWT] end");
+        check("redact home unix",
+                CrashGuard.redact("at /home/alice/app/Main.java:42"),
+                "at /home/[REDACTED-USER]/app/Main.java:42");
+        check("redact home mac",
+                CrashGuard.redact("at /Users/bob/Library/x.log"),
+                "at /Users/[REDACTED-USER]/Library/x.log");
+        check("redact keeps plain trace",
+                CrashGuard.redact("java.lang.NullPointerException at Foo.bar(Foo.java:7) sdk=34"),
+                "java.lang.NullPointerException at Foo.bar(Foo.java:7) sdk=34");
+        check("redact null/empty", CrashGuard.redact("") + "|" + CrashGuard.redact(null),
+                "|null");
+
+        // AutoApprove guards stay in sync with desktop script
+        String aaScript = AutoApprove.script(true);
+        check("autoapprove auth-path guard", aaScript.contains("AUTHPATH"), true);
+        check("autoapprove ambiguous-label guard",
+                aaScript.contains("AMBIG") && aaScript.contains("CONTEXT"), true);
+        check("autoapprove description guard", aaScript.contains("describe(txt,boxBtns)"), true);
+
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }

@@ -21,6 +21,12 @@ package cc.musedesk.android;
  * - a prompt must look like an approval request AND have a reject
  *   button or be a modal; composer/nav/header areas are excluded;
  *   password/card/OTP inputs in the prompt block it;
+ * - never on auth paths (login/oauth/signin/2fa/verify/…), never
+ *   when the prompt carries no concrete request description beyond
+ *   its buttons, and ambiguous short labels （允许/批准/allow/…)
+ *   additionally need explicit permission-request context nearby
+ *   （请求/权限/allow/permission/…); explicit one-time labels
+ *   （本次允许/allow once) keep the behaviour above;
  * - per-button max 2 attempts (4s apart), max 20 clicks per page.
  *
  * Desktop twin: desktop/src/lib/autoApprove.ts — keep in sync.
@@ -58,6 +64,9 @@ final class AutoApprove {
             + "var APPROVE=/^(?:本次允许|仅允许一次|只允许一次|允许一次|允许|批准|同意(?:并继续)?|确认授权|确认允许|继续执行|allow once|allow this time|allow|approve once|approve|authorize|grant)(?:[\\s:：,，].{0,24})?$/i;\n"
             + "var ALWAYS=/始终|总是|永久|不再询问|记住此|always|permanent|remember/i;\n"
             + "var REJECT=/^(?:拒绝|不允许|不批准|取消|暂不|以后再说|deny|decline|reject|don't allow|do not allow|cancel|block|never|not now)(?:[\\s:：,，].{0,20})?$/i;\n"
+            + "var AUTHPATH=/(?:^|[/_#.-])(?:login|oauth|signin|sign-in|2fa|mfa|totp|verify|verification|authenticate|authentication)(?:[/_#.-]|$)/i;\n"
+            + "var AMBIG=/^(?:允许|批准|同意|确认|allow|approve|grant|authorize)$/i;\n"
+            + "var CONTEXT=/请求|权限|授权|审批|需要你的允许|需要您的允许|permission|approval|authorize|authorization|request|allow/i;\n"
             + "var MODAL='[role=\"dialog\"],[role=\"alertdialog\"],[aria-modal=\"true\"],dialog,[class*=\"permission\" i],[class*=\"approval\" i],[class*=\"approve\" i],[class*=\"authorize\" i],[class*=\"consent\" i],[data-testid*=\"approv\" i],[data-testid*=\"permiss\" i]';\n"
             + "var attempts=new WeakMap();var totalClicks=0;var MAX_CLICKS=20;\n"
             + "function label(b){return ((b.innerText||b.textContent||b.getAttribute('aria-label')||'')+'').replace(/\\s+/g,' ').trim();}\n"
@@ -80,6 +89,19 @@ final class AutoApprove {
             + "  return true;\n"
             + "}\n"
             + "function isApproveBtn(b){var l=label(b);return APPROVE.test(l)&&!ALWAYS.test(l)&&!REJECT.test(l)&&!DANGER.test(l);}\n"
+            + "function describe(txt,btns){\n"
+            + "  var desc=txt;\n"
+            + "  for(var pass=0;pass<btns.length+2;pass++){\n"
+            + "    var before=desc;\n"
+            + "    for(var i=0;i<btns.length;i++){\n"
+            + "      var l=label(btns[i]);if(!l)continue;\n"
+            + "      var esc=l.replace(/[.*+?^$\\{}()|[\\]\\\\]/g,'\\\\$&');\n"
+            + "      desc=desc.replace(new RegExp('(^|\\\\s)'+esc+'\\\\s*$','i'),'$1');\n"
+            + "    }\n"
+            + "    if(desc===before)break;\n"
+            + "  }\n"
+            + "  return desc.replace(/\\s+/g,' ').trim();\n"
+            + "}\n"
             + "function findTarget(){\n"
             + "  try{\n"
             + "    var all=document.querySelectorAll('button,[role=\"button\"]');\n"
@@ -102,7 +124,11 @@ final class AutoApprove {
             + "              cur.querySelectorAll('button,[role=\"button\"]'),actionable);\n"
             + "            var hasReject=boxBtns.some(function(x){return REJECT.test(label(x));});\n"
             + "            if(hasReject||isModal){\n"
-            + "              var cands=boxBtns.filter(isApproveBtn);\n"
+            + "              var desc=describe(txt,boxBtns);\n"
+            + "              var cands=desc.replace(/\\s/g,'').length>=6\n"
+            + "                ?boxBtns.filter(isApproveBtn).filter(function(x){\n"
+            + "                   return !AMBIG.test(label(x))||CONTEXT.test(desc);})\n"
+            + "                :[];\n"
             + "              if(cands.length){\n"
             + "                var once=cands.filter(function(x){return /本次|一次|once|this time/i.test(label(x));});\n"
             + "                return once[0]||cands[0];\n"
@@ -118,6 +144,7 @@ final class AutoApprove {
             + "}\n"
             + "window.__aiproScanAutoApprove=function(){\n"
             + "  if(window.__aiproAutoApprove!==true||totalClicks>=MAX_CLICKS)return false;\n"
+            + "  if(AUTHPATH.test(location.pathname||'')||AUTHPATH.test(location.hash||''))return false;\n"
             + "  var btn=findTarget();if(!btn)return false;\n"
             + "  var rec=attempts.get(btn)||{n:0,at:0};var now=Date.now();\n"
             + "  if(rec.n>=2||now-rec.at<4000)return false;\n"

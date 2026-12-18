@@ -159,7 +159,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.4.0";
+    private static final String APP_VERSION = "2.5.0";
 
     static final class Account {
         String id;
@@ -7019,7 +7019,25 @@ public class MainActivity extends Activity {
     /** User tapped 保存/立即同步: report this round's outcome by toast. */
     private volatile boolean syncFeedbackPending;
 
+    /**
+     * Android 16+ (SDK 37) gates LAN access behind the runtime
+     * ACCESS_LOCAL_NETWORK permission (叠号 v0.9.1 同类处理）; older
+     * systems grant it implicitly. Ask once, in context, when the user
+     * opens NAS sync — never at cold start.
+     */
+    private void ensureLocalNetworkPermission() {
+        if (Build.VERSION.SDK_INT >= 37
+                && checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK")
+                        != PackageManager.PERMISSION_GRANTED
+                && !prefBool("lanPermAsked", false)) {
+            prefs.edit().putBoolean("lanPermAsked", true).apply();
+            requestPermissions(
+                    new String[]{"android.permission.ACCESS_LOCAL_NETWORK"}, 90);
+        }
+    }
+
     private void nasSyncMenu() {
+        ensureLocalNetworkPermission();
         showBottomSheet("四端同步 · " + nasStatusText(),
                 new String[]{"同步设置（地址 + 令牌 + 密码）", "立即同步",
                         "高级（手动上传下载 / 备份文件）"},

@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.musedesk.android" android:versionCode="20400" android:versionName="2.4.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.musedesk.android" android:versionCode="20500" android:versionName="2.5.0">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 16 local-network access (LAN NAS / local services);
+         unknown on older releases, which ignore it. No maxSdkVersion:
+         the permission only exists where it is needed. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Background keepalive （关/标准/强， default 标准）: foreground service

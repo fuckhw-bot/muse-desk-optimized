@@ -81,8 +81,9 @@ import { ImChannelStore } from './imChannel';
 import type { ImChannelDraft } from '../src/types';
 import { ViewManager } from './viewManager';
 import {
-  needsPowerSaveBlocker,
   normalizeKeepAliveLevel,
+  powerBlockerType,
+  type PowerBlockerType,
 } from '../src/lib/keepAlive';
 
 // Renamed to AI Pro in 1.6.0. Pin userData to the legacy MuseDesk folder so
@@ -139,27 +140,45 @@ let preMiniState: {
 } | null = null;
 let currentGlobalShortcut = '';
 let powerBlockerId: number | null = null;
+let powerBlockerApplied: PowerBlockerType | null = null;
 
 /**
- * 强 keepalive: prevent-app-suspension stops macOS App Nap / Windows
- * app suspension so background accounts keep detecting replies.
- * 标准/关 release it (system may sleep/suspend: battery-friendly).
+ * Power blocker policy (lib/keepAlive powerBlockerType):
+ *  - preventSleep （防止系统休眠）: 'prevent-display-sleep' keeps the
+ *    display + system awake so background accounts stay online.
+ *  - else 强 keepalive: 'prevent-app-suspension' stops macOS App Nap /
+ *    Windows app suspension; the display may still sleep.
+ *  - else no blocker (system may sleep/suspend: battery-friendly).
+ * A type change stops the old blocker before starting the new one.
  * This never blocks lid-close/shutdown chosen by the user.
+ * Called at window creation and after every settings:update.
  */
 function applyPowerSaveBlocker(): void {
-  const level = normalizeKeepAliveLevel(store?.getSettings().keepAliveLevel);
-  const want = needsPowerSaveBlocker(level);
+  const settings = store?.getSettings();
+  const level = normalizeKeepAliveLevel(settings?.keepAliveLevel);
+  const want = powerBlockerType({
+    keepAliveLevel: level,
+    preventSleep: settings?.preventSleep,
+  });
   try {
-    if (want && (powerBlockerId === null
-        || !powerSaveBlocker.isStarted(powerBlockerId))) {
-      powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
-    } else if (!want && powerBlockerId !== null) {
-      if (powerSaveBlocker.isStarted(powerBlockerId)) {
+    const running = powerBlockerId !== null
+      && powerSaveBlocker.isStarted(powerBlockerId);
+    if (want !== powerBlockerApplied || (want !== null && !running)) {
+      if (running && powerBlockerId !== null) {
         powerSaveBlocker.stop(powerBlockerId);
       }
       powerBlockerId = null;
+      powerBlockerApplied = null;
+      if (want !== null) {
+        powerBlockerId = powerSaveBlocker.start(want);
+        powerBlockerApplied = want;
+      }
     }
-  } catch { /* platform without blocker: degrade silently */ }
+  } catch {
+    powerBlockerId = null;
+    powerBlockerApplied = null;
+    /* platform without blocker: degrade silently */
+  }
   // Renderer timers follow the same policy as account views.
   try {
     mainWindow?.webContents.setBackgroundThrottling(level === 'off');
@@ -2199,6 +2218,7 @@ if (!gotSingleInstanceLock) {
         }
       } catch { /* ignore */ }
       powerBlockerId = null;
+      powerBlockerApplied = null;
     }
     globalShortcut.unregisterAll();
     if (idleLockTimer) {

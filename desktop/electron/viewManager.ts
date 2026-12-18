@@ -146,6 +146,10 @@ interface TabInstance {
   loading: boolean;
   hadAuthenticatedPage: boolean;
   navSynced?: boolean;
+  /** Last bounds actually pushed to this tab's view (syncLayout
+   *  dedup). Lives on the tab instance, so a rebuilt view starts
+   *  uncached and always gets its first setBounds. */
+  lastBounds?: { x: number; y: number; width: number; height: number };
 }
 
 interface AccountTabGroup {
@@ -251,6 +255,13 @@ export class ViewManager {
   private cooldownTimer: NodeJS.Timeout | null = null;
   private profilePollTimer: NodeJS.Timeout | null = null;
   private snapshotTimer: NodeJS.Timeout | null = null;
+  /** Monotonic snapshot sequence (AppSnapshot.stateSeq), bumped in
+   *  getSnapshot so every constructed/emitted snapshot is ordered. */
+  private snapshotSeq = 0;
+  /** Last zoom factor pushed per webContents (setZoomFactor dedup).
+   *  WeakMap keyed by the instance: a rebuilt view / popout window
+   *  starts uncached, and entries die with their webContents. */
+  private lastZoomByContents = new WeakMap<Electron.WebContents, number>();
   private sessionTimer: NodeJS.Timeout | null = null;
   private lastPersistedSession = '';
   private onStateChanged?: () => void;
@@ -2038,7 +2049,7 @@ export class ViewManager {
     wc.setUserAgent(this.accountUserAgent(
       account, this.sessionRawUa.get(partition) ?? wc.getUserAgent()));
     wc.setAudioMuted(account.muted);
-    wc.setZoomFactor(account.zoomFactor || 1);
+    this.applyZoomFactor(wc, account.zoomFactor || 1);
     // Visible views load unthrottled; hidden restore/prewarm views
     // stay throttled during first load so a restore burst cannot
     // starve the account the user is looking at. did-stop-loading
@@ -2150,7 +2161,7 @@ export class ViewManager {
       if (rt && isActiveTab() && rt.status !== 'error') {
         rt.status = 'active';
       }
-      wc.setZoomFactor(this.store.getAccount(account.id)?.zoomFactor || 1);
+      this.applyZoomFactor(wc, this.store.getAccount(account.id)?.zoomFactor || 1);
       syncNav(); // schedules the login check; fetch is login-gated
       void this.checkGoogleBlock(account.id, wc);
       // Quota hook: preload injection is async and its one
@@ -2994,6 +3005,32 @@ export class ViewManager {
     }
   }
 
+  /** setBounds dedup: syncLayout runs on every stage/overlay/split
+   *  change, usually with identical geometry; skip the native call
+   *  (and the relayout it triggers) when nothing moved. The cache
+   *  lives on the tab instance, so view rebuilds start uncached. */
+  private applyTabBounds(
+    tab: TabInstance,
+    bounds: { x: number; y: number; width: number; height: number }
+  ): void {
+    const last = tab.lastBounds;
+    if (last && last.x === bounds.x && last.y === bounds.y
+        && last.width === bounds.width && last.height === bounds.height) {
+      return;
+    }
+    tab.view.setBounds(bounds);
+    tab.lastBounds = { ...bounds };
+  }
+
+  /** setZoomFactor dedup, same idea: spawn/load-complete/popout and
+   *  explicit zoom changes all funnel through here so the per-
+   *  webContents cache never goes stale against the live factor. */
+  private applyZoomFactor(wc: Electron.WebContents, factor: number): void {
+    if (this.lastZoomByContents.get(wc) === factor) return;
+    wc.setZoomFactor(factor);
+    this.lastZoomByContents.set(wc, factor);
+  }
+
   public syncLayout(): void {
     const visibleIds = new Set(this.getVisibleIds());
     const split = this.store.getSplit();
@@ -3035,12 +3072,12 @@ export class ViewManager {
             Math.max(Math.min(160, usable), Math.floor(usable * ratio)));
           const rightWidth = Math.max(0, usable - leftWidth);
           if (acctId === split.primaryId) {
-            tab.view.setBounds({ x, y, width: leftWidth, height });
+            this.applyTabBounds(tab, { x, y, width: leftWidth, height });
           } else {
-            tab.view.setBounds({ x: x + leftWidth + dividerGap, y, width: rightWidth, height });
+            this.applyTabBounds(tab, { x: x + leftWidth + dividerGap, y, width: rightWidth, height });
           }
         } else {
-          tab.view.setBounds({ x, y, width, height });
+          this.applyTabBounds(tab, { x, y, width, height });
         }
         tab.view.setVisible(true);
       }
@@ -3209,7 +3246,7 @@ export class ViewManager {
     wc.setUserAgent(this.accountUserAgent(
       account, this.sessionRawUa.get(partition) ?? wc.getUserAgent()));
     wc.setAudioMuted(account.muted);
-    wc.setZoomFactor(account.zoomFactor || 1);
+    this.applyZoomFactor(wc, account.zoomFactor || 1);
     this.configurePopupRouting(wc, partition, win, account.id);
     this.attachProxyAuth(wc, account.id);
 
@@ -4311,7 +4348,7 @@ export class ViewManager {
           tab.view.webContents.setAudioMuted(updated.muted);
         }
         if (prev.zoomFactor !== updated.zoomFactor) {
-          tab.view.webContents.setZoomFactor(updated.zoomFactor || 1);
+          this.applyZoomFactor(tab.view.webContents, updated.zoomFactor || 1);
         }
       }
       if (prev.url !== updated.url) {
@@ -4455,7 +4492,7 @@ export class ViewManager {
     if (group) {
       for (const tab of group.tabs) {
         if (!tab.view.webContents.isDestroyed()) {
-          tab.view.webContents.setZoomFactor(next);
+          this.applyZoomFactor(tab.view.webContents, next);
         }
       }
     }
@@ -4573,6 +4610,10 @@ export class ViewManager {
 
     const { webdavPasswordEnc, syncPasswordEnc, nasTokenEnc, pinHash, ...restSettings } = all.settings;
     return {
+      // Every constructed snapshot (initial fetch + each emitSnapshot
+      // push) carries the next sequence number, so the renderer can
+      // drop anything older than what it already applied.
+      stateSeq: ++this.snapshotSeq,
       accounts: all.accounts,
       runtime: runtimeObj,
       settings: {

@@ -11,3 +11,8 @@ createRoot(document.getElementById('root')!).render(
     </ErrorBoundary>
   </StrictMode>
 );
+
+// Tell the index.html boot watchdog the renderer mounted (createRoot
+// replaces the boot shell inside #root), so it never shows the
+// startup-failure fallback over a healthy UI.
+(window as any).__aiproMounted = true;

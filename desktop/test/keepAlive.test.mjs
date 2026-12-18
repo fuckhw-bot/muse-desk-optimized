@@ -5,6 +5,7 @@ import {
   needsPowerSaveBlocker,
   quotaSweepDue,
   normalizeKeepAliveLevel,
+  powerBlockerType,
   sanitizeSession,
   shouldAutoHibernate,
   shouldThrottleBackground,
@@ -33,6 +34,36 @@ test('power save blocker and auto-hibernate follow level', () => {
   assert.equal(shouldAutoHibernate('standard', 30), true);
   assert.equal(shouldAutoHibernate('standard', 0), false);
   assert.equal(shouldAutoHibernate('off', 15), true);
+});
+
+test('powerBlockerType: preventSleep wins, strong blocks suspension, else none', () => {
+  // preventSleep on: display-sleep blocker regardless of keepalive level
+  assert.equal(powerBlockerType({ preventSleep: true }), 'prevent-display-sleep');
+  assert.equal(
+    powerBlockerType({ keepAliveLevel: 'off', preventSleep: true }),
+    'prevent-display-sleep'
+  );
+  assert.equal(
+    powerBlockerType({ keepAliveLevel: 'standard', preventSleep: true }),
+    'prevent-display-sleep'
+  );
+  assert.equal(
+    powerBlockerType({ keepAliveLevel: 'strong', preventSleep: true }),
+    'prevent-display-sleep'
+  );
+  // preventSleep off/unset: only strong keepalive blocks app suspension
+  assert.equal(
+    powerBlockerType({ keepAliveLevel: 'strong' }),
+    'prevent-app-suspension'
+  );
+  assert.equal(
+    powerBlockerType({ keepAliveLevel: 'strong', preventSleep: false }),
+    'prevent-app-suspension'
+  );
+  assert.equal(powerBlockerType({ keepAliveLevel: 'standard' }), null);
+  assert.equal(powerBlockerType({ keepAliveLevel: 'off' }), null);
+  assert.equal(powerBlockerType({}), null);
+  assert.equal(powerBlockerType({ keepAliveLevel: 'bogus' }), null);
 });
 
 test('sanitizeSession drops unknown accounts and bad urls, clamps index', () => {

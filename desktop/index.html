@@ -4,9 +4,112 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AI Pro</title>
+    <!-- Boot shell: painted before the renderer bundle loads so a slow
+         or failed start never shows a blank window. Pure inline CSS,
+         no external resources. React's createRoot clears #root on
+         first render, so this markup never survives a normal boot. -->
+    <style>
+      html, body { margin: 0; padding: 0; height: 100%; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+          "Microsoft YaHei", "PingFang SC", sans-serif;
+        background: #f5f6f8;
+        color: #1c1e21;
+      }
+      .aipro-boot {
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 24px;
+        box-sizing: border-box;
+        text-align: center;
+      }
+      .aipro-boot-name { font-size: 22px; font-weight: 600; letter-spacing: 0.02em; }
+      .aipro-boot-spinner {
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        border: 3px solid rgba(28, 30, 33, 0.15);
+        border-top-color: #2f7cf6;
+        animation: aipro-boot-spin 0.9s linear infinite;
+      }
+      @keyframes aipro-boot-spin { to { transform: rotate(360deg); } }
+      .aipro-boot-status { font-size: 13px; color: #6b7280; }
+      .aipro-boot-error {
+        display: none;
+        max-width: 520px;
+        font-size: 13px;
+        line-height: 1.6;
+        color: #b3261e;
+        word-break: break-word;
+        white-space: pre-wrap;
+      }
+      .aipro-boot-reload {
+        display: none;
+        font: inherit;
+        font-size: 14px;
+        padding: 8px 22px;
+        border: none;
+        border-radius: 8px;
+        background: #2f7cf6;
+        color: #fff;
+        cursor: pointer;
+      }
+      .aipro-boot-reload:hover { background: #1f6ae0; }
+      @media (prefers-color-scheme: dark) {
+        body { background: #17181c; color: #eceef1; }
+        .aipro-boot-spinner { border-color: rgba(236, 238, 241, 0.18); border-top-color: #4d94ff; }
+        .aipro-boot-status { color: #9aa1ab; }
+        .aipro-boot-error { color: #f28b82; }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="aipro-boot" role="status" aria-label="AI Pro 正在启动">
+        <div class="aipro-boot-name">AI Pro</div>
+        <div class="aipro-boot-spinner" aria-hidden="true"></div>
+        <div class="aipro-boot-status" id="aipro-boot-status">正在启动…</div>
+        <div class="aipro-boot-error" id="aipro-boot-error"></div>
+        <button class="aipro-boot-reload" id="aipro-boot-reload" type="button">重新加载</button>
+      </div>
+    </div>
+    <script>
+      // Boot watchdog: collect early errors; if the renderer has not
+      // mounted within 12s (bundle failed to load/parse, mount threw),
+      // surface what happened plus a reload button instead of leaving
+      // a spinner forever. main.tsx sets window.__aiproMounted.
+      (function () {
+        var errors = [];
+        function record(message) {
+          if (message && errors.length < 5) errors.push(String(message));
+        }
+        window.addEventListener('error', function (event) {
+          record(event.message || (event.error && event.error.message));
+        });
+        window.addEventListener('unhandledrejection', function (event) {
+          var reason = event.reason;
+          record(reason && reason.message ? reason.message : reason);
+        });
+        setTimeout(function () {
+          if (window.__aiproMounted) return;
+          var status = document.getElementById('aipro-boot-status');
+          var errorBox = document.getElementById('aipro-boot-error');
+          var reload = document.getElementById('aipro-boot-reload');
+          if (!status || !errorBox || !reload) return;
+          status.textContent = '启动失败，界面未能加载。';
+          errorBox.textContent = errors.length
+            ? errors.join('\n')
+            : '等待超时（12 秒内界面未挂载），可能是程序文件损坏或被安全软件拦截。';
+          errorBox.style.display = 'block';
+          reload.style.display = 'inline-block';
+          reload.addEventListener('click', function () { location.reload(); });
+        }, 12000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

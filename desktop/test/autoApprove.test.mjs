@@ -57,7 +57,7 @@ class El {
   click() { this.clicked++; }
 }
 
-function makePage({ host = 'muse.ai', promptText, buttons, modal = false, composer = false, secretInput = false }) {
+function makePage({ host = 'muse.ai', pathname = '/chat', promptText, buttons, modal = false, composer = false, secretInput = false }) {
   const btnEls = buttons.map((label) => new El('button', label));
   const box = new El('div', promptText, { modal, composer, secretInput });
   box.append(...btnEls);
@@ -67,7 +67,7 @@ function makePage({ host = 'muse.ai', promptText, buttons, modal = false, compos
   documentElement.append(body);
   const sandbox = {
     console,
-    location: { protocol: 'https:', hostname: host },
+    location: { protocol: 'https:', hostname: host, pathname, hash: '' },
     document: {
       body,
       documentElement,
@@ -188,4 +188,78 @@ test('english allow/deny consent card', () => {
   });
   vm.runInContext(autoApproveScript(true), sandbox);
   assert.equal(btnEls[0].clicked, 1);
+});
+
+test('guard: auth paths are never auto-approved', () => {
+  for (const pathname of ['/login', '/oauth/authorize', '/auth/signin',
+    '/settings/2fa/verify', '/account/verification']) {
+    const { sandbox, btnEls } = makePage({
+      pathname,
+      promptText: SAFE_PROMPT,
+      buttons: ['本次允许', '拒绝'],
+    });
+    vm.runInContext(autoApproveScript(true), sandbox);
+    assert.equal(btnEls[0].clicked, 0, pathname);
+  }
+  // Non-auth path still clicks.
+  const { sandbox, btnEls } = makePage({
+    pathname: '/chat/abc123',
+    promptText: SAFE_PROMPT,
+    buttons: ['本次允许', '拒绝'],
+  });
+  vm.runInContext(autoApproveScript(true), sandbox);
+  assert.equal(btnEls[0].clicked, 1);
+});
+
+test('guard: prompt with no request description is not clicked', () => {
+  for (const promptText of ['批准', '允许 拒绝', 'Allow Deny']) {
+    const { sandbox, btnEls } = makePage({
+      promptText,
+      buttons: promptText.includes('Allow') ? ['Allow', 'Deny'] : ['批准', '拒绝'],
+    });
+    vm.runInContext(autoApproveScript(true), sandbox);
+    assert.equal(btnEls[0].clicked, 0, promptText);
+  }
+});
+
+test('guard: ambiguous short label needs permission-request context', () => {
+  // 想要… matches the prompt shape but carries no 请求/权限 context.
+  const noCtx = makePage({
+    promptText: '助手想要运行这个命令，继续吗？',
+    buttons: ['允许', '拒绝'],
+  });
+  vm.runInContext(autoApproveScript(true), noCtx.sandbox);
+  assert.equal(noCtx.btnEls[0].clicked, 0);
+  // Explicit context nearby: ambiguous label may be clicked.
+  const withCtx = makePage({
+    promptText: '助手请求权限运行这个命令',
+    buttons: ['允许', '拒绝'],
+  });
+  vm.runInContext(autoApproveScript(true), withCtx.sandbox);
+  assert.equal(withCtx.btnEls[0].clicked, 1);
+  // Explicit one-time label keeps existing behaviour without context.
+  const once = makePage({
+    promptText: '助手想要运行这个命令，继续吗？',
+    buttons: ['本次允许', '拒绝'],
+  });
+  vm.runInContext(autoApproveScript(true), once.sandbox);
+  assert.equal(once.btnEls[0].clicked, 1);
+});
+
+test('guard: real innerText shape (description + trailing button labels)', () => {
+  // Buttons only, no description: explicit label still not clicked.
+  const bare = makePage({
+    promptText: '本次允许\n拒绝',
+    buttons: ['本次允许', '拒绝'],
+  });
+  vm.runInContext(autoApproveScript(true), bare.sandbox);
+  assert.equal(bare.btnEls[0].clicked, 0);
+  // Sentence-initial Allow is description, trailing labels stripped.
+  const card = makePage({
+    host: 'app.hark.com',
+    promptText: 'Allow Hark to share information with upload.gofile.io?\nAllow\nDeny',
+    buttons: ['Allow', 'Deny'],
+  });
+  vm.runInContext(autoApproveScript(true), card.sandbox);
+  assert.equal(card.btnEls[0].clicked, 1);
 });

@@ -83,6 +83,59 @@ final class CrashGuard {
                 + " thread=" + threadName + " ====\n" + trace + "\n";
     }
 
+    /**
+     * Pure redaction, unit-tested: crash text is shown in-app and
+     * copied/shared for diagnosis, so anything that looks like a
+     * credential or personal identifier is masked first — emails,
+     * mobile numbers, Bearer/token/api_key-style key-values, Cookie
+     * headers, JWT shapes, and home-directory usernames. Applied on
+     * write (append) and on read (readLogTail, covering logs written
+     * by older builds), so the on-disk log is already clean.
+     * Order matters: JWT/Bearer/Cookie before generic key-values,
+     * key-values before email/phone so a masked value is not
+     * partially re-matched.
+     */
+    static String redact(String s) {
+        if (s == null || s.isEmpty()) return s;
+        String out = s;
+        // Cookie / Set-Cookie header: whole value to end of line.
+        out = out.replaceAll("(?im)^([ \\t]*(?:set-)?cookie[ \\t]*:).*$",
+                "$1 [REDACTED]");
+        out = out.replaceAll("(?i)\\b(cookie[ \\t]*[:=][ \\t]*)[^\\n]+",
+                "$1[REDACTED]");
+        // JWT shape (header.payload.signature, base64url).
+        out = out.replaceAll(
+                "\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+                "[REDACTED-JWT]");
+        // Authorization: Bearer <token>
+        out = out.replaceAll("(?i)\\b(Bearer)[ \\t]+[A-Za-z0-9._~+/=-]+",
+                "$1 [REDACTED]");
+        // token/api_key/secret/password/... key-values (quoted or bare,
+        // stops at whitespace/comma/semicolon/&/] so URLs stay readable).
+        out = out.replaceAll(
+                "(?i)\\b(access[_-]?token|refresh[_-]?token|auth[_-]?token"
+                + "|session[_-]?id|api[_-]?key|apikey|token|secret"
+                + "|password|passwd|authorization)"
+                + "([ \\t]*[:=][ \\t]*)(?![Bb]earer\\b)"
+                + "(\"[^\"]*\"|'[^']*'|[^\\s,;&\\]]+)",
+                "$1$2[REDACTED]");
+        // Email addresses.
+        out = out.replaceAll(
+                "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
+                "[REDACTED-EMAIL]");
+        // Mobile numbers: optional +86, optional space/dash grouping.
+        // Digit lookarounds keep longer ids/timestamps untouched.
+        out = out.replaceAll(
+                "(?<!\\d)(?:\\+86[ -]?)?1[3-9]\\d[ -]?\\d{4}[ -]?\\d{4}(?!\\d)",
+                "[REDACTED-PHONE]");
+        // Home-directory usernames (unix + Windows).
+        out = out.replaceAll("(/home/|/Users/)[^/\\s:'\"]+",
+                "$1[REDACTED-USER]");
+        out = out.replaceAll("(?i)([A-Z]:\\\\Users\\\\)[^\\\\\\s:'\"]+",
+                "$1[REDACTED-USER]");
+        return out;
+    }
+
     static synchronized void install(Context ctx, String version) {
         if (handlerInstalled) return;
         handlerInstalled = true;
@@ -177,7 +230,7 @@ final class CrashGuard {
         try {
             File f = new File(ctx.getFilesDir(), "crash.log");
             try (FileOutputStream out = new FileOutputStream(f, true)) {
-                out.write(entry.getBytes(StandardCharsets.UTF_8));
+                out.write(redact(entry).getBytes(StandardCharsets.UTF_8));
             }
             if (f.length() > MAX_LOG_BYTES) {
                 String tail = readLogTail(ctx, MAX_LOG_BYTES / 2);
@@ -212,8 +265,8 @@ final class CrashGuard {
                         MAX_LOG_BYTES)];
                 int n = in.read(buf);
                 if (n <= 0) return "";
-                String text = new String(buf, 0, n,
-                        StandardCharsets.UTF_8);
+                String text = redact(new String(buf, 0, n,
+                        StandardCharsets.UTF_8));
                 return text.length() > maxChars
                         ? text.substring(text.length() - maxChars) : text;
             }

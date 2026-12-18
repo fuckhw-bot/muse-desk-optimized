@@ -895,6 +895,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </select>
             </div>
 
+            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">防止系统休眠</div>
+                <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
+                  开启后阻止屏幕与系统自动休眠，后台账号持续在线接收回复（合盖/手动关机除外）；明显更耗电，笔记本建议插电使用。仅本机生效，不随同步带到其他设备
+                </div>
+              </div>
+              <input
+                type="checkbox" aria-label="防止系统休眠"
+                checked={settings.preventSleep === true}
+                onChange={(e) => void onUpdateSettings({ preventSleep: e.target.checked })}
+                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
+              />
+            </label>
+
             <div className="flex items-center justify-between gap-4 py-2.5">
               <div>
                 <div className="text-[14px] text-[var(--wf-ink)]">

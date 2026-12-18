@@ -30,6 +30,27 @@ export function needsPowerSaveBlocker(level: KeepAliveLevel): boolean {
   return level === 'strong';
 }
 
+export type PowerBlockerType =
+  | 'prevent-display-sleep'
+  | 'prevent-app-suspension';
+
+/**
+ * Which powerSaveBlocker (if any) the current settings call for.
+ * preventSleep （防止系统休眠， device-local, default off) wins: it
+ * keeps the display and system awake, which subsumes app-suspension
+ * prevention. Otherwise strong keepalive only blocks app suspension
+ * (display may still sleep). Null = no blocker, most battery-friendly.
+ */
+export function powerBlockerType(settings: {
+  keepAliveLevel?: KeepAliveLevel | string;
+  preventSleep?: boolean;
+}): PowerBlockerType | null {
+  if (settings?.preventSleep === true) return 'prevent-display-sleep';
+  return normalizeKeepAliveLevel(settings?.keepAliveLevel) === 'strong'
+    ? 'prevent-app-suspension'
+    : null;
+}
+
 /** Auto-hibernate of idle hidden accounts (pinned/visible excluded by caller). */
 export function shouldAutoHibernate(
   level: KeepAliveLevel,

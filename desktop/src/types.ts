@@ -436,6 +436,10 @@ export interface AppSettings {
   /** Background keepalive level （关/标准/强）, default standard.
    *  Device-local: not synced (battery policy differs per machine). */
   keepAliveLevel?: import('./lib/keepAlive').KeepAliveLevel;
+  /** Prevent display/system sleep (powerSaveBlocker
+   *  'prevent-display-sleep'), default off. Device-local: not in the
+   *  syncPayload whitelist, so it never travels to other devices. */
+  preventSleep?: boolean;
   /** Minimize button hides to tray instead of taskbar/Dock. */
   minimizeButtonToTray?: boolean;
   /** Relaunch restores previously-open accounts + tab URLs. */
@@ -579,6 +583,11 @@ export interface WindowBounds {
 }
 
 export interface AppSnapshot {
+  /** Monotonic per-process sequence, incremented for every snapshot
+   *  constructed (see ViewManager.getSnapshot). Lets the renderer
+   *  discard a stale/out-of-order snapshot; gaps are possible when a
+   *  snapshot is built for internal use and never sent. */
+  stateSeq?: number;
   accounts: Account[];
   runtime: Record<string, AccountRuntimeState>;
   settings: AppSettings;

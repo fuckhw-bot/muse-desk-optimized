@@ -36,6 +36,7 @@ import {
 } from './lib/features';
 import { loadPrompts, loadShellPrefs, saveShellPrefs, PREFS_EVENT } from './lib/prefs';
 import { sameProxyHibernateCandidates } from './lib/keepAlive';
+import { nextAcceptedSeq, shouldAcceptSnapshot } from './lib/snapshotGuard';
 import { TitleBar } from './components/TitleBar';
 import { Loader2 } from 'lucide-react';
 import { ACCENT_PALETTES } from './constants';
@@ -97,6 +98,9 @@ export const App: React.FC = () => {
   });
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  // Newest accepted snapshot seq; guards against out-of-order delivery
+  // between the getInitialSnapshot reply and onSnapshot pushes.
+  const acceptedSeqRef = useRef<number | undefined>(undefined);
   const snapshotRef = useRef<AppSnapshot | null>(null);
   snapshotRef.current = snapshot;
 
@@ -231,14 +235,20 @@ export const App: React.FC = () => {
 
   // Subscribe to Electron IPC events
   useEffect(() => {
-    void window.museDesk.getInitialSnapshot().then((initial) => {
-      setSnapshot(initial);
-    }).catch(() => {
+    // Single entry point for every snapshot, whichever path delivered
+    // it: drop anything older than the newest accepted seq so a late
+    // invoke reply cannot roll the UI back over a fresher push.
+    const acceptSnapshot = (next: AppSnapshot) => {
+      if (!shouldAcceptSnapshot(acceptedSeqRef.current, next.stateSeq)) return;
+      acceptedSeqRef.current = nextAcceptedSeq(acceptedSeqRef.current, next.stateSeq);
+      setSnapshot(next);
+    };
+    void window.museDesk.getInitialSnapshot().then(acceptSnapshot).catch(() => {
       // Snapshot IPC failed: retry once shortly instead of hanging on
       // the preparing screen forever.
       setTimeout(() => {
         void window.museDesk.getInitialSnapshot()
-          .then(setSnapshot)
+          .then(acceptSnapshot)
           .catch(() => showToast('启动数据加载失败，请重启 AI Pro'));
       }, 800);
     });
@@ -246,7 +256,7 @@ export const App: React.FC = () => {
       setUpdateState(state);
     }).catch(() => { /* update state stays idle */ });
 
-    const unsubSnapshot = window.museDesk.onSnapshot((next) => setSnapshot(next));
+    const unsubSnapshot = window.museDesk.onSnapshot(acceptSnapshot);
     const unsubUpdate = window.museDesk.onUpdateState((next) => setUpdateState(next));
     const unsubDownload = window.museDesk.onDownloadUpdated((item) => {
       let isNew = false;
