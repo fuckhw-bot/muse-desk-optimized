@@ -5,6 +5,7 @@ import {
   PLATFORM_HOME_URL, platformDefinition,
   type AccentColorKey, type AccountPlatform,
 } from '../types';
+import { processAvatarCutout } from '../lib/avatarCutout';
 
 /**
  * Account avatar with a real fallback chain: imported/synced identity
@@ -22,8 +23,29 @@ export const AccountAvatar: React.FC<{
 }> = ({ avatarUrl, platform, color, size, alt = '', className = 'rounded-[6px]' }) => {
   const [failed, setFailed] = useState(false);
   const [iconFailed, setIconFailed] = useState(false);
+  // Muse identity avatars often sit on a solid black square; cut that
+  // backdrop out asynchronously (original shows until it lands). Keyed by
+  // the source URL so a late result can never paint over a newer avatar.
+  const [cutout, setCutout] = useState<{ src: string; processed: string } | null>(null);
   useEffect(() => { setFailed(false); }, [avatarUrl]);
   useEffect(() => { setIconFailed(false); }, [platform]);
+  useEffect(() => {
+    if (platform !== 'muse' || !avatarUrl?.startsWith('data:image/')) {
+      setCutout(null);
+      return;
+    }
+    let alive = true;
+    processAvatarCutout(avatarUrl).then((processed) => {
+      if (alive) setCutout({ src: avatarUrl, processed });
+    });
+    return () => { alive = false; };
+  }, [avatarUrl, platform]);
+  const cutoutSrc =
+    platform === 'muse' && cutout && cutout.src === avatarUrl
+      ? cutout.processed
+      : undefined;
+  const displaySrc = cutoutSrc ?? avatarUrl;
+  const isCutOut = cutoutSrc !== undefined && cutoutSrc !== avatarUrl;
 
   if (!avatarUrl || failed) {
     if (platform && platform !== 'custom' && !iconFailed) {
@@ -62,12 +84,14 @@ export const AccountAvatar: React.FC<{
   }
   return (
     <img
-      src={avatarUrl}
+      src={displaySrc}
       alt={alt}
       width={size}
       height={size}
       onError={() => setFailed(true)}
-      className={`${className} object-cover bg-[var(--wf-well)] shrink-0`}
+      // A cut-out mark blends into the row surface; the well backdrop is
+      // only for opaque avatars (it would re-tile the transparency).
+      className={`${className} object-cover ${isCutOut ? '' : 'bg-[var(--wf-well)]'} shrink-0`}
       style={{ width: size, height: size }}
     />
   );

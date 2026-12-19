@@ -1494,6 +1494,52 @@ public class PureLogicTest {
                 aaScript.contains("AMBIG") && aaScript.contains("CONTEXT"), true);
         check("autoapprove description guard", aaScript.contains("describe(txt,boxBtns)"), true);
 
+        // LegacyCookieVault pure logic (叠号 v0.9.4 fallback)
+        check("vault normalize", LegacyCookieVault.normalizeHostUrl(
+                "https://WWW.Muse.AI/chat?x=1"), "https://www.muse.ai/");
+        check("vault normalize junk",
+                LegacyCookieVault.normalizeHostUrl("javascript:alert(1)"), null);
+        check("vault overlap same platform", LegacyCookieVault.domainsOverlap(
+                Arrays.asList(".muse.ai", ".meta.com"),
+                Arrays.asList(".muse.ai")), true);
+        check("vault overlap disjoint", LegacyCookieVault.domainsOverlap(
+                Arrays.asList(".muse.ai"), Arrays.asList(".hark.com")), false);
+        check("vault overlap subdomain", LegacyCookieVault.domainsOverlap(
+                Arrays.asList(".example.com"),
+                Arrays.asList(".app.example.com")), true);
+        java.util.Map<String, java.util.Map<String, String>> vaultAcct =
+                new java.util.LinkedHashMap<>();
+        LegacyCookieVault.mergeSnapshot(vaultAcct, "https://muse.ai/",
+                "session=aaa; theme=dark");
+        check("vault header after snapshot", LegacyCookieVault.headerFor(
+                vaultAcct, "https://www.muse.ai/chat"),
+                "session=aaa; theme=dark");
+        // Imported full Set-Cookie attributes survive a snapshot
+        // when name=value is unchanged; a changed value replaces it.
+        vaultAcct.get("https://muse.ai/").put("session",
+                "session=aaa; Domain=.muse.ai; Path=/; Secure; HttpOnly");
+        LegacyCookieVault.mergeSnapshot(vaultAcct, "https://muse.ai/",
+                "session=aaa; theme=dark");
+        check("vault preserves attrs", vaultAcct.get("https://muse.ai/")
+                .get("session").contains("HttpOnly"), true);
+        LegacyCookieVault.mergeSnapshot(vaultAcct, "https://muse.ai/",
+                "session=bbb");
+        check("vault changed value drops stale attrs",
+                vaultAcct.get("https://muse.ai/").get("session"),
+                "session=bbb; Path=/; Secure");
+        check("vault deleted cookie gone", LegacyCookieVault.headerFor(
+                vaultAcct, "https://muse.ai/"), "session=bbb");
+        LegacyCookieVault.mergeSnapshot(vaultAcct, "https://muse.ai/", "");
+        check("vault logout clears host", vaultAcct.isEmpty(), true);
+        check("vault header other domain empty", LegacyCookieVault.headerFor(
+                vaultAcct, "https://hark.com/"), "");
+        check("vault expire variants", LegacyCookieVault.expireVariants(
+                "session", "www.muse.ai", true).size(), 3);
+        check("vault expire __Host- host-only", LegacyCookieVault
+                .expireVariants("__Host-session", "muse.ai", true).size(), 1);
+        check("vault domain attr", LegacyCookieVault.domainAttr(
+                "a=1; Domain=.Muse.AI; Path=/"), "muse.ai");
+
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
         System.out.println("ALL PASS");
     }

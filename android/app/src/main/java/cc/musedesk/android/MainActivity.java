@@ -86,6 +86,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.LinkedHashMap;
@@ -159,7 +160,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.5.1";
+    private static final String APP_VERSION = "2.5.2";
 
     static final class Account {
         String id;
@@ -1519,6 +1520,7 @@ public class MainActivity extends Activity {
         try {
             CookieManager cm = cookieManagerFor(a);
             cm.flush();
+            boolean fromVault = legacyVault() && !a.id.equals(activeId);
             // 叠号 mobile export: entry URL + every allowed host
             // (providers.rs cookie_hosts), duplicates kept, entry
             // host first. www. variants too: CookieManager.getCookie
@@ -1535,7 +1537,9 @@ public class MainActivity extends Activity {
             }
             java.util.List<String> headers = new java.util.ArrayList<>();
             for (String url : urls) {
-                String h = cm.getCookie(url);
+                String h = fromVault
+                        ? LegacyCookieVault.headerForUrl(this, a.id, url)
+                        : cm.getCookie(url);
                 if (h != null && !h.isEmpty()) headers.add(h);
             }
             return NativeQuota.mergeCookieHeadersAll(
@@ -1721,7 +1725,7 @@ public class MainActivity extends Activity {
         java.util.List<Account> targets = new java.util.ArrayList<>();
         for (Account a : accounts) {
             if (!NativeQuota.supports(a.platform)) continue;
-            if (!multiProfile && !a.id.equals(activeId)) continue;
+            if (!canNativeQuota(a)) continue;
             Long last = lastQuotaCheckAt.get(a.id);
             if (last != null && now - last < 900_000) continue;
             // Register in-flight NOW (UI thread): overlapping sweeps
@@ -1968,8 +1972,9 @@ public class MainActivity extends Activity {
 
     /** Warning bar only when isolation is unsupported; quiet otherwise. */
     private View isolationWarning() {
-        TextView t = label("本机 WebView 不支持多配置隔离，账号会共享登录状态；"
-                + "升级 Android System WebView 后可隔离", 13, WARN_INK, false);
+        TextView t = label("本机 WebView 不支持多配置隔离，已启用 Cookie 隔离回退："
+                + "切换账号自动保存/恢复各自登录 Cookie；站点存储仍共享。"
+                + "升级 Android System WebView 后可完全隔离", 13, WARN_INK, false);
         t.setBackgroundColor(WARN_BG);
         t.setPadding(dp(16), dp(12), dp(16), dp(12));
         t.setLineSpacing(0, 1.3f);
@@ -3222,18 +3227,18 @@ public class MainActivity extends Activity {
                                 + "无需逐个重新登录。Cookie 等同密码："
                                 + "备份文件与密码勿泄露，密码丢失无法恢复。"
                                 + (multiProfile ? ""
-                                        : "\n本机不支持多配置隔离（共享配置）："
-                                                + "各账号登录状态无法完全隔离，"
-                                                + "备份中的登录态可能互相覆盖。")
+                                        : "\n本机为 Cookie 隔离回退模式：备份会按账号"
+                                                + "分别收集登录态（当前账号读共享存储，"
+                                                + "其他账号读各自的加密 Cookie 库）。")
                         : "导入会合并备份中的账号（已存在的账号也会更新，"
                                 + "不会跳过），并恢复备份里的登录状态"
                                 + "（Cookie/session，覆盖本机同账号的旧登录态）；"
                                 + "旧版仅账号列表的备份仍可导入，"
                                 + "那类备份没有登录态，需重新登录。"
                                 + (multiProfile ? ""
-                                        : "\n本机不支持多配置隔离（共享配置）："
-                                                + "多个账号的登录态会写入同一共享配置，"
-                                                + "可能互相覆盖。"))
+                                        : "\n本机为 Cookie 隔离回退模式：各账号登录态"
+                                                + "分别写入各自的加密 Cookie 库，打开账号"
+                                                + "时自动恢复，不会互相覆盖。"))
                 .setView(dialogForm(input))
                 .setPositiveButton("继续", null)
                 .setNegativeButton("取消", null)
@@ -3725,7 +3730,7 @@ public class MainActivity extends Activity {
             if (!path.startsWith("/")) path = "/";
             String host = domain.startsWith(".")
                     ? domain.substring(1) : domain;
-            cm.setCookie("https://" + host + path,
+            writeCookie(a, "https://" + host + path,
                     SessionSync.cookieSetString(name, value, domain, path,
                             SessionSync.clampExpires(expires, nowSec),
                             c.optBoolean("secure", true),
@@ -3737,8 +3742,13 @@ public class MainActivity extends Activity {
             cm.flush();
             profileSyncStates.put(a.id, LoginState.State.UNKNOWN);
             lastQuotaCheckAt.remove(a.id);
+            // Legacy non-active: cookies are in the vault; the live
+            // view (if any) must not reload under the active
+            // account's shared session. showAccount restores+reloads.
             WebView view = liveViews.get(a.id);
-            if (view != null) view.loadUrl(a.homeUrl());
+            if (view != null && (!legacyVault() || a.id.equals(activeId))) {
+                view.loadUrl(a.homeUrl());
+            }
         }
         return count;
     }
@@ -3971,8 +3981,12 @@ public class MainActivity extends Activity {
                 .setMessage(multiProfile
                         ? "本机 WebView 支持多配置隔离：每个账号使用独立的 WebView 配置，"
                                 + "Cookie 与站点存储互不串号。"
-                        : "本机 WebView 不支持多配置隔离，账号会共享登录状态。"
-                                + "升级 Android System WebView 后可隔离。")
+                        : "本机 WebView 不支持多配置隔离，已启用 Cookie 隔离回退"
+                                + "（叠号 v0.9.4 同类方案）：切换账号时自动保存并恢复"
+                                + "各自的登录 Cookie（加密保存在本机），同平台账号"
+                                + "不再串号；localStorage 等站点存储仍共享，"
+                                + "个别站点可能仍需重新验证。升级 Android System "
+                                + "WebView 后可完全隔离。")
                 .setPositiveButton("知道了", null)
                 .show();
     }
@@ -5681,7 +5695,7 @@ public class MainActivity extends Activity {
             actions.add(this::notificationGuidance);
         }
         if (!multiProfile) {
-            items.add("账号隔离不支持：本机 WebView 共享登录状态（点按说明）");
+            items.add("账号隔离为 Cookie 回退模式：站点存储仍共享（点按说明）");
             actions.add(this::showIsolationInfo);
         }
         if (items.isEmpty()) {
@@ -5867,10 +5881,9 @@ public class MainActivity extends Activity {
 
     /** {@code repairNote} non-empty marks the single 409-repair retry. */
     private void extractQuotaNative(Account a, String repairNote) {
-        // Shared profile: the cookie header belongs to whichever
-        // account logged in last; only the active account may be
-        // checked/applied with it.
-        if (!multiProfile && !a.id.equals(activeId)) return;
+        // Shared profile without a vault entry: the cookie header
+        // would belong to whichever account logged in last.
+        if (!canNativeQuota(a)) return;
         if (!nativeQuotaInFlight.add(a.id)) return;
         // Header read AFTER any 409 affinity-cookie expiry, on the
         // UI thread, so the retry cannot replay the stale __vdpl.
@@ -5910,9 +5923,9 @@ public class MainActivity extends Activity {
         Runnable pending = quotaRetryTasks.remove(a.id);
         if (pending != null) uiHandler.removeCallbacks(pending);
         if (NativeQuota.supports(a.platform)) {
-            if (!multiProfile && !a.id.equals(activeId)) {
-                toast("本机共享登录状态：打开「" + displayName(a)
-                        + "」后才能检测它的额度");
+            if (!canNativeQuota(a)) {
+                toast("打开「" + displayName(a)
+                        + "」登录一次后才能检测它的额度");
                 return;
             }
             toast("正在刷新「" + displayName(a) + "」额度…");
@@ -5948,7 +5961,7 @@ public class MainActivity extends Activity {
                     && liveViews.containsKey(a.id)) {
                 extractQuotaAttempt(a, attempt + 1, true);
             } else if (NativeQuota.supports(a.platform)
-                    && (multiProfile || a.id.equals(activeId))) {
+                    && canNativeQuota(a)) {
                 // Background retry for non-active accounts: native
                 // cookie-direct fetch needs no WebView, with the
                 // in-page same-origin fallback if a keepalive view
@@ -6132,7 +6145,7 @@ public class MainActivity extends Activity {
     private String quotaDiagnosticsText(Account only) {
         StringBuilder sb = new StringBuilder();
         sb.append("AI Pro 额度诊断 ").append(APP_VERSION)
-          .append(" · 隔离=").append(multiProfile ? "独立配置" : "共享配置（仅检测当前账号）")
+          .append(" · 隔离=").append(multiProfile ? "独立配置" : "Cookie隔离回退")
           .append("\n");
         java.util.List<Account> list = only != null
                 ? java.util.Collections.singletonList(only) : accounts;
@@ -6160,7 +6173,7 @@ public class MainActivity extends Activity {
                       ? "（无）" : a.quotaDetail)
               .append("\n  Cookie：").append(names.size()).append(" 个")
               .append(!multiProfile && !a.id.equals(activeId)
-                      ? "（共享配置，非当前账号未检测）" : "")
+                      ? "（Cookie库）" : "")
               .append(names.isEmpty() ? ""
                       : " [" + String.join(", ", names) + "]")
               .append("\n  成功检测：")
@@ -7794,7 +7807,7 @@ public class MainActivity extends Activity {
             for (Map.Entry<String, String> q : queries.entrySet()) {
                 String header;
                 try {
-                    header = cm.getCookie(q.getKey());
+                    header = cookieHeaderFor(a, q.getKey());
                 } catch (Exception e) {
                     continue;
                 }
@@ -7945,7 +7958,7 @@ public class MainActivity extends Activity {
                     if (!path.startsWith("/")) path = "/";
                     String host = domain.startsWith(".")
                             ? domain.substring(1) : domain;
-                    cm.setCookie("https://" + host + path,
+                    writeCookie(a, "https://" + host + path,
                             SessionSync.cookieSetString(name, value, domain,
                                     path,
                                     SessionSync.clampExpires(expires, nowSec),
@@ -7979,7 +7992,9 @@ public class MainActivity extends Activity {
             profileSyncStates.put(a.id, LoginState.State.UNKNOWN);
             applySessionLocalStorage(a, session);
             WebView view = liveViews.get(a.id);
-            if (view != null) view.loadUrl(a.homeUrl());
+            if (view != null && (!legacyVault() || a.id.equals(activeId))) {
+                view.loadUrl(a.homeUrl());
+            }
             applied.add(displayName(a));
             appliedAccounts.add(a);
         }
@@ -9437,7 +9452,17 @@ public class MainActivity extends Activity {
                     || restoreUrl.startsWith("http://"))
                 && !isLoginUrl(account, restoreUrl)
                 ? restoreUrl : account.homeUrl();
-        w.loadUrl(target);
+        // Legacy vault: a background view for a same-domain account
+        // would load under the ACTIVE account's cookies and could
+        // fetch its identity/quota as this account. Defer the load;
+        // showAccount swaps cookies and reloads on open.
+        Account activeAcct = findAccount(activeId);
+        boolean deferLegacyLoad = legacyVault()
+                && !account.id.equals(activeId) && activeAcct != null
+                && LegacyCookieVault.domainsOverlap(
+                        allowedCookieDomains(activeAcct),
+                        allowedCookieDomains(account));
+        if (!deferLegacyLoad) w.loadUrl(target);
         persistLiveSession();
         applyKeepAlive();
         return w;
@@ -9818,6 +9843,33 @@ public class MainActivity extends Activity {
     private void showAccount(String id) {
         Account a = findAccount(id);
         if (a == null) return;
+        // Legacy vault: swap the shared CookieManager to this
+        // account's cookies BEFORE any page load, then reload its
+        // live view (it may hold the previous account's session).
+        if (legacyVault() && !id.equals(activeId)) {
+            Account prev = findAccount(activeId);
+            boolean disjoint = prev == null
+                    || !LegacyCookieVault.domainsOverlap(
+                            allowedCookieDomains(prev),
+                            allowedCookieDomains(a));
+            LegacyCookieVault.switchTo(this,
+                    prev == null ? "" : prev.id,
+                    prev == null ? null : vaultUrls(prev),
+                    a.id, vaultUrls(a), disjoint,
+                    () -> {
+                        if (!activityAlive() || findAccount(id) == null) {
+                            return;
+                        }
+                        showAccountInternal(id, true);
+                    });
+            return;
+        }
+        showAccountInternal(id, false);
+    }
+
+    private void showAccountInternal(String id, boolean reloadAfterVault) {
+        Account a = findAccount(id);
+        if (a == null) return;
         String previousActiveId = activeId;
         activeId = id;
         a.lastUsed = System.currentTimeMillis();
@@ -9847,6 +9899,10 @@ public class MainActivity extends Activity {
             }
             refreshAll();
             return;
+        }
+        if (reloadAfterVault) {
+            WebView existing = liveViews.get(id);
+            if (existing != null) existing.loadUrl(a.homeUrl());
         }
         for (Map.Entry<String, WebView> e : liveViews.entrySet()) {
             WebView w = e.getValue();
@@ -10001,6 +10057,54 @@ public class MainActivity extends Activity {
         return CookieManager.getInstance();
     }
 
+    // --- Legacy cookie vault (叠号 v0.9.4 LegacyCookieVault):
+    // WebViews without MULTI_PROFILE share one CookieManager, so
+    // per-account login cookies are snapshot/restored on switch
+    // (encrypted at rest; localStorage stays shared, see
+    // LegacyCookieVault). All legacy reads/writes for a NON-active
+    // account go through the vault, never the shared store.
+    private boolean legacyVault() { return !multiProfile; }
+
+    private List<String> vaultUrls(Account a) {
+        LinkedHashSet<String> urls = new LinkedHashSet<>();
+        urls.add(a.homeUrl());
+        for (String domain : allowedCookieDomains(a)) {
+            String base = LegacyCookieVault.bareDomain(domain);
+            if (base.isEmpty()) continue;
+            urls.add("https://" + base + "/");
+            urls.add("https://www." + base + "/");
+        }
+        return new ArrayList<>(urls);
+    }
+
+    private void writeCookie(Account a, String url, String setString) {
+        if (legacyVault() && !a.id.equals(activeId)) {
+            LegacyCookieVault.putCookie(this, a.id, url, setString);
+        } else {
+            cookieManagerFor(a).setCookie(url, setString);
+        }
+    }
+
+    private String cookieHeaderFor(Account a, String url) {
+        if (legacyVault() && !a.id.equals(activeId)) {
+            return LegacyCookieVault.headerForUrl(this, a.id, url);
+        }
+        try {
+            String h = cookieManagerFor(a).getCookie(url);
+            return h == null ? "" : h;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Native quota may run when this account's own cookies are
+     *  readable: its profile, the active shared store, or its
+     *  legacy vault. Never another account's shared session. */
+    private boolean canNativeQuota(Account a) {
+        return multiProfile || a.id.equals(activeId)
+                || LegacyCookieVault.hasCookies(this, a.id);
+    }
+
     private void promptCookieImport(Account a) {
         EditText input = formInput("粘贴 Cookie 请求头", true);
         input.setMinLines(3);
@@ -10013,7 +10117,7 @@ public class MainActivity extends Activity {
                                 + "也可以改用邮箱密码登录。\n"
                         : "用于绕过 Google/Apple 内嵌登录拦截。")
                         + "Cookie 等同登录凭证，只从你自己的浏览器复制；它只写入该账号的隔离配置，不保存到账号文件、不导出。"
-                        + (multiProfile ? "" : "\n本机不支持多配置隔离，Cookie 会进入共享配置。"))
+                        + (multiProfile ? "" : "\n本机为 Cookie 隔离回退模式：导入的 Cookie 加密保存在该账号的 Cookie 库，打开时自动恢复。"))
                 .setView(dialogForm(input))
                 .setPositiveButton("导入并打开", (d, w) -> {
                     String header = input.getText().toString().trim();
@@ -10076,7 +10180,7 @@ public class MainActivity extends Activity {
                     if (SessionSync.isExpired(expires, nowSec)) continue;
                     String host = domain.startsWith(".")
                             ? domain.substring(1) : domain;
-                    cm.setCookie("https://" + host + "/",
+                    writeCookie(a, "https://" + host + "/",
                             SessionSync.cookieSetString(name, value, domain,
                                     o.optString("path", "/"),
                                     SessionSync.clampExpires(expires, nowSec),
@@ -10114,7 +10218,7 @@ public class MainActivity extends Activity {
                 if (SessionSync.isExpired(expires, nowSec)) continue;
                 String host = domain.startsWith(".")
                         ? domain.substring(1) : domain;
-                cm.setCookie("https://" + host + "/",
+                writeCookie(a, "https://" + host + "/",
                         SessionSync.cookieSetString(name, value, domain,
                                 f[2].trim(),
                                 SessionSync.clampExpires(expires, nowSec),
@@ -10137,7 +10241,7 @@ public class MainActivity extends Activity {
                             || ln.equals("expires") || ln.equals("max-age")
                             || ln.equals("samesite") || ln.equals("secure")
                             || ln.equals("httponly")) continue;
-                    cm.setCookie(a.homeUrl(),
+                    writeCookie(a, a.homeUrl(),
                             SessionSync.cookieSetString(name, value, domain,
                                     "/", SessionSync.clampExpires(0, nowSec),
                                     a.homeUrl().startsWith("https://"),
@@ -10190,7 +10294,7 @@ public class MainActivity extends Activity {
                                         true, a.avatarConfidence)
                                 + (a.avatarConfidence == 0 ? "，旧缓存待确认"
                                         : "，" + a.avatarSource) + "）") + "\n"
-                + "隔离：" + (multiProfile ? "独立配置生效" : "本机共享登录状态") + "\n"
+                + "隔离：" + (multiProfile ? "独立配置生效" : "Cookie 隔离回退（站点存储共享）") + "\n"
                 + "登录/同步状态：" + LoginState.label(profileState(a)) + "\n"
                 + "最近同步：" + (sync == null ? "尚未同步，打开对话登录后自动同步" : sync)
                 + "\n标签：" + (a.tags.isEmpty() ? "无" : a.tags)
@@ -10300,12 +10404,14 @@ public class MainActivity extends Activity {
                                                 + "页面缓存与历史记录，额度状态一并重置；"
                                                 + "账号本身保留，其他账号的登录状态"
                                                 + "不受影响。重新打开后需重新登录。"
-                                        : "本机不支持多配置隔离（共享配置）："
-                                                + "清除「" + a.name + "」的 Cookie、"
-                                                + "站点存储、页面缓存与历史记录会退出"
-                                                + "共享登录状态，可能同时影响其他账号，"
-                                                + "不只是这一个账号。账号本身保留，"
-                                                + "重新打开后需重新登录。")
+                                        : "本机为 Cookie 隔离回退模式：将清除「" + a.name
+                                                + "」加密 Cookie 库中的登录状态"
+                                                + (a.id.equals(activeId)
+                                                        ? "，并退出当前共享存储中的登录状态、"
+                                                                + "清除站点存储（站点存储为共享，"
+                                                                + "可能影响其他账号的站点数据）"
+                                                        : "（其他账号的登录状态不受影响）")
+                                                + "。账号本身保留，重新打开后需重新登录。")
                                 .setPositiveButton("修复并退出", (d2, w2) ->
                                         clearAccountData(a, false))
                                 .setNegativeButton("取消", null)
@@ -10372,9 +10478,16 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) { }
         } else {
-            CookieManager.getInstance().removeAllCookies(null);
-            CookieManager.getInstance().flush();
-            android.webkit.WebStorage.getInstance().deleteAllData();
+            // Legacy vault: drop this account's vault entry; only
+            // the active account's live cookies are in the shared
+            // store, so clearing a background account must not log
+            // out the active one (the old removeAllCookies did).
+            LegacyCookieVault.deleteProfile(this, a.id);
+            if (a.id.equals(activeId)) {
+                CookieManager.getInstance().removeAllCookies(null);
+                CookieManager.getInstance().flush();
+                android.webkit.WebStorage.getInstance().deleteAllData();
+            }
         }
         if (!deleting && inWebView && a.id.equals(activeId)) showAccount(a.id);
         else if (!deleting) refreshAll();
@@ -11821,6 +11934,13 @@ public class MainActivity extends Activity {
         // picker or permission prompt pauses but is not background,
         // and must not turn the viewed account's replies into unread.
         CookieManager.getInstance().flush();
+        if (legacyVault()) {
+            Account active = findAccount(activeId);
+            if (active != null) {
+                LegacyCookieVault.snapshot(this, active.id,
+                        vaultUrls(active));
+            }
+        }
         // Per-account profiles have their own cookie stores; the default
         // flush above does not persist them.
         for (String id : liveViews.keySet()) {

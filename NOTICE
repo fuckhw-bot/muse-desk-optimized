@@ -65,3 +65,20 @@ active/blocked counts and a collapse toggle) is adapted from that
 project's v0.9.3 mobile group-round status bar, used under the
 Apache License 2.0 with attribution here; rewritten for the
 desktop broadcast modal and the Android group-results dialog.
+
+The Android legacy cookie vault (per-account cookie snapshot /
+domain-scoped expire-and-restore switching for WebViews without
+MULTI_PROFILE, preserving stored Set-Cookie attributes when the
+live name=value is unchanged) and the Muse avatar dark-backdrop
+cutout (border flood-fill removal of a near-black backdrop with
+content-bounds recentering) are adapted from that project's
+v0.9.4 LegacyCookieVault.kt / AccountSessionPlugin.kt and
+src/main.ts avatar processing, used under the Apache License 2.0
+with attribution here; implementations are rewritten in Java /
+TypeScript and modified (vault encrypted with an AndroidKeyStore
+AES-GCM key instead of plaintext preferences, domain-scoped
+switching instead of removeAllCookies + WebStorage wipe so other
+platforms and localStorage survive, cutout applied only to local
+data-URL Muse avatars with a bounded cache). The animated APNG
+avatar capture, telemetry flush triggers and Tauri/Rust build
+profile changes from v0.9.4 were not adopted.
