@@ -27,8 +27,26 @@ export interface CutoutResult {
   removedPixels?: number;
 }
 
-/** Working/output edge length, matching the upstream 72px canvas. */
-const CUTOUT_SIZE = 72;
+/** Working/output edge length (upstream v0.9.5 raised 72 -> 96). */
+const CUTOUT_SIZE = 96;
+
+/**
+ * Stepped downscale sizes from `side` to `target` (upstream v0.9.5
+ * drawSteppedSquare lesson): halving steps keep large avatars sharp
+ * instead of one aliased jump. Pure, unit-tested.
+ */
+export function steppedDownscaleSizes(side: number, target: number): number[] {
+  if (!Number.isFinite(side) || !Number.isFinite(target)
+    || side <= target || target <= 0) return [Math.max(1, Math.round(target))];
+  const sizes: number[] = [];
+  let cur = Math.round(side);
+  while (cur > target * 2) {
+    cur = Math.max(Math.round(target), Math.round(cur / 2));
+    sizes.push(cur);
+  }
+  sizes.push(Math.round(target));
+  return sizes;
+}
 const CACHE_MAX = 64;
 /** Border pixel counts as near-black at or below this max channel. */
 const NEAR_BLACK_MAX = 20;
@@ -228,13 +246,32 @@ async function processUncached(rawUrl: string): Promise<string> {
   canvas.height = CUTOUT_SIZE;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return rawUrl;
-  // Cover-crop the center square, matching the object-cover tile display.
+  // Cover-crop the center square, matching the object-cover tile
+  // display; stepped halving downscale for large sources.
   const side = Math.min(naturalW, naturalH);
-  ctx.drawImage(
-    img,
-    (naturalW - side) / 2, (naturalH - side) / 2, side, side,
-    0, 0, CUTOUT_SIZE, CUTOUT_SIZE
-  );
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  let src: CanvasImageSource = img;
+  let srcX = (naturalW - side) / 2;
+  let srcY = (naturalH - side) / 2;
+  let srcSide = side;
+  for (const stepSize of steppedDownscaleSizes(side, CUTOUT_SIZE)) {
+    if (stepSize === CUTOUT_SIZE) {
+      ctx.drawImage(src, srcX, srcY, srcSide, srcSide,
+        0, 0, CUTOUT_SIZE, CUTOUT_SIZE);
+    } else {
+      const step = document.createElement('canvas');
+      step.width = stepSize;
+      step.height = stepSize;
+      const sctx = step.getContext('2d');
+      if (!sctx) break;
+      sctx.imageSmoothingEnabled = true;
+      sctx.imageSmoothingQuality = 'high';
+      sctx.drawImage(src, srcX, srcY, srcSide, srcSide,
+        0, 0, stepSize, stepSize);
+      src = step; srcX = 0; srcY = 0; srcSide = stepSize;
+    }
+  }
   const imageData = ctx.getImageData(0, 0, CUTOUT_SIZE, CUTOUT_SIZE);
   const result = cutoutDarkBackdropPixels(imageData.data, CUTOUT_SIZE);
   if (!result.changed || !result.bounds) return rawUrl;
@@ -246,6 +283,8 @@ async function processUncached(rawUrl: string): Promise<string> {
   const outCtx = out.getContext('2d');
   if (!outCtx) return rawUrl;
   const b = result.bounds;
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.imageSmoothingQuality = 'high';
   outCtx.drawImage(canvas, b.x, b.y, b.width, b.height, 0, 0, CUTOUT_SIZE, CUTOUT_SIZE);
   const encoded = out.toDataURL('image/webp', 0.92);
   return encoded.startsWith('data:image/') ? encoded : rawUrl;

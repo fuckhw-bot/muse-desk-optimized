@@ -45,6 +45,7 @@ import android.app.DownloadManager;
 import android.os.Environment;
 import java.util.Collections;
 import android.provider.MediaStore;
+import android.content.ContentValues;
 import android.os.Build;
 import android.content.pm.PackageManager;
 import android.widget.Button;
@@ -160,7 +161,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.5.2";
+    private static final String APP_VERSION = "2.5.3";
 
     static final class Account {
         String id;
@@ -6764,7 +6765,10 @@ public class MainActivity extends Activity {
                 bounds.inJustDecodeBounds = true;
                 BitmapFactory.decodeStream(in, null, bounds);
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                    throw new Exception("图片无法解码");
+                    String mime = getContentResolver().getType(uri);
+                    throw new Exception(DownloadFiles.isHeic("", mime)
+                            ? "此设备无法解码 HEIC 图片，请先转成 JPG/PNG"
+                            : "图片无法解码");
                 }
                 int sample = 1;
                 while (bounds.outWidth / (sample * 2) >= 256
@@ -6787,7 +6791,14 @@ public class MainActivity extends Activity {
                 Bitmap square = Bitmap.createBitmap(bmp,
                         (bmp.getWidth() - side) / 2,
                         (bmp.getHeight() - side) / 2, side, side);
-                Bitmap scaled = Bitmap.createScaledBitmap(square, 256, 256, true);
+                // Stepped halving downscale (v0.9.5 avatar lesson):
+                // sharper than one jump from a large photo to 256.
+                Bitmap stepped = square;
+                for (int step : DownloadFiles.steppedSizes(side, 256)) {
+                    stepped = Bitmap.createScaledBitmap(
+                            stepped, step, step, true);
+                }
+                final Bitmap scaled = stepped;
                 File dir = new File(getFilesDir(), "avatars");
                 if (!dir.exists()) dir.mkdirs();
                 String fileName = "custom-" + a.id + ".jpg";
@@ -9194,6 +9205,8 @@ public class MainActivity extends Activity {
         w.addJavascriptInterface(
                 new GoogleBlockBridge(account.id, w, false),
                 "AiProBlockBridge");
+        w.addJavascriptInterface(new DownloadBridge(),
+                "AiProDownloadBridge");
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 ProfileStore.getInstance().getOrCreateProfile(profileName(account))
@@ -9209,6 +9222,7 @@ public class MainActivity extends Activity {
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
                 injectDarkCss(view);
+                view.evaluateJavascript(BLOB_DOWNLOAD_SCRIPT, null);
                 // Identity hook is Muse-only; other platforms get
                 // no fetch/XHR wrapping at all.
                 if (identitySyncSupported(account)) {
@@ -9469,21 +9483,214 @@ public class MainActivity extends Activity {
     }
 
 
+
+    // ------------------------------------------- blob/data downloads
+    // Upstream v0.9.5 lesson: pages that generate files in-page
+    // (blob:/data: anchors with download attr) cannot go through
+    // DownloadManager. A page script streams the blob in base64
+    // chunks to this bridge; Java caps, sanitizes and saves via
+    // MediaStore (images to Pictures/AI Pro gallery, rest Downloads).
+    private static final class BlobDownload {
+        String name; String mime; java.io.File file; long bytes;
+    }
+    private final java.util.Map<String, BlobDownload> blobDownloads =
+            new java.util.HashMap<>();
+
+    private final class DownloadBridge {
+        @JavascriptInterface
+        public void begin(String token, String name, String mime) {
+            if (token == null || token.length() > 64) return;
+            synchronized (blobDownloads) {
+                if (blobDownloads.size() >= 4) return;
+                try {
+                    java.io.File dir = new java.io.File(
+                            getCacheDir(), "blob-downloads");
+                    if (!dir.exists()) dir.mkdirs();
+                    BlobDownload d = new BlobDownload();
+                    d.name = DownloadFiles.sanitizeFilename(name, mime);
+                    d.mime = DownloadFiles.cleanMime(mime);
+                    if (d.mime.isEmpty()) {
+                        d.mime = "application/octet-stream";
+                    }
+                    d.file = java.io.File.createTempFile(
+                            "dl-", ".part", dir);
+                    blobDownloads.put(token, d);
+                } catch (Exception ignored) { }
+            }
+        }
+        @JavascriptInterface
+        public void chunk(String token, String base64) {
+            BlobDownload d;
+            synchronized (blobDownloads) { d = blobDownloads.get(token); }
+            if (d == null || base64 == null || base64.length() > 600_000) {
+                fail(token, "下载数据异常");
+                return;
+            }
+            try {
+                byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                synchronized (d) {
+                    if (d.bytes + bytes.length
+                            > DownloadFiles.MAX_BLOB_BYTES) {
+                        throw new Exception("文件超过 64MB 上限");
+                    }
+                    try (java.io.FileOutputStream out =
+                                 new java.io.FileOutputStream(d.file, true)) {
+                        out.write(bytes);
+                    }
+                    d.bytes += bytes.length;
+                }
+            } catch (Exception e) {
+                fail(token, e.getMessage());
+            }
+        }
+        @JavascriptInterface
+        public void finish(String token) {
+            BlobDownload d;
+            synchronized (blobDownloads) {
+                d = blobDownloads.remove(token);
+            }
+            if (d == null) return;
+            new Thread(() -> saveBlobDownload(d)).start();
+        }
+        @JavascriptInterface
+        public void fail(String token, String message) {
+            BlobDownload d;
+            synchronized (blobDownloads) {
+                d = blobDownloads.remove(token);
+            }
+            if (d != null) {
+                try { d.file.delete(); } catch (Exception ignored) { }
+            }
+            uiHandler.post(() -> toast("下载失败："
+                    + (message == null || message.isEmpty()
+                            ? "页面未能提供文件" : message)));
+        }
+    }
+
+    private void saveBlobDownload(BlobDownload d) {
+        try {
+            boolean gallery = DownloadFiles.isGalleryImageMime(d.mime);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                android.net.Uri collection;
+                if (gallery) {
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, d.name);
+                    values.put(MediaStore.Images.Media.MIME_TYPE, d.mime);
+                    values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                            Environment.DIRECTORY_PICTURES + "/AI Pro");
+                    values.put(MediaStore.Images.Media.IS_PENDING, 1);
+                    collection = MediaStore.Images.Media.getContentUri(
+                            MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                } else {
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, d.name);
+                    values.put(MediaStore.Downloads.MIME_TYPE, d.mime);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH,
+                            Environment.DIRECTORY_DOWNLOADS);
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+                    collection = MediaStore.Downloads.getContentUri(
+                            MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                }
+                android.net.Uri uri = getContentResolver()
+                        .insert(collection, values);
+                if (uri == null) throw new Exception("无法创建下载文件");
+                try (java.io.InputStream in =
+                             new java.io.FileInputStream(d.file);
+                     java.io.OutputStream out = getContentResolver()
+                             .openOutputStream(uri, "w")) {
+                    if (out == null) throw new Exception("无法写入下载文件");
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                } catch (Exception e) {
+                    try { getContentResolver().delete(uri, null, null); }
+                    catch (Exception ignored) { }
+                    throw e;
+                }
+                ContentValues done = new ContentValues();
+                done.put(gallery ? MediaStore.Images.Media.IS_PENDING
+                        : MediaStore.Downloads.IS_PENDING, 0);
+                getContentResolver().update(uri, done, null, null);
+                uiHandler.post(() -> toast(gallery
+                        ? "已保存到相册 Pictures/AI Pro：" + d.name
+                        : "已保存到下载目录：" + d.name));
+            } else {
+                java.io.File dir = getExternalFilesDir(
+                        Environment.DIRECTORY_DOWNLOADS);
+                if (dir == null) dir = new java.io.File(
+                        getFilesDir(), "Download");
+                if (!dir.exists()) dir.mkdirs();
+                java.io.File dest = new java.io.File(dir, d.name);
+                try (java.io.InputStream in =
+                             new java.io.FileInputStream(d.file);
+                     java.io.OutputStream out =
+                             new java.io.FileOutputStream(dest)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                uiHandler.post(() -> toast(
+                        "已保存到应用下载目录：" + d.name));
+            }
+        } catch (Exception e) {
+            uiHandler.post(() -> toast("下载失败：" + e.getMessage()));
+        } finally {
+            try { d.file.delete(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static final String BLOB_DOWNLOAD_SCRIPT =
+            "(function(){try{"
+            + "if(window.__aiproBlobDl)return;window.__aiproBlobDl=1;"
+            + "var recent={};"
+            + "function dup(k){var now=Date.now();"
+            + "if(recent[k]&&now-recent[k]<1500)return true;"
+            + "recent[k]=now;return false;}"
+            + "async function stream(url,name){"
+            + "var bridge=window.AiProDownloadBridge;if(!bridge)return false;"
+            + "if(dup(url+'|'+name))return true;"
+            + "var token='dl_'+Date.now()+'_'+Math.random().toString(36).slice(2);"
+            + "try{var res=await fetch(url);var blob=await res.blob();"
+            + "if(blob.size>67108864){bridge.fail(token,'文件超过 64MB 上限');return true;}"
+            + "bridge.begin(token,name||'',blob.type||'');"
+            + "var off=0;while(off<blob.size){"
+            + "var buf=await blob.slice(off,off+262144).arrayBuffer();"
+            + "var bytes=new Uint8Array(buf);var bin='';"
+            + "for(var i=0;i<bytes.length;i+=32768){"
+            + "bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+32768));}"
+            + "bridge.chunk(token,btoa(bin));off+=262144;}"
+            + "bridge.finish(token);"
+            + "}catch(e){try{bridge.fail(token,String(e&&e.message||e));}catch(_){}}"
+            + "return true;}"
+            + "function handle(a){try{"
+            + "if(!a||!a.href)return false;"
+            + "var url=a.href;var isBlob=url.indexOf('blob:')===0;"
+            + "var isData=url.indexOf('data:')===0;"
+            + "if(!isBlob&&!isData)return false;"
+            + "if(!a.hasAttribute('download')&&!isBlob)return false;"
+            + "stream(url,a.download||'');return true;"
+            + "}catch(e){return false;}}"
+            + "document.addEventListener('click',function(e){"
+            + "var a=e.target&&e.target.closest?e.target.closest('a'):null;"
+            + "if(a&&handle(a)){e.preventDefault();e.stopPropagation();}"
+            + "},true);"
+            + "var origClick=HTMLAnchorElement.prototype.click;"
+            + "HTMLAnchorElement.prototype.click=function(){"
+            + "if(handle(this))return;return origClick.apply(this,arguments);};"
+            + "}catch(e){}})();";
+
     private void handleDownload(Account account, String url,
                                 String userAgent, String contentDisposition,
                                 String mimeType) {
         try {
             if (url == null || !(url.startsWith("https://")
                     || url.startsWith("http://"))) {
-                toast("该下载链接无法直接下载（blob/data 链接请在页面内保存）");
+                toast("该下载链接无法直接下载（blob/data 请点页面内的下载按钮）");
                 return;
             }
-            String fileName = URLUtil.guessFileName(
-                    url, contentDisposition, mimeType);
-            fileName = new File(fileName == null ? "download" : fileName)
-                    .getName();
-            if (fileName.isEmpty() || fileName.equals(".")
-                    || fileName.equals("..")) fileName = "download";
+            String fileName = DownloadFiles.sanitizeFilename(
+                    URLUtil.guessFileName(
+                            url, contentDisposition, mimeType),
+                    mimeType);
             DownloadManager.Request req =
                     new DownloadManager.Request(Uri.parse(url));
             req.setMimeType(mimeType);
@@ -9595,6 +9802,8 @@ public class MainActivity extends Activity {
         // subscription response inside a popup still counts.
         popup.addJavascriptInterface(new ReplyBridge(account.id),
                 "AiProBridge");
+        popup.addJavascriptInterface(new DownloadBridge(),
+                "AiProDownloadBridge");
         try {
             if (QuotaHook.supports(account.platform)
                     && WebViewFeature.isFeatureSupported(
@@ -9614,6 +9823,7 @@ public class MainActivity extends Activity {
             public void onPageStarted(WebView v, String url, Bitmap favicon) {
                 super.onPageStarted(v, url, favicon);
                 injectDarkCss(v); // Hark/OAuth popup follows app dark too
+                v.evaluateJavascript(BLOB_DOWNLOAD_SCRIPT, null);
                 if (QuotaHook.supports(account.platform)) {
                     v.evaluateJavascript(QuotaHook.SCRIPT, null);
                 }

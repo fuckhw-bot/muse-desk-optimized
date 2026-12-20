@@ -12,6 +12,12 @@ import {
   type ExtractedDoc,
 } from '../lib/docExtract';
 import { groupRoundSummaryText, summarizeGroupRound } from '../lib/groupRound';
+import {
+  hasTransferFiles,
+  isHeicMimeOrName,
+  isUsableTransferFile,
+  normalizePastedFileName,
+} from '../lib/attachmentFiles';
 
 interface Props {
   open: boolean;
@@ -45,6 +51,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
   const [docs, setDocs] = useState<ExtractedDoc[]>([]);
   const [rowsExpanded, setRowsExpanded] = useState(true);
   const [docBusy, setDocBusy] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef(false);
   // Generation guard: cancel-then-restart must not let the old run's
@@ -121,30 +128,56 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
     return null;
   };
 
-  const attachDocs = async (files: FileList | null) => {
+  // File picker, paste and drag-drop all funnel here (upstream
+  // v0.9.5 composer paste/drop lesson). Clipboard files may be
+  // nameless/extension-less: normalize before classifying.
+  const attachDocs = async (files: FileList | File[] | null) => {
     if (!files?.length || docBusy) return;
     setDocBusy(true);
     setFeedback('');
     try {
       const added: ExtractedDoc[] = [];
-      for (const file of Array.from(files).slice(0, 10)) {
-        if (!isDocumentName(file.name, file.type)) {
-          setFeedback(`「${file.name}」不是支持的文档格式（docx/xlsx/pptx/ods/pdf/txt/md/csv/json/html 等）`);
+      const list = Array.from(files as ArrayLike<File>)
+        .filter(isUsableTransferFile).slice(0, 10);
+      for (let i = 0; i < list.length; i += 1) {
+        const file = list[i];
+        const name = normalizePastedFileName(file.name, file.type, i, Date.now());
+        if (isHeicMimeOrName(name, file.type)) {
+          setFeedback(`「${name}」是 HEIC 图片，群聊附件只提取文档文本；图片请在账号页面内发送`);
+          continue;
+        }
+        if (!isDocumentName(name, file.type)) {
+          setFeedback(`「${name}」不是支持的文档格式（docx/xlsx/pptx/ods/pdf/txt/md/csv/json/html 等）`);
           continue;
         }
         if (file.size > DOC_MAX_BYTES) {
-          setFeedback(`「${file.name}」超过 50MB，未添加`);
+          setFeedback(`「${name}」超过 50MB，未添加`);
           continue;
         }
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const text = await extractDocumentText(file.name, file.type, bytes);
-        added.push({ name: file.name, text });
+        const text = await extractDocumentText(name, file.type, bytes);
+        added.push({ name, text });
       }
       if (added.length) setDocs((prev) => [...prev, ...added].slice(0, 10));
     } finally {
       setDocBusy(false);
       if (fileRef.current) fileRef.current.value = '';
     }
+  };
+
+  const onComposerPaste = (e: React.ClipboardEvent) => {
+    if (running || !hasTransferFiles(e.clipboardData)) return;
+    const files = Array.from(e.clipboardData.files ?? []);
+    if (!files.length) return;
+    e.preventDefault();
+    void attachDocs(files);
+  };
+
+  const onComposerDrop = (e: React.DragEvent) => {
+    setDragOver(false);
+    if (running || !hasTransferFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    void attachDocs(Array.from(e.dataTransfer.files ?? []));
   };
 
   const run = async () => {
@@ -322,10 +355,19 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
               id="broadcast-prompt"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
+              onPaste={onComposerPaste}
+              onDragOver={(e) => {
+                if (hasTransferFiles(e.dataTransfer)) {
+                  e.preventDefault();
+                  setDragOver(true);
+                }
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={onComposerDrop}
               rows={3}
               disabled={running}
-              placeholder="例如：用一句话总结你对这个方案的看法…"
-              className="w-full px-3.5 py-3 rounded-xl bg-[var(--wf-well)] text-[14px] leading-relaxed text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text resize-y disabled:opacity-60"
+              placeholder="例如：用一句话总结你对这个方案的看法…（可粘贴或拖入附件文档）"
+              className={`w-full px-3.5 py-3 rounded-xl bg-[var(--wf-well)] text-[14px] leading-relaxed text-[var(--wf-ink)] placeholder:text-[var(--wf-tertiary)] outline-none select-text resize-y disabled:opacity-60 ${dragOver ? 'ring-2 ring-inset ring-[var(--wf-accent)]/60' : ''}`}
             />
             <div className="flex flex-wrap items-center gap-1.5 mt-2">
               <input

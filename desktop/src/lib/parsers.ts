@@ -258,6 +258,29 @@ function proxyUrl(scheme: string, host: string, port: string, user?: string, pas
   return `${normalizedScheme}://${auth}${host}:${portNum}`;
 }
 
+/**
+ * Subscription "info" placeholder nodes (upstream v0.9.5 lesson):
+ * providers inject fake nodes named 剩余流量/套餐到期/官网地址… pointing
+ * at loopback. They are not usable proxies — drop them silently
+ * instead of assigning a dead node to an account.
+ */
+const SUBSCRIPTION_INFO_PATTERNS = [
+  '剩余流量', '套餐到期', '距离下次重置', '过期时间', '官网地址',
+  '最新官网', '更新订阅', '永久域名', '流量重置', '联系客服',
+  '已用流量', 'expire:',
+];
+export function isSubscriptionInfoPlaceholder(
+  name: string, _server: string
+): boolean {
+  // Note: upstream also drops loopback servers, but AI Pro users
+  // legitimately paste a local Clash/sing-box proxy (127.0.0.1:7890)
+  // in the same list — only the info-name pattern is dropped here.
+  const label = (name ?? '').trim();
+  const lower = label.toLowerCase();
+  return SUBSCRIPTION_INFO_PATTERNS.some(
+    (p) => label.includes(p) || lower.includes(p));
+}
+
 function parseProxyLine(line: string): { proxy?: ParsedProxy; unsupported?: boolean } {
   const text = line.trim().replace(/^-\s*/, '');
   if (!text || text.startsWith('#')) return {};
@@ -278,6 +301,7 @@ function parseProxyLine(line: string): { proxy?: ParsedProxy; unsupported?: bool
       );
       if (!url) return {};
       const label = decodeURIComponent(u.hash.replace(/^#/, '')) || `${u.hostname}:${u.port}`;
+      if (isSubscriptionInfoPlaceholder(label, u.hostname)) return {};
       return { proxy: { url, label } };
     } catch {
       return {};
@@ -359,8 +383,9 @@ function parseClashYaml(text: string): ProxyParseResult | null {
       item.username || undefined,
       item.password || undefined
     );
-    if (url) result.proxies.push({ url, label: item.name || `${item.server}:${item.port}` });
-    else result.invalid += 1;
+    if (url && !isSubscriptionInfoPlaceholder(item.name ?? '', item.server ?? '')) {
+      result.proxies.push({ url, label: item.name || `${item.server}:${item.port}` });
+    } else if (!url) result.invalid += 1;
   }
   return result;
 }

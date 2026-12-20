@@ -82,3 +82,27 @@ platforms and localStorage survive, cutout applied only to local
 data-URL Muse avatars with a bounded cache). The animated APNG
 avatar capture, telemetry flush triggers and Tauri/Rust build
 profile changes from v0.9.4 were not adopted.
+
+The .maam gzip-v2 envelope compatibility (gzip-before-encrypt for
+large sync payloads, 128MB body cap, capped inflation), composer
+paste/drag-drop attachment handling with clipboard filename
+normalization, HEIC avatar acceptance, stepped-halving avatar
+downscale, Android blob/data download bridge with gallery routing
+for images, subscription info-placeholder node filtering and the
+auto-approve focus-before-click tweak are adapted from that
+project's v0.9.5 (sync_bundle.rs, src/main.ts composer/avatar
+handling, AccountWebActivity/AndroidDownloads blob download
+bridge, singbox_sidecar placeholder filter, webview_scripts
+auto-approve watcher), used under the Apache License 2.0 with
+attribution here; implementations are rewritten in TypeScript /
+Java and modified (64MB blob cap instead of 256MB, loopback
+proxies kept since local Clash nodes are legitimate here, HEIC
+decoded by the platform/browser with an explicit error instead of
+shelling out to system converters, group-chat HEIC images rejected
+with guidance since AI Pro group chat is text-extraction only).
+The v0.9.5 iOS download/photo-library work, social split-screen
+fullscreen modes, sing-box subscription conversion details, proxy
+pool failover, Windows WebView2 software-render recovery, OAuth
+callback activity changes and the Muse/Hark protocol approval
+reliability rework (no quota-protocol change; AI Pro has no Noise
+direct-chat layer) were not adopted.

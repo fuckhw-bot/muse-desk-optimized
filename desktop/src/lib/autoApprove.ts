@@ -130,6 +130,7 @@ window.__aiproScanAutoApprove=function(){
   var rec=attempts.get(btn)||{n:0,at:0};var now=Date.now();
   if(rec.n>=2||now-rec.at<4000)return false;
   attempts.set(btn,{n:rec.n+1,at:now});totalClicks++;
+  try{if(btn.focus)btn.focus({preventScroll:true});}catch(e){}
   btn.click();return true;
 };
 var timer=null;

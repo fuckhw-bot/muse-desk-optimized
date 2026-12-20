@@ -149,6 +149,7 @@ final class AutoApprove {
             + "  var rec=attempts.get(btn)||{n:0,at:0};var now=Date.now();\n"
             + "  if(rec.n>=2||now-rec.at<4000)return false;\n"
             + "  attempts.set(btn,{n:rec.n+1,at:now});totalClicks++;\n"
+            + "  try{if(btn.focus)btn.focus({preventScroll:true});}catch(e){}\n"
             + "  btn.click();return true;\n"
             + "};\n"
             + "var timer=null;\n"

@@ -180,6 +180,15 @@ test('maam encrypt/decrypt roundtrip and wrong passphrase', async () => {
   await assert.rejects(decryptMaamBundle(env, 'abc'), /至少需要 4/);
 });
 
+test('maam gzip v2 envelope decrypts (upstream v0.9.5)', async () => {
+  const env = await encryptMaamBundle(fixturePayload(), 'correct horse', true);
+  assert.equal(JSON.parse(env).version, 2);
+  const dec = await decryptMaamBundle(env, 'correct horse');
+  assert.equal(dec.accounts.length, 4);
+  assert.equal(dec.groupChats[0].name, '讨论组');
+  await assert.rejects(decryptMaamBundle(env, 'wrong999'), /口令错误/);
+});
+
 test('maam mapping: accounts, proxy, cookies, groups, notes, prompts', () => {
   const mapped = mapMaamPayload(fixturePayload(), 1700000100000);
   assert.equal(mapped.accounts.length, 3);

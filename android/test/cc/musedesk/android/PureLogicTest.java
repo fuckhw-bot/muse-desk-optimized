@@ -1541,6 +1541,46 @@ public class PureLogicTest {
                 "a=1; Domain=.Muse.AI; Path=/"), "muse.ai");
 
         if (failures > 0) { System.out.println(failures + " FAILURES"); System.exit(1); }
+
+        // ---- v0.9.5 sync: maam gzip v2 + DownloadFiles ----
+        try {
+            String[] genv = MaamImport.encryptForFixture(
+                    "{\"accounts\":[{\"providerId\":\"muse\"}]}",
+                    "correct horse", true);
+            check("maam gzip v2 decrypts",
+                    MaamImport.decrypt(genv[0], genv[1], genv[2],
+                            120_000, "correct horse"),
+                    "{\"accounts\":[{\"providerId\":\"muse\"}]}");
+        } catch (Exception e) {
+            check("maam gzip v2 decrypts", "threw " + e, "ok");
+        }
+        check("download sanitize strips path",
+                DownloadFiles.sanitizeFilename("../../etc/passwd", ""),
+                "passwd.bin");
+        check("download sanitize keeps name",
+                DownloadFiles.sanitizeFilename("报告.pdf", "application/pdf"),
+                "报告.pdf");
+        check("download sanitize fallback",
+                DownloadFiles.sanitizeFilename("", "image/png"),
+                "download.png");
+        check("download sanitize control chars",
+                DownloadFiles.sanitizeFilename("a/b:c*.png", "image/png"),
+                "b_c_.png");
+        check("gallery image mime",
+                DownloadFiles.isGalleryImageMime("image/jpeg"), true);
+        check("gallery excludes svg",
+                DownloadFiles.isGalleryImageMime("image/svg+xml"), false);
+        check("gallery excludes pdf",
+                DownloadFiles.isGalleryImageMime("application/pdf"), false);
+        check("heic by mime", DownloadFiles.isHeic("a.jpg", "image/heic"), true);
+        check("heic by name", DownloadFiles.isHeic("IMG.HEIC", ""), true);
+        check("not heic", DownloadFiles.isHeic("a.jpg", "image/jpeg"), false);
+        check("stepped sizes",
+                DownloadFiles.steppedSizes(4000, 256).toString(),
+                "[2000, 1000, 500, 256]");
+        check("stepped sizes small",
+                DownloadFiles.steppedSizes(100, 256).toString(), "[256]");
+
         System.out.println("ALL PASS");
     }
 }

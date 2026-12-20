@@ -21,7 +21,7 @@ import javax.crypto.spec.SecretKeySpec;
  *
  * `.maam` encrypted backup format (upstream src-tauri/src/sync_bundle.rs,
  * researched 2026-12; format reimplemented here, no upstream code copied):
- * JSON envelope {magic:"MAAM_SYNC", version:1, kdf:"pbkdf2-sha256",
+ * JSON envelope {magic:"MAAM_SYNC", version:1|2, kdf:"pbkdf2-sha256",
  * iterations:120000, cipher:"aes-256-gcm", saltB64(16B), nonceB64(12B),
  * ciphertextB64(AES-256-GCM ciphertext‖16B tag), ...}; key =
  * PBKDF2-HMAC-SHA256(trimmed passphrase, salt, iterations, 32B); plaintext
@@ -37,7 +37,10 @@ final class MaamImport {
     private MaamImport() { }
 
     static final String MAGIC = "MAAM_SYNC";
-    static final int MAX_TEXT_CHARS = 16 * 1024 * 1024;
+    // Upstream v0.9.5: 128MB sync body cap, large payloads gzipped
+    // inside the envelope (version 2). Mirror both caps.
+    static final int MAX_TEXT_CHARS = 128 * 1024 * 1024;
+    static final int MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
 
     /** Upstream passphrase rule: trimmed, at least 4 chars, <= 256 bytes. */
     static String validatePassphrase(String raw) {
@@ -82,12 +85,55 @@ final class MaamImport {
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
                     new GCMParameterSpec(128, nonce));
-            return new String(c.doFinal(data), StandardCharsets.UTF_8);
+            byte[] plain = c.doFinal(data);
+            // v0.9.5 gzip payload (envelope version 2): detect by
+            // magic, inflate with a hard cap (zip-bomb guard).
+            if (plain.length >= 2
+                    && (plain[0] & 0xff) == 0x1f
+                    && (plain[1] & 0xff) == 0x8b) {
+                plain = gunzipCapped(plain);
+            }
+            return new String(plain, StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
             throw new IllegalArgumentException("叠号同步口令错误或备份文件已损坏");
         }
+    }
+
+    /** Inflate gzip with a hard output cap; throws on overflow. */
+    static byte[] gunzipCapped(byte[] gz) {
+        try (java.util.zip.GZIPInputStream in =
+                     new java.util.zip.GZIPInputStream(
+                             new java.io.ByteArrayInputStream(gz));
+             java.io.ByteArrayOutputStream out =
+                     new java.io.ByteArrayOutputStream()) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (out.size() + n > MAX_DECOMPRESSED_BYTES) {
+                    throw new IllegalArgumentException(
+                            "叠号备份解压后体积过大");
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("叠号备份解压失败");
+        }
+    }
+
+    /** Gzip bytes (test fixtures / future export parity). */
+    static byte[] gzip(byte[] raw) throws Exception {
+        java.io.ByteArrayOutputStream out =
+                new java.io.ByteArrayOutputStream();
+        try (java.util.zip.GZIPOutputStream gz =
+                     new java.util.zip.GZIPOutputStream(out)) {
+            gz.write(raw);
+        }
+        return out.toByteArray();
     }
 
     /**
@@ -97,6 +143,12 @@ final class MaamImport {
      * upstream format and round-trip against decrypt().
      */
     static String[] encryptForFixture(String payloadJson, String passphrase)
+            throws Exception {
+        return encryptForFixture(payloadJson, passphrase, false);
+    }
+
+    static String[] encryptForFixture(String payloadJson, String passphrase,
+                                      boolean gzip)
             throws Exception {
         String pass = validatePassphrase(passphrase);
         byte[] salt = new byte[16];
@@ -108,7 +160,9 @@ final class MaamImport {
         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
         c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"),
                 new GCMParameterSpec(128, nonce));
-        byte[] data = c.doFinal(payloadJson.getBytes(StandardCharsets.UTF_8));
+        byte[] plain = payloadJson.getBytes(StandardCharsets.UTF_8);
+        if (gzip) plain = gzip(plain);
+        byte[] data = c.doFinal(plain);
         return new String[]{
                 Base64.getEncoder().encodeToString(salt),
                 Base64.getEncoder().encodeToString(nonce),
@@ -494,7 +548,7 @@ final class MaamImport {
             throw new IllegalArgumentException("叠号备份内容不能为空");
         }
         if (trimmed.length() > MAX_TEXT_CHARS) {
-            throw new IllegalArgumentException("叠号备份文件过大（超过 16MB）");
+            throw new IllegalArgumentException("叠号备份文件过大（超过 128MB）");
         }
         Map<String, Object> unwrapped =
                 unwrapValue(tryParseJson(trimmed), 0);
@@ -507,7 +561,9 @@ final class MaamImport {
         if (isEnvelopeMap(unwrapped)) {
             Object version = unwrapped.get("version");
             if (version != null && !"1".equals(String.valueOf(version))
-                    && !"1.0".equals(String.valueOf(version))) {
+                    && !"1.0".equals(String.valueOf(version))
+                    && !"2".equals(String.valueOf(version))
+                    && !"2.0".equals(String.valueOf(version))) {
                 throw new IllegalArgumentException("不支持的叠号备份版本");
             }
             String cipher = String.valueOf(

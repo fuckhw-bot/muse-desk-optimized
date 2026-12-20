@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import {
   cookieDomainAllowed,
   parseProxyList,
@@ -20,7 +21,7 @@ import {
  *
  * `.maam` encrypted backup format (upstream src-tauri/src/sync_bundle.rs,
  * researched 2026-12; format reimplemented here, no upstream code copied):
- *   JSON envelope { magic:"MAAM_SYNC", version:1, kdf:"pbkdf2-sha256",
+ *   JSON envelope { magic:"MAAM_SYNC", version:1|2, kdf:"pbkdf2-sha256",
  *     iterations:120000, cipher:"aes-256-gcm", saltB64(16B), nonceB64(12B),
  *     ciphertextB64(AES-256-GCM ciphertext‖16B tag), createdAtMs,
  *     sourcePlatform, accountCount }
@@ -42,7 +43,10 @@ import {
  */
 
 export const MAAM_MAGIC = 'MAAM_SYNC';
-const MAX_TEXT_BYTES = 16 * 1024 * 1024;
+// Upstream v0.9.5 raised the sync body cap to 128MB and gzips large
+// payloads inside the envelope (version 2); mirror both caps.
+const MAX_TEXT_BYTES = 128 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
 const MAX_ACCOUNTS = 500;
 const MAX_COOKIES_PER_ACCOUNT = 400;
 const MAX_NOTES = 1000;
@@ -387,7 +391,7 @@ export async function decryptMaamBundle(
   const trimmed = (text ?? '').trim();
   if (!trimmed) throw new Error('备份内容不能为空');
   if (Buffer.byteLength(trimmed, 'utf-8') > MAX_TEXT_BYTES) {
-    throw new Error('备份文件过大（超过 16MB）');
+    throw new Error('备份文件过大（超过 128MB）');
   }
   const env = findMaamEnvelope(trimmed);
   if (!env) {
@@ -398,7 +402,8 @@ export async function decryptMaamBundle(
   }
   const pass = validatePassphrase(passphrase);
   const version = env.version;
-  if (version !== undefined && version !== 1 && version !== '1') {
+  if (version !== undefined && version !== 1 && version !== '1'
+    && version !== 2 && version !== '2') {
     throw new Error('不支持的备份版本');
   }
   if ((env.cipher !== undefined && algoName(env.cipher) !== 'aes256gcm')
@@ -425,14 +430,29 @@ export async function decryptMaamBundle(
   const key = await pbkdf2Async(pass, salt, iterations);
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
   decipher.setAuthTag(raw.subarray(raw.length - 16));
-  let plain: string;
+  let plainBytes: Buffer;
   try {
-    plain = Buffer.concat([
+    plainBytes = Buffer.concat([
       decipher.update(raw.subarray(0, raw.length - 16)),
       decipher.final(),
-    ]).toString('utf-8');
+    ]);
   } catch {
     throw new Error('原同步口令错误或备份文件已损坏');
+  }
+  // v0.9.5: payloads over 8MB are gzipped before encryption (envelope
+  // version 2). Detect by gzip magic regardless of version field, cap
+  // the inflated size so a crafted bundle cannot zip-bomb the importer.
+  let plain: string;
+  if (plainBytes.length >= 2 && plainBytes[0] === 0x1f && plainBytes[1] === 0x8b) {
+    try {
+      plain = zlib.gunzipSync(plainBytes, {
+        maxOutputLength: MAX_DECOMPRESSED_BYTES,
+      }).toString('utf-8');
+    } catch {
+      throw new Error('备份解压失败或解压后体积过大');
+    }
+  } else {
+    plain = plainBytes.toString('utf-8');
   }
   const payload = unwrapMaamValue(parseTextToValue(plain));
   if (!payload || isMaamEnvelopeObj(payload)) {
@@ -447,7 +467,7 @@ export async function decryptMaamBundle(
  * upstream format (and round-trip against decryptMaamBundle).
  */
 export async function encryptMaamBundle(
-  payload: Obj, passphrase: string
+  payload: Obj, passphrase: string, gzip = false
 ): Promise<string> {
   const pass = validatePassphrase(passphrase);
   const salt = crypto.randomBytes(16);
@@ -455,14 +475,17 @@ export async function encryptMaamBundle(
   const iterations = 120_000;
   const key = await pbkdf2Async(pass, salt, iterations);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+  const plain = gzip
+    ? zlib.gzipSync(JSON.stringify(payload))
+    : Buffer.from(JSON.stringify(payload), 'utf-8');
   const data = Buffer.concat([
-    cipher.update(JSON.stringify(payload), 'utf-8'),
+    cipher.update(plain),
     cipher.final(),
     cipher.getAuthTag(),
   ]);
   return JSON.stringify({
     magic: MAAM_MAGIC,
-    version: 1,
+    version: gzip ? 2 : 1,
     kdf: 'pbkdf2-sha256',
     iterations,
     cipher: 'aes-256-gcm',
@@ -479,7 +502,7 @@ export async function encryptMaamBundle(
 export function parseMaamPlain(text: string): Obj {
   const trimmed = (text ?? '').trim();
   if (Buffer.byteLength(trimmed, 'utf-8') > MAX_TEXT_BYTES) {
-    throw new Error('导出文件过大（超过 16MB）');
+    throw new Error('导出文件过大（超过 128MB）');
   }
   if (isMaamEnvelope(trimmed)) {
     throw new Error(

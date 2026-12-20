@@ -19,6 +19,8 @@ import type { AccentColorKey, Account, AccountDraft, AccountPlatform, ProxyTestR
 import { DefaultMuseAvatar } from './DefaultMuseAvatar';
 import { PlatformIcon } from './PlatformIcon';
 import { useModalA11y } from '../lib/useModalA11y';
+import { isHeicMimeOrName } from '../lib/attachmentFiles';
+import { steppedDownscaleSizes } from '../lib/avatarCutout';
 import { COMMON_TIMEZONES, parseAccountTimezone } from '../lib/timezone';
 import { normalizeProxyRules } from '../lib/proxyRules';
 
@@ -41,31 +43,56 @@ interface AccountModalProps {
   focusCookie?: boolean;
 }
 
+const AVATAR_MAX_BYTES = 20 * 1024 * 1024;
+
 function resizeImageFileToDataUrl(file: File): Promise<string> {
+  // HEIC/HEIF (iPhone photos, upstream v0.9.5): accepted and decoded
+  // by the browser where the platform supports it (macOS), then
+  // re-encoded JPEG; unsupported platforms get a clear error instead
+  // of a silent failure. Stepped halving downscale keeps it sharp.
+  if (file.size > AVATAR_MAX_BYTES) {
+    return Promise.reject(new Error('图片超过 20MB'));
+  }
+  const heic = isHeicMimeOrName(file.name, file.type);
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('读取图片失败'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('无法解析图片'));
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = 96;
-        canvas.height = 96;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas 不可用'));
-          return;
-        }
-        const scale = Math.max(96 / img.width, 96 / img.height);
-        const w = img.width * scale;
-        const h = img.height * scale;
-        ctx.drawImage(img, (96 - w) / 2, (96 - h) / 2, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.88));
-      };
-      img.src = String(reader.result);
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error(heic
+        ? '此设备无法解码 HEIC 图片，请先转成 JPG/PNG 再上传'
+        : '无法解析图片'));
     };
-    reader.readAsDataURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      try {
+        const side = Math.min(img.naturalWidth, img.naturalHeight);
+        if (!side) throw new Error('无法解析图片');
+        let src: CanvasImageSource = img;
+        let sx = (img.naturalWidth - side) / 2;
+        let sy = (img.naturalHeight - side) / 2;
+        let srcSide = side;
+        let canvas: HTMLCanvasElement | null = null;
+        for (const stepSize of steppedDownscaleSizes(side, 96)) {
+          canvas = document.createElement('canvas');
+          canvas.width = stepSize;
+          canvas.height = stepSize;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Canvas 不可用');
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(src, sx, sy, srcSide, srcSide, 0, 0, stepSize, stepSize);
+          src = canvas; sx = 0; sy = 0; srcSide = stepSize;
+        }
+        if (!canvas) throw new Error('Canvas 不可用');
+        const webp = canvas.toDataURL('image/webp', 0.92);
+        resolve(webp.startsWith('data:image/webp')
+          ? webp : canvas.toDataURL('image/jpeg', 0.9));
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('无法解析图片'));
+      }
+    };
+    img.src = url;
   });
 }
 
@@ -168,16 +195,19 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024 || !file.type.startsWith('image/')) {
-      setFormError('头像图片需为 5MB 以内的图片文件');
+    if (file.size > AVATAR_MAX_BYTES
+      || (!file.type.startsWith('image/')
+        && !isHeicMimeOrName(file.name, file.type))) {
+      setFormError('头像图片需为 20MB 以内的图片文件');
       return;
     }
     try {
       const dataUrl = await resizeImageFileToDataUrl(file);
       setAvatarUrl(dataUrl);
       setCustomAvatar(true);
-    } catch {
-      setFormError('头像图片读取失败，请换一张 PNG/JPG 图片');
+    } catch (err) {
+      setFormError(err instanceof Error
+        ? err.message : '头像图片读取失败，请换一张 PNG/JPG 图片');
     }
   };
 
@@ -404,7 +434,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               <input
                 ref={avatarInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
+                accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,.heic,.heif"
                 onChange={(e) => void handleAvatarUpload(e)}
                 className="hidden"
               />
