@@ -364,7 +364,7 @@ final class UpdateManager {
                     .getPackageInfo(activity.getPackageName(), 0);
             if (info.versionName != null) return normalizeVersion(info.versionName);
         } catch (Exception ignored) { }
-        return "2.5.3";
+        return "2.5.4";
     }
 
     private void openPage(String url) {

@@ -242,7 +242,7 @@ export interface ProxyParseResult {
   invalid: number;
 }
 
-const SUPPORTED_PROXY_SCHEMES = new Set(['http', 'https', 'socks5', 'socks', 'socks4']);
+const SUPPORTED_PROXY_SCHEMES = new Set(['http', 'https', 'socks5', 'socks5h', 'socks', 'socks4']);
 const UNSUPPORTED_PROXY_SCHEMES = new Set([
   'vmess', 'vless', 'trojan', 'ss', 'ssr', 'hysteria', 'hysteria2', 'hy2',
   'tuic', 'wireguard', 'wg', 'snell', 'anytls',

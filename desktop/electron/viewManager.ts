@@ -20,6 +20,7 @@ import {
   resolveAccountFingerprint,
 } from '../src/types';
 import { normalizeAccountUrl } from '../src/lib/urlNormalize.ts';
+import { looksLikeFileDownload } from '../src/lib/downloadUrl.ts';
 import type {
   AcceleratorCommand,
   Account,
@@ -1892,6 +1893,15 @@ export class ViewManager {
     wc.setWindowOpenHandler(({ url, features }) => {
       if (url.startsWith('mailto:') || url.startsWith('tel:')) {
         void shell.openExternal(url);
+        return { action: 'deny' };
+      }
+      // File links opened via window.open would otherwise spawn a
+      // blank popup window that never renders. Route them through
+      // this webContents' own download path instead: same session
+      // (cookies/proxy), and the existing will-download/DownloadBar
+      // flow reports progress.
+      if (looksLikeFileDownload(url)) {
+        wc.downloadURL(url);
         return { action: 'deny' };
       }
       // Only web popups (plus about:blank, which OAuth/verification

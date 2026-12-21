@@ -17,6 +17,9 @@ final class DownloadFiles {
      *  64MB keeps a hostile page from filling the phone). */
     static final long MAX_BLOB_BYTES = 64L * 1024 * 1024;
     static final int MAX_FILENAME_CHARS = 120;
+    /** UTF-8 byte cap too: 120 CJK chars would be 360 bytes,
+     *  over many filesystems' 255-byte component limit. */
+    static final int MAX_FILENAME_BYTES = 200;
 
     static String cleanMime(String mime) {
         String m = mime == null ? "" : mime.trim().toLowerCase(Locale.ROOT);
@@ -45,11 +48,13 @@ final class DownloadFiles {
     static String extensionForMime(String mime) {
         switch (cleanMime(mime)) {
             case "image/png": return "png";
-            case "image/jpeg": return "jpg";
+            case "image/jpeg":
+            case "image/jpg": return "jpg";
             case "image/webp": return "webp";
             case "image/gif": return "gif";
             case "image/heic": return "heic";
             case "image/heif": return "heif";
+            case "image/bmp": return "bmp";
             case "application/pdf": return "pdf";
             case "text/plain": return "txt";
             case "application/json": return "json";
@@ -59,39 +64,291 @@ final class DownloadFiles {
     }
 
     /**
+     * Canonical MIME for a download: a declared type wins
+     * (image/jpg folded to image/jpeg), but an absent or generic
+     * octet-stream declaration is re-derived from the filename
+     * extension — blob types and signed-URL responses often carry
+     * octet-stream for what is plainly a PNG, which would route
+     * the image out of the gallery and confuse other apps.
+     */
+    static String normalizeMime(String filename, String mime) {
+        String m = cleanMime(mime);
+        if (m.equals("image/jpg")) return "image/jpeg";
+        if (!m.isEmpty() && !m.equals("application/octet-stream")) {
+            return m;
+        }
+        String name = filename == null ? "" : filename.trim();
+        int dot = name.lastIndexOf('.');
+        if (dot >= 0 && dot < name.length() - 1) {
+            switch (name.substring(dot + 1)
+                    .toLowerCase(Locale.ROOT)) {
+                case "png": return "image/png";
+                case "jpg":
+                case "jpeg": return "image/jpeg";
+                case "webp": return "image/webp";
+                case "gif": return "image/gif";
+                case "heic": return "image/heic";
+                case "heif": return "image/heif";
+                case "bmp": return "image/bmp";
+                case "pdf": return "application/pdf";
+                case "zip": return "application/zip";
+                case "txt": return "text/plain";
+                case "json": return "application/json";
+                default: break;
+            }
+        }
+        return "application/octet-stream";
+    }
+
+    /**
+     * Filename hinted by a signed URL's query, or null. Only the
+     * filename / download_name parameters and an embedded
+     * (response-)content-disposition value are trusted — the path
+     * of a signed URL is usually an opaque id. Percent-decoding
+     * happens exactly once; a stray '%' is kept verbatim.
+     */
+    static String filenameFromUrlQuery(String url) {
+        if (url == null) return null;
+        int q = url.indexOf('?');
+        if (q < 0 || q == url.length() - 1) return null;
+        String query = url.substring(q + 1);
+        int hash = query.indexOf('#');
+        if (hash >= 0) query = query.substring(0, hash);
+        String direct = null;
+        String alternate = null;
+        String disposition = null;
+        for (String pair : query.split("&", -1)) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String key = percentDecodeOnce(pair.substring(0, eq))
+                    .trim().toLowerCase(Locale.ROOT);
+            String value = percentDecodeOnce(pair.substring(eq + 1));
+            if (value.trim().isEmpty()) continue;
+            switch (key) {
+                case "filename":
+                    if (direct == null) direct = value;
+                    break;
+                case "download_name":
+                    if (alternate == null) alternate = value;
+                    break;
+                case "response-content-disposition":
+                case "content-disposition":
+                    if (disposition == null) {
+                        disposition = filenameFromDisposition(value);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        if (direct != null) return direct;
+        if (alternate != null) return alternate;
+        return disposition;
+    }
+
+    /** filename*= (RFC 5987) preferred over filename= in a
+     *  disposition value that is already percent-decoded once. */
+    private static String filenameFromDisposition(String value) {
+        String lower = value.toLowerCase(Locale.ROOT);
+        int star = dispositionParamAt(lower, "filename*=");
+        if (star >= 0) {
+            String raw = dispositionValue(value, star + 10);
+            // charset'lang'actual-name
+            int firstQuote = raw.indexOf('\'');
+            if (firstQuote >= 0) {
+                int secondQuote = raw.indexOf('\'', firstQuote + 1);
+                if (secondQuote >= 0) {
+                    raw = raw.substring(secondQuote + 1);
+                }
+            }
+            return raw.trim().isEmpty() ? null : raw.trim();
+        }
+        int plain = dispositionParamAt(lower, "filename=");
+        if (plain >= 0) {
+            String raw = dispositionValue(value, plain + 9).trim();
+            return raw.isEmpty() ? null : raw;
+        }
+        return null;
+    }
+
+    /** Index of a disposition parameter at a parameter boundary
+     *  (start, ';' or whitespace), so xfilename= never matches. */
+    private static int dispositionParamAt(String lower, String param) {
+        int from = 0;
+        while (true) {
+            int at = lower.indexOf(param, from);
+            if (at < 0) return -1;
+            if (at == 0 || lower.charAt(at - 1) == ';'
+                    || Character.isWhitespace(lower.charAt(at - 1))) {
+                return at;
+            }
+            from = at + 1;
+        }
+    }
+
+    private static String dispositionValue(String value, int start) {
+        if (start >= value.length()) return "";
+        if (value.charAt(start) == '"') {
+            int close = value.indexOf('"', start + 1);
+            return close >= 0 ? value.substring(start + 1, close)
+                    : value.substring(start + 1);
+        }
+        int semi = value.indexOf(';', start);
+        return semi >= 0 ? value.substring(start, semi)
+                : value.substring(start);
+    }
+
+    /** One round of %XX decoding as UTF-8; malformed '%' kept. */
+    private static String percentDecodeOnce(String s) {
+        java.io.ByteArrayOutputStream bytes =
+                new java.io.ByteArrayOutputStream(s.length());
+        int i = 0;
+        while (i < s.length()) {
+            char c = s.charAt(i);
+            if (c == '%' && i + 2 < s.length()
+                    && hexValue(s.charAt(i + 1)) >= 0
+                    && hexValue(s.charAt(i + 2)) >= 0) {
+                bytes.write(hexValue(s.charAt(i + 1)) * 16
+                        + hexValue(s.charAt(i + 2)));
+                i += 3;
+            } else {
+                int cp = s.codePointAt(i);
+                byte[] encoded = new String(Character.toChars(cp))
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                bytes.write(encoded, 0, encoded.length);
+                i += Character.charCount(cp);
+            }
+        }
+        return new String(bytes.toByteArray(),
+                java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private static int hexValue(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    }
+
+    /**
      * Safe display filename: strip directories/control chars and
-     * path separators, cap length keeping the extension, fall back
-     * to download.<ext> from the MIME type.
+     * path separators, cap at 120 code points and 200 UTF-8 bytes
+     * keeping a short extension, fall back to download.<ext> from
+     * the MIME type. Truncation walks code points so a surrogate
+     * pair (emoji) is never split; trailing dots/spaces on the
+     * stem and Windows reserved device names are neutralized so
+     * the name also survives a later copy to a Windows machine.
      */
     static String sanitizeFilename(String hint, String mime) {
         String name = hint == null ? "" : hint.trim();
         int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
         if (slash >= 0) name = name.substring(slash + 1);
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < name.length(); i++) {
-            char c = name.charAt(i);
-            if (c < 0x20 || c == 0x7f || "/\\:*?\"<>|".indexOf(c) >= 0) {
+        for (int i = 0; i < name.length();) {
+            int cp = name.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp < 0x20 || cp == 0x7f
+                    || (cp >= 0xd800 && cp <= 0xdfff)
+                    || "/\\:*?\"<>|".indexOf(cp) >= 0) {
                 sb.append('_');
             } else {
-                sb.append(c);
+                sb.appendCodePoint(cp);
             }
         }
         name = sb.toString().trim();
-        while (name.startsWith(".")) name = name.substring(1);
-        if (name.isEmpty() || name.equals(".") || name.equals("..")) {
+        while (name.startsWith(".")) name = name.substring(1).trim();
+        if (name.isEmpty()) {
             return "download." + extensionForMime(mime);
         }
-        if (!name.contains(".")) {
-            name = name + "." + extensionForMime(mime);
+        int dot = name.lastIndexOf('.');
+        String stem = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        if (ext.length() < 2) { // no extension, or a bare trailing dot
+            stem = trimTrailingDotsAndSpaces(name);
+            ext = "";
+        } else {
+            stem = trimTrailingDotsAndSpaces(stem);
         }
-        if (name.length() > MAX_FILENAME_CHARS) {
-            int dot = name.lastIndexOf('.');
-            String ext = dot > 0 ? name.substring(dot) : "";
-            if (ext.length() > 16) ext = "";
-            name = name.substring(0, MAX_FILENAME_CHARS - ext.length())
-                    + ext;
+        if (stem.isEmpty()) {
+            return "download." + (ext.length() >= 2 && ext.length() <= 16
+                    ? ext.substring(1) : extensionForMime(mime));
         }
-        return name;
+        if (ext.isEmpty()) ext = "." + extensionForMime(mime);
+        // A long "extension" is really part of the name: it is
+        // truncated with the stem instead of being preserved.
+        String keptExt = ext.length() <= 16 ? ext : "";
+        String body = keptExt.isEmpty() ? stem + ext : stem;
+        // Prefix before truncating so the '_' stays in budget.
+        if (isWindowsReserved(body)) body = "_" + body;
+        body = truncate(body,
+                MAX_FILENAME_CHARS - keptExt.codePointCount(
+                        0, keptExt.length()),
+                MAX_FILENAME_BYTES - utf8Length(keptExt));
+        body = trimTrailingDotsAndSpaces(body);
+        if (body.isEmpty()) {
+            return "download." + (keptExt.length() >= 2
+                    ? keptExt.substring(1) : extensionForMime(mime));
+        }
+        return body + keptExt;
+    }
+
+    private static String trimTrailingDotsAndSpaces(String s) {
+        int end = s.length();
+        while (end > 0 && (s.charAt(end - 1) == '.'
+                || s.charAt(end - 1) == ' ')) {
+            end--;
+        }
+        return s.substring(0, end);
+    }
+
+    /** CON/PRN/AUX/NUL/COM1-9/LPT1-9 as the segment before the
+     *  first dot (Windows reserves CON.txt and CON.tar.gz alike). */
+    private static boolean isWindowsReserved(String body) {
+        int dot = body.indexOf('.');
+        String head = trimTrailingDotsAndSpaces(
+                dot >= 0 ? body.substring(0, dot) : body)
+                .toUpperCase(Locale.ROOT);
+        switch (head) {
+            case "CON": case "PRN": case "AUX": case "NUL":
+                return true;
+            default:
+                return head.length() == 4
+                        && (head.startsWith("COM")
+                                || head.startsWith("LPT"))
+                        && head.charAt(3) >= '1'
+                        && head.charAt(3) <= '9';
+        }
+    }
+
+    /** Longest prefix within both budgets, by code point. */
+    private static String truncate(String s, int maxCodePoints,
+                                   int maxBytes) {
+        StringBuilder out = new StringBuilder();
+        int points = 0;
+        int bytes = 0;
+        for (int i = 0; i < s.length();) {
+            int cp = s.codePointAt(i);
+            int width = cp < 0x80 ? 1 : cp < 0x800 ? 2
+                    : cp < 0x10000 ? 3 : 4;
+            if (points + 1 > maxCodePoints
+                    || bytes + width > maxBytes) break;
+            out.appendCodePoint(cp);
+            points++;
+            bytes += width;
+            i += Character.charCount(cp);
+        }
+        return out.toString();
+    }
+
+    private static int utf8Length(String s) {
+        int bytes = 0;
+        for (int i = 0; i < s.length();) {
+            int cp = s.codePointAt(i);
+            bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2
+                    : cp < 0x10000 ? 3 : 4;
+            i += Character.charCount(cp);
+        }
+        return bytes;
     }
 
     /** Stepped halving sizes from side down to target (inclusive). */

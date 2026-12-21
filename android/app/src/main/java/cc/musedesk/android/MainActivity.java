@@ -161,7 +161,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.5.3";
+    private static final String APP_VERSION = "2.5.4";
 
     static final class Account {
         String id;
@@ -9508,10 +9508,9 @@ public class MainActivity extends Activity {
                     if (!dir.exists()) dir.mkdirs();
                     BlobDownload d = new BlobDownload();
                     d.name = DownloadFiles.sanitizeFilename(name, mime);
-                    d.mime = DownloadFiles.cleanMime(mime);
-                    if (d.mime.isEmpty()) {
-                        d.mime = "application/octet-stream";
-                    }
+                    // Absent/octet-stream blob types re-derive from
+                    // the extension so images still reach the gallery.
+                    d.mime = DownloadFiles.normalizeMime(d.name, mime);
                     d.file = java.io.File.createTempFile(
                             "dl-", ".part", dir);
                     blobDownloads.put(token, d);
@@ -9687,13 +9686,23 @@ public class MainActivity extends Activity {
                 toast("该下载链接无法直接下载（blob/data 请点页面内的下载按钮）");
                 return;
             }
+            String guessed = URLUtil.guessFileName(
+                    url, contentDisposition, mimeType);
+            // Signed URLs often hide the real name in the query
+            // while guessFileName falls back to downloadfile.*.
+            if (guessed == null || !guessed.contains(".")
+                    || guessed.toLowerCase(java.util.Locale.ROOT)
+                            .startsWith("downloadfile")) {
+                String fromQuery =
+                        DownloadFiles.filenameFromUrlQuery(url);
+                if (fromQuery != null) guessed = fromQuery;
+            }
             String fileName = DownloadFiles.sanitizeFilename(
-                    URLUtil.guessFileName(
-                            url, contentDisposition, mimeType),
-                    mimeType);
+                    guessed, mimeType);
             DownloadManager.Request req =
                     new DownloadManager.Request(Uri.parse(url));
-            req.setMimeType(mimeType);
+            req.setMimeType(
+                    DownloadFiles.normalizeMime(fileName, mimeType));
             if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
             String cookies = cookieManagerFor(account).getCookie(url);
             if (cookies != null) req.addRequestHeader("Cookie", cookies);

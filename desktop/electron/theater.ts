@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron';
+import { stripWidgetPlaceholders } from '../src/lib/groupRound.ts';
 
 function buildExtractLastReplyScript(maxLength: number): string {
   return `(() => {
@@ -362,7 +363,10 @@ export async function extractLastAssistantReply(
     const res = (await wc.executeJavaScript(buildExtractLastReplyScript(maxLength), true)) as
       | string
       | null;
-    return res && res.trim() ? res.trim() : null;
+    // Strip internal widget placeholders so they never leak into
+    // group-chat results / notes as raw [[hatch_widget:...]] text.
+    const cleaned = res ? stripWidgetPlaceholders(res) : '';
+    return cleaned ? cleaned : null;
   } catch {
     return null;
   }

@@ -14,6 +14,7 @@ import {
   powerSaveBlocker,
   safeStorage,
   screen,
+  session,
   shell,
 } from 'electron';
 import fs from 'node:fs';
@@ -38,6 +39,10 @@ import {
   verifyPin,
 } from './privacy';
 import { testProxy } from './proxyTest';
+import {
+  setPreProxyResolver,
+  type PreProxyEndpoint,
+} from './proxyBridge';
 import {
   decryptConfigJsonAsync,
   decryptSyncJsonAsync,
@@ -2182,6 +2187,57 @@ function registerIpcHandlers(): void {
   ipcMain.on('window:close', () => mainWindow?.close());
 }
 
+// System pre-proxy for public SOCKS5 upstreams: ask Chromium
+// (which honours the OS proxy / PAC) how it would reach the
+// upstream host, and let the local bridge chain through that
+// endpoint. Cached per host for 30s — resolveProxy is not free
+// and account sessions dial the same nodes repeatedly.
+const preProxyCache = new Map<
+  string, { atMs: number; value: PreProxyEndpoint | null }
+>();
+
+function registerSystemPreProxyResolver(): void {
+  setPreProxyResolver(async (upstream) => {
+    const hostKey = upstream.host.toLowerCase();
+    const cached = preProxyCache.get(hostKey);
+    if (cached && Date.now() - cached.atMs < 30_000) {
+      return cached.value;
+    }
+    let value: PreProxyEndpoint | null = null;
+    try {
+      const authority = upstream.host.includes(':')
+        ? `[${upstream.host}]:${upstream.port}`
+        : `${upstream.host}:${upstream.port}`;
+      const resolved = await session.defaultSession
+        .resolveProxy(`https://${authority}`);
+      for (const part of resolved.split(';')) {
+        const m = part.trim().match(
+          /^(PROXY|HTTPS|SOCKS5|SOCKS)\s+(\S+)$/i);
+        if (!m) continue; // DIRECT / unknown: keep looking
+        const scheme = m[1].toUpperCase() === 'PROXY' ? 'http'
+          : m[1].toUpperCase() === 'HTTPS' ? 'https' : 'socks5';
+        try {
+          const url = new URL(`${scheme}://${m[2]}`);
+          const port = Number(url.port);
+          if (url.hostname && port >= 1 && port <= 65535) {
+            value = {
+              scheme,
+              host: url.hostname.replace(/^\[|\]$/g, ''),
+              port,
+            };
+          }
+        } catch { /* malformed endpoint: treat as no pre-proxy */ }
+        break; // first non-DIRECT entry decides
+      }
+    } catch {
+      value = null;
+    }
+    if (preProxyCache.size > 128) preProxyCache.clear();
+    preProxyCache.set(hostKey, { atMs: Date.now(), value });
+    return value;
+  });
+}
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
@@ -2192,6 +2248,7 @@ if (!gotSingleInstanceLock) {
     if (mainWindow && !mainWindow.isDestroyed()) showMainWindow();
   });
   app.whenReady().then(() => {
+    registerSystemPreProxyResolver();
     registerIpcHandlers();
     createWindow();
   });

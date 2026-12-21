@@ -38,3 +38,101 @@ export function groupRoundSummaryText(summary: GroupRoundSummary): string {
   if (summary.blocked > 0) parts.push(`${summary.blocked} 受阻`);
   return parts.join(' · ');
 }
+
+/**
+ * Group-reply settle heuristics (original implementation): a stable
+ * reply is not always a finished reply. When the account promises
+ * asynchronously generated media, polling should keep waiting; when
+ * it asks the user to pick an option, polling should stop at once
+ * instead of waiting for a follow-up that cannot come. Pure;
+ * unit-tested.
+ */
+export type GroupMediaKind = 'video' | 'image' | 'audio';
+
+/** Extended polling budgets for async media generation. */
+export const GROUP_POLL_VIDEO_MS = 420_000;
+export const GROUP_POLL_MEDIA_MS = 180_000;
+
+// Strong commitment wording only. Generic filler such as 请稍等 /
+// 处理中 / 稍等一下 says nothing about pending media and must not
+// keep a round polling for minutes.
+const ASYNC_MEDIA_PROMISE_PATTERNS: RegExp[] = [
+  /正在(为你|为您|给你)?(生成|绘制|渲染|制作|出图|出片)/,
+  /(这就|马上|立刻|现在就)(为你|为您|给你)?(生成|绘制|渲染|制作|出图|出片)/,
+  /(我来|我会|我将|接下来)(为你|为您|给你)?(生成|绘制|渲染|制作|出图|出片)/,
+  /生成中[，,、\s]*(请)?(稍候|稍等|耐心等待)[^。！？\n]*(出图|出片|视频|图片|图像|音频|音乐)/,
+  /(渲染|生成|制作)完成后/,
+  /(出片|出图)后(就|会|再)?(发|给|呈现|展示)/,
+  /完成后(就|会)?(发给你|发给您|给你|给您|呈现|展示)/,
+  /\b(generating|rendering|creating)\s+(your|the|a|an)\s+(video|image|picture|photo|audio|song|music|clip)\b/i,
+  /\b(i'?ll|i will|let me)\s+(generate|create|render|make)\b[^.!?\n]*\b(video|image|picture|photo|audio|song|music|clip)\b/i,
+  /\bonce\s+(it'?s|the\s+\w+\s+is)\s+(ready|done|finished)\b/i,
+];
+
+export function replyPromisesAsyncMedia(text: string): boolean {
+  if (!text) return false;
+  return ASYNC_MEDIA_PROMISE_PATTERNS.some((re) => re.test(text));
+}
+
+const MEDIA_KIND_PATTERNS: Array<{ kind: GroupMediaKind; re: RegExp }> = [
+  { kind: 'video', re: /视频|短片|影片|出片|\bvideo\b|\bclip\b|\bmp4\b/i },
+  { kind: 'image', re: /图片|图像|插图|海报|出图|\bimage\b|\bpicture\b|\bphoto\b|\bpng\b|\bjpg\b/i },
+  { kind: 'audio', re: /音频|语音|音乐|歌曲|配音|\baudio\b|\bmusic\b|\bsong\b|\bmp3\b/i },
+];
+
+function mediaKindIn(text: string): GroupMediaKind | null {
+  let best: { kind: GroupMediaKind; index: number } | null = null;
+  for (const { kind, re } of MEDIA_KIND_PATTERNS) {
+    const m = re.exec(text);
+    if (m && (!best || m.index < best.index)) best = { kind, index: m.index };
+  }
+  return best?.kind ?? null;
+}
+
+/** Which media the reply (first) or the prompt (fallback) talks about. */
+export function replyMentionsMediaKind(
+  text: string,
+  prompt?: string | null
+): GroupMediaKind | null {
+  return mediaKindIn(text || '') ?? (prompt ? mediaKindIn(prompt) : null);
+}
+
+const CHOICE_WORDS =
+  /选择|选一个|选哪|哪一个|哪一种|哪个|哪种|哪款|还是|要不要|是否需要|prefer|which\s+(one|option|style)|choose|pick\s+one/i;
+
+/** The reply is waiting on the user to pick: it cannot settle further. */
+export function replyAsksChoice(text: string): boolean {
+  if (!text) return false;
+  if (!/[?？]/.test(text)) return false;
+  return CHOICE_WORDS.test(text);
+}
+
+/**
+ * Polling budget (ms from poll start) for one account: the base
+ * budget unless the stable reply promises async media, in which case
+ * video gets ~420s and image/audio (or an unspecified promise) ~180s.
+ * Never shrinks below the base budget.
+ */
+export function groupPollDeadlineMs(
+  prompt: string,
+  replySoFar: string,
+  baseMs: number
+): number {
+  if (!replyPromisesAsyncMedia(replySoFar)) return baseMs;
+  const kind = replyMentionsMediaKind(replySoFar, prompt);
+  const extended = kind === 'video' ? GROUP_POLL_VIDEO_MS : GROUP_POLL_MEDIA_MS;
+  return Math.max(baseMs, extended);
+}
+
+/**
+ * Remove internal widget placeholders (e.g. [[hatch_widget:...]])
+ * from extracted reply text and collapse the blank lines they leave.
+ */
+export function stripWidgetPlaceholders(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/\[\[hatch_widget(?::[^\]]*)?\]\]/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}

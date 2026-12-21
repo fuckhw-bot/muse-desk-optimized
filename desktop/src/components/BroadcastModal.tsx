@@ -11,7 +11,13 @@ import {
   promptWithDocuments,
   type ExtractedDoc,
 } from '../lib/docExtract';
-import { groupRoundSummaryText, summarizeGroupRound } from '../lib/groupRound';
+import {
+  groupPollDeadlineMs,
+  groupRoundSummaryText,
+  replyAsksChoice,
+  replyPromisesAsyncMedia,
+  summarizeGroupRound,
+} from '../lib/groupRound';
 import {
   hasTransferFiles,
   isHeicMimeOrName,
@@ -35,6 +41,11 @@ interface ResultRow {
 const POLL_INTERVAL_MS = 3000;
 const POLL_TIMEOUT_MS = 90_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The promised media already shows up in the extracted text. */
+const hasMediaEvidence = (text: string): boolean =>
+  /!\[[^\]]*\]\(|https?:\/\/\S+\.(?:mp4|m4v|mov|png|jpe?g|gif|webp|mp3|wav|m4a)\b/i.test(text) ||
+  /(已|已经)(生成|渲染|制作)(完成|好)|生成好了|渲染好了|如下图|见下图|视频如下|图片如下|音频如下/.test(text);
 
 /**
  * Group broadcast via web automation: inject the prompt into each
@@ -74,8 +85,11 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
     accountId: string,
     baseline: string | null,
     gen: number,
-  ): Promise<string | null> => {
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    promptText: string,
+  ): Promise<{ text: string | null; timeoutMs: number }> => {
+    const startedAt = Date.now();
+    let timeoutMs = POLL_TIMEOUT_MS;
+    let deadline = startedAt + timeoutMs;
     let last: string | null = null;
     let stableCount = 0;
     while (Date.now() < deadline && !cancelRef.current && runGenRef.current === gen) {
@@ -86,14 +100,31 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
       if (text && text !== baseline) {
         if (text === last) {
           stableCount += 1;
-          if (stableCount >= 1) return text;
+          if (stableCount >= 1) {
+            // Stable text is not always a finished reply:
+            // - asking the user to choose settles immediately;
+            // - promising async media (with none visible yet) keeps
+            //   polling on an extended budget instead of collecting
+            //   the promise as the final answer. Cancel/gen guards
+            //   in the loop condition still apply throughout.
+            if (replyAsksChoice(text)) return { text, timeoutMs };
+            if (replyPromisesAsyncMedia(text) && !hasMediaEvidence(text)) {
+              const extended = groupPollDeadlineMs(promptText, text, POLL_TIMEOUT_MS);
+              if (extended > timeoutMs) {
+                timeoutMs = extended;
+                deadline = startedAt + timeoutMs;
+              }
+              if (Date.now() < deadline) continue;
+            }
+            return { text, timeoutMs };
+          }
         } else {
           stableCount = 0;
           last = text;
         }
       }
     }
-    return last;
+    return { text: last, timeoutMs };
   };
 
   const runOne = async (acct: Account, text: string, gen: number): Promise<string | null> => {
@@ -113,7 +144,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
       return null;
     }
     updateRow(acct.id, { status: 'polling' });
-    const reply = await pollReply(acct.id, baseline, gen);
+    const { text: reply, timeoutMs } = await pollReply(acct.id, baseline, gen, text);
     if (reply) {
       updateRow(acct.id, { status: 'done', reply });
       return reply;
@@ -123,7 +154,7 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
       status: cancelRef.current ? 'failed' : 'timeout',
       reply: cancelRef.current
         ? '已取消'
-        : '等待回复超时（90 秒），可到该账号页面查看',
+        : `等待回复超时（${Math.round(timeoutMs / 1000)} 秒），可到该账号页面查看`,
     });
     return null;
   };

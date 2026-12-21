@@ -1581,6 +1581,75 @@ public class PureLogicTest {
         check("stepped sizes small",
                 DownloadFiles.steppedSizes(100, 256).toString(), "[256]");
 
+        // ---- download MIME normalization + filename hardening ----
+        check("normalize octet-stream png",
+                DownloadFiles.normalizeMime("a.png",
+                        "application/octet-stream"), "image/png");
+        check("normalize image/jpg",
+                DownloadFiles.normalizeMime("a.jpg", "image/jpg"),
+                "image/jpeg");
+        check("normalize empty mime png",
+                DownloadFiles.normalizeMime("a.png", ""), "image/png");
+        check("normalize unknown ext",
+                DownloadFiles.normalizeMime("a.bin", ""),
+                "application/octet-stream");
+        check("normalize declared mime wins",
+                DownloadFiles.normalizeMime("a.png", "image/webp"),
+                "image/webp");
+        check("normalize uppercase ext with params",
+                DownloadFiles.normalizeMime("a.PNG",
+                        "application/octet-stream;charset=binary"),
+                "image/png");
+        String longCjk = DownloadFiles.sanitizeFilename(
+                "汉".repeat(130) + ".png", "image/png");
+        check("sanitize cjk byte cap",
+                longCjk.getBytes(StandardCharsets.UTF_8).length <= 200,
+                true);
+        check("sanitize cjk keeps extension",
+                longCjk.endsWith(".png"), true);
+        check("sanitize emoji no split surrogate",
+                DownloadFiles.sanitizeFilename(
+                        "😀".repeat(80) + ".png", "image/png"),
+                "😀".repeat(49) + ".png");
+        check("sanitize windows reserved",
+                DownloadFiles.sanitizeFilename("CON.png", "image/png"),
+                "_CON.png");
+        check("sanitize trailing dots and spaces",
+                DownloadFiles.sanitizeFilename("报告 . .pdf",
+                        "application/pdf"), "报告.pdf");
+        check("sanitize trailing dots no ext",
+                DownloadFiles.sanitizeFilename("name...   ", ""),
+                "name.bin");
+        check("query filename signed url",
+                DownloadFiles.filenameFromUrlQuery(
+                        "https://cdn.example.com/f?X-Amz-Signature=abc"
+                                + "&filename=%E6%8A%A5%E5%91%8A%20v2.pdf"
+                                + "&expires=1"),
+                "报告 v2.pdf");
+        check("query disposition rfc5987",
+                DownloadFiles.filenameFromUrlQuery(
+                        "https://x.example/dl?response-content-disposition="
+                                + "attachment%3B%20filename%2A%3DUTF-8%27%27"
+                                + "%E6%8A%A5%E5%91%8A.pdf"),
+                "报告.pdf");
+        check("query filename traversal sanitized",
+                DownloadFiles.sanitizeFilename(
+                        DownloadFiles.filenameFromUrlQuery(
+                                "https://x.example/dl?filename=../../x.png"),
+                        "image/png"),
+                "x.png");
+        check("query decode only once",
+                DownloadFiles.filenameFromUrlQuery(
+                        "https://x.example/dl?filename=a%2520b.png"),
+                "a%20b.png");
+        check("query illegal percent kept",
+                DownloadFiles.filenameFromUrlQuery(
+                        "https://x.example/dl?filename=100%zz.png"),
+                "100%zz.png");
+        check("query path name not trusted",
+                DownloadFiles.filenameFromUrlQuery(
+                        "https://x.example/a.png?token=1"), null);
+
         System.out.println("ALL PASS");
     }
 }

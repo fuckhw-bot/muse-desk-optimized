@@ -1,7 +1,17 @@
 import { session } from 'electron';
 import type { ProxyTestResult } from '../src/types';
 import { normalizeProxyRules } from '../src/lib/proxyRules';
-import { resolveLocalHttpProxy } from './proxyBridge';
+import {
+  describeProxyError,
+  isValidIp,
+  pickExitIp,
+  type ExitIpInfo,
+} from '../src/lib/proxyProbe.ts';
+import {
+  getRecentRouteLabel,
+  resolveLocalHttpProxy,
+  takeRecentBridgeError,
+} from './proxyBridge';
 
 let proxyTestQueue: Promise<unknown> = Promise.resolve();
 
@@ -13,12 +23,81 @@ export function testProxy(proxyUrl: string): Promise<ProxyTestResult> {
   return run;
 }
 
+/** One budget for the whole probe, all sources included. */
+const PROBE_BUDGET_MS = 12_000;
+
+type ProbeError = Error & { httpStatus?: number };
+
+function httpStatusError(status: number): ProbeError {
+  const err = new Error(`HTTP ${status}`) as ProbeError;
+  err.httpStatus = status;
+  return err;
+}
+
+async function fetchIpwho(
+  ses: Electron.Session, signal: AbortSignal
+): Promise<ExitIpInfo> {
+  const res = await ses.fetch('https://ipwho.is/', {
+    signal,
+    headers: { 'User-Agent': 'AIPro-ProxyCheck/1.1' },
+  });
+  if (!res.ok) throw httpStatusError(res.status);
+  const data = (await res.json()) as {
+    success?: boolean;
+    ip?: string;
+    country_code?: string;
+    country?: string;
+    city?: string;
+  };
+  if (data.success === false || !isValidIp(data.ip)) {
+    throw new Error('代理出口检测失败');
+  }
+  const region = [data.country_code || data.country, data.city]
+    .filter(Boolean).join(' · ');
+  return { ip: data.ip, ...(region ? { region } : {}) };
+}
+
+async function fetchIpify(
+  ses: Electron.Session, signal: AbortSignal
+): Promise<ExitIpInfo> {
+  const res = await ses.fetch('https://api.ipify.org?format=json', {
+    signal,
+    headers: { 'User-Agent': 'AIPro-ProxyCheck/1.1' },
+  });
+  if (!res.ok) throw httpStatusError(res.status);
+  const data = (await res.json()) as { ip?: string };
+  if (!isValidIp(data.ip)) throw new Error('代理出口检测失败');
+  return { ip: data.ip };
+}
+
+async function fetchCloudflareTrace(
+  ses: Electron.Session, signal: AbortSignal
+): Promise<ExitIpInfo> {
+  const res = await ses.fetch('https://1.1.1.1/cdn-cgi/trace', {
+    signal,
+    headers: { 'User-Agent': 'AIPro-ProxyCheck/1.1' },
+  });
+  if (!res.ok) throw httpStatusError(res.status);
+  const fields = new Map<string, string>();
+  for (const line of (await res.text()).split('\n')) {
+    const eq = line.indexOf('=');
+    if (eq > 0) fields.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
+  }
+  const ip = fields.get('ip');
+  if (!isValidIp(ip)) throw new Error('代理出口检测失败');
+  const loc = fields.get('loc');
+  // loc=XX means Cloudflare could not place the exit; treat the
+  // result as a bare IP so a richer source can still win.
+  return { ip, ...(loc && loc !== 'XX' ? { region: loc } : {}) };
+}
+
 async function testProxyInner(proxyUrl: string): Promise<ProxyTestResult> {
   const partition = 'proxy-test'; // fixed partition, reused instead of leaking a new one per test
   const ses = session.fromPartition(partition);
+  const trimmed = proxyUrl.trim();
+  const start = Date.now();
 
   try {
-    const trimmed = proxyUrl.trim();
     if (trimmed) {
       // Same normalisation + local bridge as account sessions
       // (auth/socks5/https proxies); unsupported = explicit error,
@@ -38,61 +117,39 @@ async function testProxyInner(proxyUrl: string): Promise<ProxyTestResult> {
       await ses.setProxy({ mode: 'system' });
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
-    const start = Date.now();
-
-    try {
-      const res = await ses.fetch('https://ipwho.is/', {
-        signal: controller.signal,
-        headers: { 'User-Agent': 'AIPro-ProxyCheck/1.1' },
-      });
-      const latencyMs = Date.now() - start;
-      if (!res.ok) {
-        return { ok: false, error: `HTTP ${res.status}` };
-      }
-      const data = (await res.json()) as {
-        success?: boolean;
-        ip?: string;
-        country_code?: string;
-        country?: string;
-        city?: string;
-      };
-      if (data.success === false || !data.ip) {
-        return { ok: false, error: '代理出口检测失败' };
-      }
-      const regionParts = [data.country_code || data.country, data.city].filter(Boolean);
-      return {
-        ok: true,
-        latencyMs,
-        ip: data.ip,
-        region: regionParts.join(' · ') || undefined,
-      };
-    } catch {
-      // Fallback to ipify if ipwho.is is unreachable
-      const fallbackStart = Date.now();
-      // Fresh signal: the first attempt may have aborted on timeout.
-      const res2 = await ses.fetch('https://api.ipify.org?format=json', {
-        signal: AbortSignal.timeout(7000),
-      });
-      const latencyMs = Date.now() - fallbackStart;
-      if (!res2.ok) {
-        return { ok: false, error: `HTTP ${res2.status}` };
-      }
-      const data2 = (await res2.json()) as { ip?: string };
-      return {
-        ok: true,
-        latencyMs,
-        ip: data2.ip,
-      };
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch (err) {
+    // Race three independent exit-IP sources under one budget:
+    // a single dead/slow endpoint no longer fails (or stalls)
+    // the whole test, and a region-bearing answer wins over a
+    // bare IP that landed a moment earlier.
+    const signal = AbortSignal.timeout(PROBE_BUDGET_MS);
+    const info = await pickExitIp([
+      () => fetchIpwho(ses, signal),
+      () => fetchIpify(ses, signal),
+      () => fetchCloudflareTrace(ses, signal),
+    ]);
+    const routeLabel = trimmed ? getRecentRouteLabel(trimmed) : null;
+    const region = [info.region, routeLabel].filter(Boolean).join(' · ');
     return {
-      ok: false,
-      error: err instanceof Error ? err.message : '代理连接失败',
+      ok: true,
+      latencyMs: Date.now() - start,
+      ip: info.ip,
+      ...(region ? { region } : {}),
     };
+  } catch (err) {
+    // The bridge saw the real upstream failure (407, SOCKS5
+    // auth, pre-proxy…); Chromium's fetch error is generic.
+    const bridgeError = trimmed ? takeRecentBridgeError(trimmed) : null;
+    const routeLabel = trimmed ? getRecentRouteLabel(trimmed) : null;
+    let error = describeProxyError(err, {
+      usedProxy: Boolean(trimmed),
+      elapsedMs: Date.now() - start,
+      bridgeError,
+      httpStatus: (err as ProbeError | null)?.httpStatus,
+    });
+    if (routeLabel && !error.includes('系统代理')) {
+      error = `${error}（${routeLabel}）`;
+    }
+    return { ok: false, error };
   } finally {
     try {
       await ses.clearStorageData();

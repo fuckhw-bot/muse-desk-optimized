@@ -106,3 +106,26 @@ pool failover, Windows WebView2 software-render recovery, OAuth
 callback activity changes and the Muse/Hark protocol approval
 reliability rework (no quota-protocol change; AI Pro has no Noise
 direct-chat layer) were not adopted.
+
+The proxy probe error classification with bridge-error surfacing,
+exit-IP multi-source racing, SOCKS5-via-system-pre-proxy chaining
+(fail-closed, no direct fallback), download MIME normalization
+(image/jpg correction, octet-stream extension inference) with
+byte-bounded filename truncation and signed-URL query filename
+recovery, popup file-link download routing, and the group-chat
+reply settle heuristics (async-media promise extends the wait,
+choice questions settle immediately, widget placeholder stripping)
+are adapted from that project's v0.9.6/v0.9.7 (platform.rs proxy
+probe/exit-IP, proxy_bridge.rs bridge errors and pre-proxy chain,
+AndroidDownloads.kt, webview_lifecycle.rs filename handling,
+protocol_muse.rs reply settle/widget handling), used under the
+Apache License 2.0 with attribution here; implementations are
+rewritten in TypeScript/Java and modified (Electron
+session.resolveProxy instead of hand-parsed registry/env/NO_PROXY,
+no plaintext ip-api fallback, narrower download-extension table
+excluding executables, original settle word lists, no Noise
+direct-chat layer). The v0.9.6/v0.9.7 welfare features (sponsors,
+lottery, email binding, telemetry), community QR codes, iOS work,
+sing-box sidecar/pool changes, trusted-CDN download allowlist and
+the Muse followup watcher were not adopted. That release contained
+no quota-protocol change.

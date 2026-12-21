@@ -25,8 +25,12 @@
 import net from 'node:net';
 import tls from 'node:tls';
 import crypto from 'node:crypto';
+import {
+  isLoopbackOrPrivateHost,
+  stripProxyCredentials,
+} from '../src/lib/proxyProbe.ts';
 
-const CONNECT_TIMEOUT_MS = 10_000; // 叠号 CONNECT_TIMEOUT
+const CONNECT_TIMEOUT_MS = 12_000;
 const MAX_HEADER_BYTES = 32 * 1024;
 const MAX_BRIDGE_ENTRIES = 48;
 
@@ -84,6 +88,139 @@ export function needsLocalBridge(p: UpstreamProxy): boolean {
     return Boolean(p.username) || p.password !== undefined;
   }
   return true; // https | socks5 | socks5h
+}
+
+// ------------------------------------------------- bridge error memory
+//
+// Chromium reports only a generic tunnel failure to the fetch
+// caller; the actionable cause (407 from the upstream, SOCKS5
+// auth rejection, pre-proxy failure…) happens inside this bridge.
+// Remember the most recent real error per upstream so the proxy
+// test can surface it instead of the generic outer text.
+
+const BRIDGE_ERROR_TTL_MS = 15_000;
+const MAX_BRIDGE_ERROR_ENTRIES = 64;
+
+interface BridgeErrorEntry {
+  message: string;
+  atMs: number;
+}
+
+const lastBridgeErrors = new Map<string, BridgeErrorEntry>();
+
+/** Disconnect noise from either peer closing — not an upstream
+ *  fault worth reporting over the real error. */
+const BRIDGE_NOISE_CODES = new Set([
+  'ECONNRESET', 'EPIPE', 'ECONNABORTED', 'ERR_CANCELED',
+]);
+const BRIDGE_NOISE_TEXT =
+  /broken pipe|socket hang up|connection reset by peer|write EPIPE/i;
+
+export function recordBridgeError(raw: string, err: unknown): void {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (typeof code === 'string' && BRIDGE_NOISE_CODES.has(code)) return;
+  const message = stripProxyCredentials(
+    err instanceof Error ? err.message : String(err ?? '')
+  ).replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (!message || BRIDGE_NOISE_TEXT.test(message)) return;
+  const key = (raw ?? '').trim();
+  if (!key) return;
+  lastBridgeErrors.delete(key); // refresh insertion order
+  lastBridgeErrors.set(key, { message, atMs: Date.now() });
+  while (lastBridgeErrors.size > MAX_BRIDGE_ERROR_ENTRIES) {
+    const oldest = lastBridgeErrors.keys().next().value;
+    if (oldest === undefined) break;
+    lastBridgeErrors.delete(oldest);
+  }
+}
+
+/**
+ * Consume the bridge error recorded for this upstream within the
+ * last 15s (null when none / stale). Consuming keeps a later,
+ * unrelated failure from being explained by an old error.
+ */
+export function takeRecentBridgeError(raw: string): string | null {
+  const key = (raw ?? '').trim();
+  const entry = lastBridgeErrors.get(key);
+  if (!entry) return null;
+  lastBridgeErrors.delete(key);
+  return Date.now() - entry.atMs <= BRIDGE_ERROR_TTL_MS
+    ? entry.message : null;
+}
+
+// ------------------------------------------------------ system pre-proxy
+//
+// A SOCKS5 upstream on the public internet is often only
+// reachable through the OS-configured proxy (corporate / campus
+// network, local Clash in system-proxy mode). main.ts injects a
+// resolver backed by Electron's session.resolveProxy; when it
+// names a pre-proxy, the bridge chains: pre-proxy -> SOCKS5
+// upstream -> target. Fail-closed: a broken pre-proxy is an
+// error, never a silent direct connection that would leak the
+// real exit IP.
+
+export interface PreProxyEndpoint {
+  scheme: 'http' | 'https' | 'socks5' | 'socks5h';
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+}
+
+export type PreProxyResolver = (
+  upstream: Readonly<UpstreamProxy>
+) => Promise<PreProxyEndpoint | string | null | undefined>
+  | PreProxyEndpoint | string | null | undefined;
+
+let preProxyResolver: PreProxyResolver | null = null;
+
+export function setPreProxyResolver(fn: PreProxyResolver | null): void {
+  preProxyResolver = fn;
+}
+
+/** Human route label of the most recent connection per upstream
+ *  (e.g. "经系统代理 127.0.0.1:7890 转发"); absent = direct. */
+const lastRouteLabels = new Map<string, string>();
+
+export function getRecentRouteLabel(raw: string): string | null {
+  return lastRouteLabels.get((raw ?? '').trim()) ?? null;
+}
+
+function normalizePreProxy(
+  value: PreProxyEndpoint | string | null | undefined
+): UpstreamProxy | null {
+  if (!value) return null;
+  if (typeof value === 'string') return parseUpstreamProxy(value);
+  const scheme = value.scheme === 'socks5h' ? 'socks5h' : value.scheme;
+  if (scheme !== 'http' && scheme !== 'https'
+      && scheme !== 'socks5' && scheme !== 'socks5h') return null;
+  const host = (value.host ?? '').trim().replace(/^\[|\]$/g, '');
+  if (!host || !Number.isInteger(value.port)
+      || value.port < 1 || value.port > 65535) return null;
+  return {
+    scheme, host, port: value.port,
+    username: value.username, password: value.password,
+    raw: `${scheme}://${host}:${value.port}`,
+  };
+}
+
+/**
+ * Decide whether a resolved system endpoint should actually be
+ * chained in front of this upstream: only for public SOCKS5
+ * upstreams, and never when the endpoint is the upstream itself
+ * (the OS proxy pointing at the same node would loop forever).
+ */
+export function decidePreProxy(
+  p: UpstreamProxy,
+  resolved: PreProxyEndpoint | string | null | undefined
+): UpstreamProxy | null {
+  if (p.scheme !== 'socks5' && p.scheme !== 'socks5h') return null;
+  if (isLoopbackOrPrivateHost(p.host)) return null;
+  const pre = normalizePreProxy(resolved);
+  if (!pre) return null;
+  if (pre.host.toLowerCase() === p.host.toLowerCase()
+      && pre.port === p.port) return null;
+  return pre;
 }
 
 function expandRand(raw: string): string {
@@ -228,8 +365,10 @@ function connectTcp(host: string, port: number): Promise<net.Socket> {
   });
 }
 
-/** TCP (+TLS for https proxies) to the upstream proxy itself. */
-async function connectUpstream(p: UpstreamProxy): Promise<net.Socket> {
+/** TCP (+TLS for https proxies) to a proxy endpoint itself. */
+async function connectToProxyEndpoint(
+  p: UpstreamProxy
+): Promise<net.Socket> {
   const sock = await connectTcp(p.host, p.port);
   if (p.scheme !== 'https') return sock;
   return new Promise((resolve, reject) => {
@@ -247,6 +386,89 @@ async function connectUpstream(p: UpstreamProxy): Promise<net.Socket> {
       reject(new Error(`HTTPS 代理握手失败: ${e.message}`));
     });
   });
+}
+
+function formatHostPort(host: string, port: number): string {
+  return net.isIPv6(host) ? `[${host}]:${port}` : `${host}:${port}`;
+}
+
+/**
+ * Handshake through an already-connected proxy endpoint (`via`)
+ * to reach host:port: HTTP CONNECT (+Basic auth) for http/https
+ * proxies, SOCKS5 handshake for socks5/socks5h. Used both for
+ * the final upstream hop and for the system pre-proxy hop.
+ */
+async function handshakeTo(
+  sock: net.Socket, reader: SocketReader,
+  via: UpstreamProxy, host: string, port: number
+): Promise<void> {
+  if (via.scheme === 'http' || via.scheme === 'https') {
+    const authority = formatHostPort(host, port);
+    let req = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n`;
+    const auth = basicAuth(via);
+    if (auth) req += `Proxy-Authorization: ${auth}\r\n`;
+    req += '\r\n';
+    sock.write(req);
+    const head = await reader.readHttpHead();
+    const code = Number(head.split(' ')[1] ?? 0);
+    if (code < 200 || code >= 300) {
+      throw new Error(
+        `上游 HTTP 代理拒绝 CONNECT: ${head.split('\r\n')[0]}`);
+    }
+    return;
+  }
+  await socks5Connect(sock, reader, via, host, port);
+}
+
+/**
+ * Connect to the upstream proxy, chaining through the system
+ * pre-proxy first when the resolver names one for a public
+ * SOCKS5 upstream. Returns the socket plus its buffered reader
+ * (handshake leftovers must stay with the tunnel). Fail-closed:
+ * pre-proxy failures throw, they never fall back to direct.
+ */
+async function connectUpstream(
+  p: UpstreamProxy, routeKey: string
+): Promise<{ sock: net.Socket; reader: SocketReader }> {
+  const key = routeKey.trim() || p.raw;
+  const direct = async () => {
+    lastRouteLabels.delete(key);
+    const sock = await connectToProxyEndpoint(p);
+    return { sock, reader: new SocketReader(sock) };
+  };
+  if ((p.scheme !== 'socks5' && p.scheme !== 'socks5h')
+      || !preProxyResolver
+      || isLoopbackOrPrivateHost(p.host)) {
+    return direct();
+  }
+  let resolved: PreProxyEndpoint | string | null | undefined;
+  try {
+    resolved = await preProxyResolver(p);
+  } catch (e) {
+    throw new Error(`系统代理解析失败: ${stripProxyCredentials(
+      e instanceof Error ? e.message : String(e)).slice(0, 120)}`);
+  }
+  const pre = decidePreProxy(p, resolved);
+  if (!pre) return direct();
+  const preLabel = formatHostPort(pre.host, pre.port);
+  lastRouteLabels.delete(key);
+  lastRouteLabels.set(key, `经系统代理 ${preLabel} 转发`);
+  while (lastRouteLabels.size > MAX_BRIDGE_ERROR_ENTRIES) {
+    const oldest = lastRouteLabels.keys().next().value;
+    if (oldest === undefined) break;
+    lastRouteLabels.delete(oldest);
+  }
+  let sock: net.Socket | null = null;
+  try {
+    sock = await connectToProxyEndpoint(pre);
+    const reader = new SocketReader(sock);
+    await handshakeTo(sock, reader, pre, p.host, p.port);
+    return { sock, reader };
+  } catch (e) {
+    sock?.destroy();
+    throw new Error(`系统代理(${preLabel})转发失败: ${stripProxyCredentials(
+      e instanceof Error ? e.message : String(e)).slice(0, 120)}`);
+  }
 }
 
 /** SOCKS5 handshake + CONNECT (domain target: remote DNS). */
@@ -351,30 +573,11 @@ function expandIpv6(ip: string): Buffer | null {
  * (must be forwarded to the client first).
  */
 async function tunnel(
-  p: UpstreamProxy, host: string, port: number
+  p: UpstreamProxy, host: string, port: number, routeKey: string
 ): Promise<{ sock: net.Socket; extra: Buffer }> {
-  const sock = await connectUpstream(p);
-  const reader = new SocketReader(sock);
+  const { sock, reader } = await connectUpstream(p, routeKey);
   try {
-    if (p.scheme === 'http' || p.scheme === 'https') {
-      const authority = net.isIPv6(host) ? `[${host}]:${port}`
-        : `${host}:${port}`;
-      let req = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n`;
-      const auth = basicAuth(p);
-      if (auth) req += `Proxy-Authorization: ${auth}\r\n`;
-      req += '\r\n';
-      sock.write(req);
-      const head = await reader.readHttpHead();
-      const code = Number(head.split(' ')[1] ?? 0);
-      if (code < 200 || code >= 300) {
-        throw new Error(
-          `上游 HTTP 代理拒绝 CONNECT: ${head.split('\r\n')[0]}`);
-      }
-      const extra = reader.drain();
-      reader.detach();
-      return { sock, extra };
-    }
-    await socks5Connect(sock, reader, p, host, port);
+    await handshakeTo(sock, reader, p, host, port);
     const extra = reader.drain();
     reader.detach();
     return { sock, extra };
@@ -389,7 +592,19 @@ async function handleClient(
 ): Promise<void> {
   client.setNoDelay(true);
   const clientReader = new SocketReader(client);
-  const head = await clientReader.readHttpHead();
+  let head: string;
+  try {
+    head = await clientReader.readHttpHead();
+  } catch (e) {
+    // Client-side failure (Chromium went away mid-request) is
+    // not an upstream fault: tag it as noise so it never
+    // overwrites the recorded bridge error.
+    const noise = new Error(
+      e instanceof Error ? e.message : 'client closed') as
+      NodeJS.ErrnoException;
+    noise.code = 'ERR_CANCELED';
+    throw noise;
+  }
   const rest = clientReader.drain();
   clientReader.detach();
   const lines = head.split('\r\n');
@@ -402,7 +617,7 @@ async function handleClient(
   if (method.toUpperCase() === 'CONNECT') {
     const hp = splitHostPort(target, 443);
     if (!hp) throw new Error('CONNECT 目标无效');
-    const { sock, extra } = await tunnel(p, hp.host, hp.port);
+    const { sock, extra } = await tunnel(p, hp.host, hp.port, upstreamRaw);
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (rest.length) sock.write(rest);
     if (extra.length) client.write(extra);
@@ -419,8 +634,7 @@ async function handleClient(
   }
   const host = url.hostname.replace(/^\[|\]$/g, '');
   const port = url.port ? Number(url.port) : 80;
-  const sock = await connectUpstream(p);
-  const reader = new SocketReader(sock);
+  const { sock, reader } = await connectUpstream(p, upstreamRaw);
   try {
     const headerLines = lines.slice(1).filter((l) => l.length > 0);
     if (p.scheme === 'http' || p.scheme === 'https') {
@@ -434,7 +648,7 @@ async function handleClient(
       rebuilt += '\r\n';
       sock.write(rebuilt);
     } else {
-      await socks5Connect(sock, reader, p, host, port);
+      await handshakeTo(sock, reader, p, host, port);
       let rebuilt = `${method} ${url.pathname}${url.search} ${version}\r\n`;
       for (const line of headerLines) {
         if (/^proxy-connection:/i.test(line)) continue;
@@ -547,7 +761,13 @@ async function startBridge(key: string): Promise<string> {
   };
   const server = net.createServer((client) => {
     entry.acceptErrs = 0;
-    handleClient(client, key).catch(() => client.destroy());
+    handleClient(client, key).catch((err: unknown) => {
+      // Keep the real upstream cause for the proxy test /
+      // diagnostics instead of swallowing it; Chromium only
+      // sees the destroyed socket.
+      recordBridgeError(key, err);
+      client.destroy();
+    });
   });
   entry.server = server;
   const markDead = () => {
