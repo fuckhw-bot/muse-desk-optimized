@@ -1,4 +1,4 @@
-# QA 2.5.4
+# QA 2.5.5
 
 叠号 v0.9.6（2026-12-20 发布）+ v0.9.7（2026-12-21 发布，main
 `8cf641e`，4 commit）对标，小版：代理探测分类/出口 IP 竞速/
@@ -70,7 +70,7 @@ SOCKS5 系统前置、下载 MIME 与文件名、弹窗文件链接、群聊 set
   （新增 18 项），`check-icons.sh` OK（34 icons）。
 - 入口回归：「从叠号导入」桌面 Sidebar/SettingsModal、
   安卓 MainActivity 入口仍在。
-- 全渠道 2.5.4 / Android versionCode 20504。
+- 全渠道 2.5.5 / Android versionCode 20505。
 
 ## 未真机验证
 
@@ -79,3 +79,12 @@ SOCKS5 系统前置、下载 MIME 与文件名、弹窗文件链接、群聊 set
 下载、群聊生视频长等待、安卓 octet-stream 图片进相册、
 签名 URL 文件名、老账号额度、安卓启动器图标、名称自动
 刷新、双向导入免重登、叠号导入入口。
+
+## v2.5.4 草稿说明
+
+v2.5.4 标签构建中 Windows/macOS 在 `npm test` 失败：新增
+proxyProbe 测试的 delay 帮手用了 `.unref()`，CI 上测试文件
+进程无其他句柄保活事件循环，定时器未触发、pickExitIp 的
+Promise 被 cancelledByParent（本地因并行文件保活未暴露）。
+v2.5.4 仅草稿 4 资产、未发布；v2.5.5 去掉 unref 后重打，
+功能与 2.5.4 相同。

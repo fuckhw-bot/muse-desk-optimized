@@ -7,11 +7,15 @@ import {
   pickExitIp,
 } from '../src/lib/proxyProbe.ts';
 
+// No .unref(): in CI the test-file process has nothing else keeping the
+// event loop alive, so unref'd timers never fire and the awaited
+// pickExitIp promise is cancelled ("event loop has already resolved").
+// The 5s slow sources simply keep this file's process alive ~5s.
 const delay = (ms, value) => new Promise((resolve) => {
-  setTimeout(() => resolve(value), ms).unref?.();
+  setTimeout(() => resolve(value), ms);
 });
 const delayReject = (ms, err) => new Promise((_, reject) => {
-  setTimeout(() => reject(err), ms).unref?.();
+  setTimeout(() => reject(err), ms);
 });
 
 test('describeProxyError: classification table', () => {
