@@ -187,13 +187,24 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+/** Memo preview input cap: pasted megabyte text must not stall
+ *  the renderer in regex-heavy inline formatting (叠号 v0.9.10
+ *  Markdown runaway lesson). Preview truncates; the memo itself
+ *  is stored untouched. */
+export const MARKDOWN_PREVIEW_MAX_CHARS = 100_000;
+
 /** Minimal safe markdown → HTML for per-account memos. Input is escaped first. */
 export function markdownToHtml(md: string): string {
-  const lines = escapeHtml(md).split('\n');
+  const capped = (md ?? '').length > MARKDOWN_PREVIEW_MAX_CHARS
+    ? `${md.slice(0, MARKDOWN_PREVIEW_MAX_CHARS)}\n\n…（预览已截断）`
+    : (md ?? '');
+  const lines = escapeHtml(capped).split('\n');
   const out: string[] = [];
   let inList = false;
   const inline = (s: string) =>
-    s
+    // One pathological mega-line: skip inline formatting rather
+    // than feeding it to nested regex replaces.
+    s.length > 20_000 ? s : s
       .replace(/`([^`]+)`/g, '<code>$1</code>')
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/\*([^*]+)\*/g, '<em>$1</em>')

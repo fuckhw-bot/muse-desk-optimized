@@ -161,7 +161,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.5.5";
+    private static final String APP_VERSION = "2.5.6";
 
     static final class Account {
         String id;
@@ -377,6 +377,25 @@ public class MainActivity extends Activity {
         // runs silently; the log stays copyable from settings.
         uiHandler.postDelayed(() -> CrashGuard.markStartupComplete(this),
                 2_000);
+        // Stale staged-download cleanup (upstream v0.9.8 dropped-
+        // attachment expiry lesson): blob downloads killed mid-
+        // stream leave .part files in cache; drop day-old ones.
+        new Thread(() -> {
+            try {
+                java.io.File dir = new java.io.File(
+                        getCacheDir(), "blob-downloads");
+                java.io.File[] stale = dir.listFiles();
+                if (stale == null) return;
+                long cutoff = System.currentTimeMillis()
+                        - 24L * 60 * 60 * 1000;
+                for (java.io.File file : stale) {
+                    if (file.isFile()
+                            && file.lastModified() < cutoff) {
+                        try { file.delete(); } catch (Exception ignored) { }
+                    }
+                }
+            } catch (Exception ignored) { }
+        }).start();
     }
 
     /** Guard one non-essential startup step: log, never crash open. */
@@ -7815,29 +7834,52 @@ public class MainActivity extends Activity {
             }
             LinkedHashMap<String, JSONObject> byKey = new LinkedHashMap<>();
             List<String[]> canonical = new ArrayList<>();
-            for (Map.Entry<String, String> q : queries.entrySet()) {
+            // Parent domains first, so a parent-domain cookie seen
+            // again at a subdomain query dedupes instead of being
+            // exported twice under both domains.
+            List<Map.Entry<String, String>> orderedQueries =
+                    new ArrayList<>(queries.entrySet());
+            orderedQueries.sort((x, y) -> Integer.compare(
+                    x.getValue().length(), y.getValue().length()));
+            java.util.Set<String> parentExported =
+                    new java.util.HashSet<>();
+            for (Map.Entry<String, String> q : orderedQueries) {
                 String header;
                 try {
                     header = cookieHeaderFor(a, q.getKey());
                 } catch (Exception e) {
                     continue;
                 }
+                String queryHost = "";
+                try {
+                    String h = Uri.parse(q.getKey()).getHost();
+                    if (h != null) queryHost = h;
+                } catch (Exception ignored) { }
                 for (Map.Entry<String, String> pair
                         : SessionSync.parseCookiePairs(header).entrySet()) {
-                    String key = pair.getKey() + "@" + q.getValue();
+                    String exportDomain = SessionSync.exportDomain(
+                            pair.getKey(), q.getValue(), queryHost);
+                    if (SessionSync.isParentDomainDuplicate(
+                            parentExported, pair.getKey(),
+                            pair.getValue(), exportDomain)) {
+                        continue;
+                    }
+                    String key = pair.getKey() + "@" + exportDomain;
                     if (byKey.containsKey(key)) continue;
                     if (byKey.size() >= SessionSync.MAX_COOKIES) break;
                     try {
                         byKey.put(key, new JSONObject()
                                 .put("name", pair.getKey())
                                 .put("value", pair.getValue())
-                                .put("domain", q.getValue())
+                                .put("domain", exportDomain)
                                 .put("path", "/")
                                 .put("secure", true)
                                 .put("httpOnly", false));
                     } catch (Exception ignored) { }
+                    parentExported.add(pair.getKey() + "="
+                            + pair.getValue() + "@" + exportDomain);
                     canonical.add(new String[]{pair.getKey(),
-                            pair.getValue(), q.getValue(), "/"});
+                            pair.getValue(), exportDomain, "/"});
                 }
             }
             if (byKey.isEmpty()) continue;
@@ -8377,8 +8419,22 @@ public class MainActivity extends Activity {
                         && !knownSig.equals(syncSignature()));
                 uiHandler.post(() -> {
                     boolean sessionChanged = sessionsChangedSinceUpload();
+                    // Login collected after the remote file was
+                    // written: merge even on first sync instead of
+                    // the download overwriting the fresh login.
+                    long newestSessionAt = 0;
+                    JSONObject meta = sessionMeta();
+                    java.util.Iterator<String> ids = meta.keys();
+                    while (ids.hasNext()) {
+                        JSONObject m = meta.optJSONObject(ids.next());
+                        if (m != null) {
+                            newestSessionAt = Math.max(newestSessionAt,
+                                    m.optLong("updatedAt", 0));
+                        }
+                    }
                     int plan = SessionSync.planAutoSync(true, remoteAt,
-                            localAt, localChanged || sessionChanged);
+                            localAt, localChanged || sessionChanged,
+                            sessionChanged && newestSessionAt > remoteAt);
                     if (plan == SessionSync.PLAN_DOWNLOAD) {
                         applySync(root, remoteAt);
                     } else if (plan == SessionSync.PLAN_MERGE_UPLOAD) {
@@ -9568,29 +9624,64 @@ public class MainActivity extends Activity {
 
     private void saveBlobDownload(BlobDownload d) {
         try {
-            boolean gallery = DownloadFiles.isGalleryImageMime(d.mime);
+            // Images -> Pictures/AI Pro, video -> Movies/AI Pro,
+            // audio -> Music/AI Pro (upstream v0.9.8 video-gallery
+            // lesson); gallery insert failure falls back to
+            // Downloads instead of losing the file.
+            int kind = DownloadFiles.galleryKind(d.mime);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ContentValues values = new ContentValues();
-                android.net.Uri collection;
-                if (gallery) {
-                    values.put(MediaStore.Images.Media.DISPLAY_NAME, d.name);
-                    values.put(MediaStore.Images.Media.MIME_TYPE, d.mime);
-                    values.put(MediaStore.Images.Media.RELATIVE_PATH,
-                            Environment.DIRECTORY_PICTURES + "/AI Pro");
-                    values.put(MediaStore.Images.Media.IS_PENDING, 1);
-                    collection = MediaStore.Images.Media.getContentUri(
-                            MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                } else {
+                android.net.Uri uri = null;
+                String savedWhere = null;
+                if (kind != DownloadFiles.GALLERY_NONE) {
+                    ContentValues values = new ContentValues();
+                    android.net.Uri collection;
+                    if (kind == DownloadFiles.GALLERY_VIDEO) {
+                        values.put(MediaStore.Video.Media.DISPLAY_NAME, d.name);
+                        values.put(MediaStore.Video.Media.MIME_TYPE, d.mime);
+                        values.put(MediaStore.Video.Media.RELATIVE_PATH,
+                                Environment.DIRECTORY_MOVIES + "/AI Pro");
+                        values.put(MediaStore.Video.Media.IS_PENDING, 1);
+                        collection = MediaStore.Video.Media.getContentUri(
+                                MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                        savedWhere = "已保存到相册 Movies/AI Pro：";
+                    } else if (kind == DownloadFiles.GALLERY_AUDIO) {
+                        values.put(MediaStore.Audio.Media.DISPLAY_NAME, d.name);
+                        values.put(MediaStore.Audio.Media.MIME_TYPE, d.mime);
+                        values.put(MediaStore.Audio.Media.RELATIVE_PATH,
+                                Environment.DIRECTORY_MUSIC + "/AI Pro");
+                        values.put(MediaStore.Audio.Media.IS_PENDING, 1);
+                        collection = MediaStore.Audio.Media.getContentUri(
+                                MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                        savedWhere = "已保存到音乐 Music/AI Pro：";
+                    } else {
+                        values.put(MediaStore.Images.Media.DISPLAY_NAME, d.name);
+                        values.put(MediaStore.Images.Media.MIME_TYPE, d.mime);
+                        values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                                Environment.DIRECTORY_PICTURES + "/AI Pro");
+                        values.put(MediaStore.Images.Media.IS_PENDING, 1);
+                        collection = MediaStore.Images.Media.getContentUri(
+                                MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                        savedWhere = "已保存到相册 Pictures/AI Pro：";
+                    }
+                    try {
+                        uri = getContentResolver().insert(collection, values);
+                    } catch (Exception ignored) { uri = null; }
+                    if (uri == null) savedWhere = null;
+                }
+                if (uri == null) {
+                    kind = DownloadFiles.GALLERY_NONE;
+                    ContentValues values = new ContentValues();
                     values.put(MediaStore.Downloads.DISPLAY_NAME, d.name);
                     values.put(MediaStore.Downloads.MIME_TYPE, d.mime);
                     values.put(MediaStore.Downloads.RELATIVE_PATH,
                             Environment.DIRECTORY_DOWNLOADS);
                     values.put(MediaStore.Downloads.IS_PENDING, 1);
-                    collection = MediaStore.Downloads.getContentUri(
-                            MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                    uri = getContentResolver().insert(
+                            MediaStore.Downloads.getContentUri(
+                                    MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                            values);
+                    savedWhere = "已保存到下载目录：";
                 }
-                android.net.Uri uri = getContentResolver()
-                        .insert(collection, values);
                 if (uri == null) throw new Exception("无法创建下载文件");
                 try (java.io.InputStream in =
                              new java.io.FileInputStream(d.file);
@@ -9606,12 +9697,16 @@ public class MainActivity extends Activity {
                     throw e;
                 }
                 ContentValues done = new ContentValues();
-                done.put(gallery ? MediaStore.Images.Media.IS_PENDING
+                done.put(kind == DownloadFiles.GALLERY_VIDEO
+                        ? MediaStore.Video.Media.IS_PENDING
+                        : kind == DownloadFiles.GALLERY_AUDIO
+                        ? MediaStore.Audio.Media.IS_PENDING
+                        : kind == DownloadFiles.GALLERY_IMAGE
+                        ? MediaStore.Images.Media.IS_PENDING
                         : MediaStore.Downloads.IS_PENDING, 0);
                 getContentResolver().update(uri, done, null, null);
-                uiHandler.post(() -> toast(gallery
-                        ? "已保存到相册 Pictures/AI Pro：" + d.name
-                        : "已保存到下载目录：" + d.name));
+                final String where = savedWhere;
+                uiHandler.post(() -> toast(where + d.name));
             } else {
                 java.io.File dir = getExternalFilesDir(
                         Environment.DIRECTORY_DOWNLOADS);

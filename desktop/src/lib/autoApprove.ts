@@ -134,7 +134,11 @@ window.__aiproScanAutoApprove=function(){
   btn.click();return true;
 };
 var timer=null;
+var emptyScans=0;
+var skipTicks=0;
 function schedule(){
+  // DOM changed: a prompt may have appeared — reset idle backoff.
+  emptyScans=0;skipTicks=0;
   if(window.__aiproAutoApprove!==true||timer)return;
   timer=setTimeout(function(){timer=null;window.__aiproScanAutoApprove();},250);
 }
@@ -146,7 +150,19 @@ function startObserver(){
 }
 if(document.documentElement)startObserver();
 else document.addEventListener('DOMContentLoaded',startObserver,{once:true});
-setInterval(function(){if(window.__aiproAutoApprove===true)window.__aiproScanAutoApprove();},1200);
+setInterval(function(){
+  if(window.__aiproAutoApprove!==true)return;
+  // Idle backoff (叠号 v0.9.11 idle-polling lesson): the
+  // MutationObserver above already reacts to DOM changes within
+  // 250ms, so this interval is only a fallback. Empty scans back
+  // off 1.2s -> 2.4s -> 6s -> 12s instead of scanning every
+  // button in every open account page forever.
+  if(skipTicks>0){skipTicks--;return;}
+  if(window.__aiproScanAutoApprove()){emptyScans=0;skipTicks=0;return;}
+  emptyScans++;
+  skipTicks=emptyScans<=1?0:emptyScans===2?1:emptyScans===3?4:9;
+  window.__aiproAutoApproveEmptyScans=emptyScans;
+},1200);
 if(window.__aiproAutoApprove===true)schedule();
 }catch(e){}})()`;
 

@@ -129,3 +129,29 @@ lottery, email binding, telemetry), community QR codes, iOS work,
 sing-box sidecar/pool changes, trusted-CDN download allowlist and
 the Muse followup watcher were not adopted. That release contained
 no quota-protocol change.
+
+The Android video/audio gallery routing for blob downloads
+(Movies/Music collections with Downloads fallback), cookie
+parent-domain export de-duplication with __Host- host-only
+handling, first-sync fresh-login merge instead of download
+overwrite, idle polling backoff for the approval watcher,
+focus/wake de-jitter, Markdown preview runaway caps, group-reply
+refusal/error settle, desktop video/audio save-to-downloads and
+staged-attachment batch caps with stale-file expiry are adapted
+from that project's v0.9.8-v0.9.11 (AndroidDownloads.kt,
+AccountSessionPlugin.kt cookie export, cloud_sync.rs auto-push/
+pull guards, session_manager/mod.rs idle polling, platform.rs/
+lib.rs focus and window handling, media_cache.rs save-media,
+stage_dropped_attachment_chunk), used under the Apache License
+2.0 with attribution here; implementations are rewritten in
+TypeScript/Java and modified (audio routed to Music as well as
+video to Movies, Electron context-menu download instead of a
+native media saver, approval-watcher tick skipping instead of a
+protocol poll loop, no canvas/studio workflow). The v0.9.8-
+v0.9.11 welfare/sponsor features, community QR codes, iOS work,
+sing-box sidecar/pool changes, local MCP server and studio
+canvas workflow, Pro licensing UI and the insecure
+accept-all-certificates proxy probe were not adopted. Those
+releases contained no quota-protocol change (quota fields were
+only exposed read-only through the new local MCP tools, which
+were not adopted).

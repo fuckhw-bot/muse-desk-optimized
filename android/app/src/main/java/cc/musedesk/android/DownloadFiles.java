@@ -27,6 +27,23 @@ final class DownloadFiles {
         return semi >= 0 ? m.substring(0, semi).trim() : m;
     }
 
+    /** Where a blob download belongs (upstream v0.9.8 video
+     *  gallery lesson, extended to audio): images to Pictures,
+     *  video to Movies, audio to Music, everything else Downloads.
+     *  Values match MainActivity routing. */
+    static final int GALLERY_NONE = 0;
+    static final int GALLERY_IMAGE = 1;
+    static final int GALLERY_VIDEO = 2;
+    static final int GALLERY_AUDIO = 3;
+
+    static int galleryKind(String mime) {
+        String m = cleanMime(mime);
+        if (isGalleryImageMime(m)) return GALLERY_IMAGE;
+        if (m.startsWith("video/")) return GALLERY_VIDEO;
+        if (m.startsWith("audio/")) return GALLERY_AUDIO;
+        return GALLERY_NONE;
+    }
+
     /** Images that belong in the gallery (not svg/icons). */
     static boolean isGalleryImageMime(String mime) {
         String m = cleanMime(mime);
@@ -55,6 +72,17 @@ final class DownloadFiles {
             case "image/heic": return "heic";
             case "image/heif": return "heif";
             case "image/bmp": return "bmp";
+            case "video/mp4": return "mp4";
+            case "video/quicktime": return "mov";
+            case "video/webm": return "webm";
+            case "video/x-matroska": return "mkv";
+            case "audio/mpeg": return "mp3";
+            case "audio/wav":
+            case "audio/x-wav": return "wav";
+            case "audio/ogg": return "ogg";
+            case "audio/mp4":
+            case "audio/x-m4a": return "m4a";
+            case "audio/flac": return "flac";
             case "application/pdf": return "pdf";
             case "text/plain": return "txt";
             case "application/json": return "json";
@@ -90,6 +118,20 @@ final class DownloadFiles {
                 case "heic": return "image/heic";
                 case "heif": return "image/heif";
                 case "bmp": return "image/bmp";
+                case "mp4":
+                case "m4v": return "video/mp4";
+                case "mov": return "video/quicktime";
+                case "webm": return "video/webm";
+                case "mkv": return "video/x-matroska";
+                case "3gp": return "video/3gpp";
+                case "avi": return "video/x-msvideo";
+                case "mp3": return "audio/mpeg";
+                case "wav": return "audio/wav";
+                case "ogg":
+                case "opus": return "audio/ogg";
+                case "m4a": return "audio/mp4";
+                case "flac": return "audio/flac";
+                case "aac": return "audio/aac";
                 case "pdf": return "application/pdf";
                 case "zip": return "application/zip";
                 case "txt": return "text/plain";

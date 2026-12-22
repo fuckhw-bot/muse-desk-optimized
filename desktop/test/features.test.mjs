@@ -87,3 +87,14 @@ test('backup due, batch selection', () => {
   assert.deepEqual([...sel].sort(), ['a', 'b']);
   assert.deepEqual([...toggleSelection(sel, 'a')], ['b']);
 });
+
+test('markdown preview caps runaway input', () => {
+  const huge = '# 标题\n' + 'x'.repeat(300_000);
+  const html = markdownToHtml(huge);
+  assert.ok(html.length < 220_000, String(html.length));
+  assert.match(html, /预览已截断/);
+  // One mega-line: no inline formatting blowup, text preserved.
+  const line = '**' + 'a'.repeat(50_000) + '**';
+  const out = markdownToHtml(line);
+  assert.ok(out.includes('a'.repeat(1000)));
+});

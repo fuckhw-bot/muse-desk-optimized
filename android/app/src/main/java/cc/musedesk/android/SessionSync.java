@@ -160,8 +160,24 @@ final class SessionSync {
      */
     static int planAutoSync(boolean remoteExists, long remoteUpdatedAt,
                             long lastSyncAt, boolean localChanged) {
+        return planAutoSync(remoteExists, remoteUpdatedAt, lastSyncAt,
+                localChanged, false);
+    }
+
+    /**
+     * sessionNewerThanRemote: a login collected after the remote
+     * file was written. Even on first sync that login must merge,
+     * not be overwritten by the download (upstream v0.9.11
+     * login-then-sync overwrite lesson; mirror desktop).
+     */
+    static int planAutoSync(boolean remoteExists, long remoteUpdatedAt,
+                            long lastSyncAt, boolean localChanged,
+                            boolean sessionNewerThanRemote) {
         boolean remoteNewer = remoteExists && remoteUpdatedAt > lastSyncAt;
-        if (remoteNewer && lastSyncAt <= 0) return PLAN_DOWNLOAD;
+        if (remoteNewer && lastSyncAt <= 0) {
+            return sessionNewerThanRemote
+                    ? PLAN_MERGE_UPLOAD : PLAN_DOWNLOAD;
+        }
         if (remoteNewer && localChanged) return PLAN_MERGE_UPLOAD;
         if (remoteNewer) return PLAN_DOWNLOAD;
         if (localChanged) return PLAN_UPLOAD;
@@ -194,6 +210,46 @@ final class SessionSync {
     static boolean shouldApply(long localUpdatedAt, long remoteUpdatedAt) {
         if (remoteUpdatedAt <= 0) return false;
         return localUpdatedAt <= 0 || remoteUpdatedAt > localUpdatedAt;
+    }
+
+    /**
+     * Domain to export for a cookie seen at queryHost under the
+     * assumed platform domain: __Host- cookies are host-only, so
+     * they export as the exact query host (no leading dot);
+     * everything else keeps the assumed domain.
+     */
+    static String exportDomain(String name, String assumedDomain,
+                               String queryHost) {
+        if (name != null && name.startsWith("__Host-")
+                && queryHost != null && validDomain(queryHost)) {
+            return queryHost.trim().toLowerCase(Locale.ROOT);
+        }
+        return assumedDomain;
+    }
+
+    /**
+     * True when name=value was already exported under a parent of
+     * domain (parentExported keys "name=value@.parent"): the same
+     * cookie reappearing at a subdomain query is the parent-domain
+     * cookie, not a second one (upstream v0.9.8 dedup lesson).
+     */
+    static boolean isParentDomainDuplicate(
+            java.util.Set<String> parentExported, String name,
+            String value, String domain) {
+        if (parentExported == null || domain == null) return false;
+        String host = domain.trim().toLowerCase(Locale.ROOT);
+        if (host.startsWith(".")) host = host.substring(1);
+        int dot = host.indexOf('.');
+        while (dot > 0) {
+            String parent = host.substring(dot + 1);
+            if (parentExported.contains(name + "=" + value + "@." + parent)
+                    || parentExported.contains(
+                            name + "=" + value + "@" + parent)) {
+                return true;
+            }
+            dot = host.indexOf('.', dot + 1);
+        }
+        return false;
     }
 
     /** Canonical sorted name=value@domain/path lines for hashing. */
@@ -248,6 +304,18 @@ final class SessionSync {
         name = sanitizeCookieField(name);
         value = sanitizeCookieField(value);
         domain = validDomain(domain) ? domain.trim() : "";
+        // __Host- must be host-only + Secure + Path=/; a Domain
+        // attribute makes Chromium reject the cookie outright
+        // (upstream v0.9.8 cookie-domain lesson). __Secure- needs
+        // Secure. The setCookie URL host provides host-only scope.
+        boolean hostPrefix = name.startsWith("__Host-");
+        if (hostPrefix) {
+            domain = "";
+            path = "/";
+            secure = true;
+        } else if (name.startsWith("__Secure-")) {
+            secure = true;
+        }
         if (path == null || !path.startsWith("/")
                 || path.contains(";") || path.contains("\r")
                 || path.contains("\n") || path.contains(" ")) {

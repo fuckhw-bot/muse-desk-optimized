@@ -1650,6 +1650,72 @@ public class PureLogicTest {
                 DownloadFiles.filenameFromUrlQuery(
                         "https://x.example/a.png?token=1"), null);
 
+        // ---- v0.9.8-v0.9.11 sync: gallery kinds, cookie domain,
+        // first-sync fresh login ----
+        check("gallery image", DownloadFiles.galleryKind("image/png"),
+                DownloadFiles.GALLERY_IMAGE);
+        check("gallery svg none",
+                DownloadFiles.galleryKind("image/svg+xml"),
+                DownloadFiles.GALLERY_NONE);
+        check("gallery video", DownloadFiles.galleryKind("video/mp4"),
+                DownloadFiles.GALLERY_VIDEO);
+        check("gallery audio", DownloadFiles.galleryKind("audio/mpeg"),
+                DownloadFiles.GALLERY_AUDIO);
+        check("gallery pdf none",
+                DownloadFiles.galleryKind("application/pdf"),
+                DownloadFiles.GALLERY_NONE);
+        check("normalize mp4 octet",
+                DownloadFiles.normalizeMime("clip.mp4",
+                        "application/octet-stream"), "video/mp4");
+        check("normalize mkv octet",
+                DownloadFiles.normalizeMime("clip.mkv", ""),
+                "video/x-matroska");
+        check("normalize mp3 octet",
+                DownloadFiles.normalizeMime("song.mp3", ""),
+                "audio/mpeg");
+        check("normalize m4a octet",
+                DownloadFiles.normalizeMime("voice.m4a", ""),
+                "audio/mp4");
+        check("ext for video mime",
+                DownloadFiles.extensionForMime("video/quicktime"), "mov");
+        check("host cookie export exact host",
+                SessionSync.exportDomain("__Host-session", ".muse.ai",
+                        "www.muse.ai"), "www.muse.ai");
+        check("plain cookie export assumed",
+                SessionSync.exportDomain("SID", ".google.com",
+                        "accounts.google.com"), ".google.com");
+        java.util.Set<String> exported = new java.util.HashSet<>();
+        exported.add("SID=v@.google.com");
+        check("parent dup at subdomain",
+                SessionSync.isParentDomainDuplicate(exported, "SID", "v",
+                        ".accounts.google.com"), true);
+        check("parent dup different value",
+                SessionSync.isParentDomainDuplicate(exported, "SID", "w",
+                        ".accounts.google.com"), false);
+        check("parent dup other domain",
+                SessionSync.isParentDomainDuplicate(exported, "SID", "v",
+                        ".facebook.com"), false);
+        String hostSet = SessionSync.cookieSetString("__Host-s", "v",
+                ".muse.ai", "/chat", 0, false, false, "");
+        check("host cookie no domain attr",
+                hostSet.contains("Domain="), false);
+        check("host cookie path root secure",
+                hostSet.contains("Path=/") && hostSet.contains("Secure"),
+                true);
+        String secureSet = SessionSync.cookieSetString("__Secure-t",
+                "v", ".muse.ai", "/", 0, false, false, "");
+        check("secure cookie forces secure",
+                secureSet.contains("Secure"), true);
+        check("plan first sync download",
+                SessionSync.planAutoSync(true, 200, 0, true, false),
+                SessionSync.PLAN_DOWNLOAD);
+        check("plan first sync fresh login merges",
+                SessionSync.planAutoSync(true, 200, 0, true, true),
+                SessionSync.PLAN_MERGE_UPLOAD);
+        check("plan remote newer local dirty merges",
+                SessionSync.planAutoSync(true, 200, 100, true, false),
+                SessionSync.PLAN_MERGE_UPLOAD);
+
         System.out.println("ALL PASS");
     }
 }

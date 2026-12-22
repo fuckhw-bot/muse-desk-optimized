@@ -6,6 +6,7 @@ import {
   isUsableTransferFile,
   normalizePastedFileName,
   replaceExtWithJpg,
+  selectAttachmentBatch,
 } from '../src/lib/attachmentFiles.ts';
 import { steppedDownscaleSizes } from '../src/lib/avatarCutout.ts';
 import {
@@ -57,4 +58,17 @@ test('subscription info placeholder nodes dropped', () => {
   ].join('\n'));
   assert.equal(r.proxies.length, 1);
   assert.equal(r.proxies[0].label, 'HK01');
+});
+
+test('attachment batch budget: count and total bytes', () => {
+  const f = (size) => ({ size });
+  const mb = 1024 * 1024;
+  let r = selectAttachmentBatch([f(60 * mb), f(60 * mb), f(1)], 0);
+  assert.equal(r.accepted.length, 2);
+  assert.equal(r.rejected.length, 1);
+  r = selectAttachmentBatch([f(1), f(1), f(1)], 9);
+  assert.equal(r.accepted.length, 1);
+  assert.equal(r.rejected.length, 2);
+  r = selectAttachmentBatch([], 0);
+  assert.deepEqual(r, { accepted: [], rejected: [] });
 });

@@ -9,6 +9,7 @@ import {
   syncRetryDelayMs, planAutoSync, encodeSyncStatus, parseSyncStatus,
   normalizeNasAddress, friendlySyncError,
   shouldCollectSyncSession, shouldApplySyncSession, tryParseSyncPayload,
+  cookieWriteShape,
 } from '../src/lib/syncPayload.ts';
 import { parseQuotaLabel, parseQuotaPayload, parseQuotaProbe } from '../src/lib/quota.ts';
 import { PLATFORM_HOME_URL } from '../src/types.ts';
@@ -530,4 +531,36 @@ test('social accounts + fingerprint prefs roundtrip; clearing propagates', () =>
   assert.equal(legacy.accounts[0].userAgentPreset, undefined);
   assert.equal(legacy.accounts[0].language, '');
   assert.equal(legacy.accounts[0].customUserAgent, '');
+});
+
+test('first sync: login newer than remote merges, not overwritten', () => {
+  // Starter accounts + established remote: download (existing).
+  assert.equal(planAutoSync({ remoteExists: true, remoteUpdatedAt: 200,
+    lastSyncAt: 0, dataUpdatedAt: 999 }), 'download');
+  // Fresh login collected after the remote file was written.
+  assert.equal(planAutoSync({ remoteExists: true, remoteUpdatedAt: 200,
+    lastSyncAt: 0, dataUpdatedAt: 999, sessionUpdatedAt: 300 }),
+    'merge-upload');
+  // Session older than remote does not block the download.
+  assert.equal(planAutoSync({ remoteExists: true, remoteUpdatedAt: 200,
+    lastSyncAt: 0, dataUpdatedAt: 999, sessionUpdatedAt: 150 }),
+    'download');
+});
+
+test('cookieWriteShape: __Host- stays host-only, __Secure- forces Secure', () => {
+  assert.deepEqual(
+    cookieWriteShape({ name: '__Host-session', domain: '.muse.ai',
+      path: '/chat', secure: false }),
+    { path: '/', secure: true });
+  assert.deepEqual(
+    cookieWriteShape({ name: '__Secure-token', domain: '.muse.ai',
+      path: '/', secure: false }),
+    { domain: '.muse.ai', path: '/', secure: true });
+  assert.deepEqual(
+    cookieWriteShape({ name: 'plain', domain: '.muse.ai',
+      path: '/x', secure: false }),
+    { domain: '.muse.ai', path: '/x', secure: false });
+  assert.deepEqual(
+    cookieWriteShape({ name: 'hostonly', domain: 'www.muse.ai' }),
+    { path: '/', secure: false });
 });

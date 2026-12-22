@@ -20,6 +20,7 @@ import {
 } from '../lib/groupRound';
 import {
   hasTransferFiles,
+  selectAttachmentBatch,
   isHeicMimeOrName,
   isUsableTransferFile,
   normalizePastedFileName,
@@ -168,8 +169,14 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
     setFeedback('');
     try {
       const added: ExtractedDoc[] = [];
-      const list = Array.from(files as ArrayLike<File>)
-        .filter(isUsableTransferFile).slice(0, 10);
+      const candidates = Array.from(files as ArrayLike<File>)
+        .filter(isUsableTransferFile);
+      // Batch budget: at most 10 docs / 100MB staged at once.
+      const { accepted: list, rejected } =
+        selectAttachmentBatch(candidates, docs.length);
+      if (rejected.length) {
+        setFeedback(`附件总量超限（最多 10 个 / 100MB），${rejected.length} 个未添加`);
+      }
       for (let i = 0; i < list.length; i += 1) {
         const file = list[i];
         const name = normalizePastedFileName(file.name, file.type, i, Date.now());

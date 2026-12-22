@@ -634,6 +634,26 @@ export function syncRetryDelayMs(
   return Math.min(1000 * 2 ** Math.max(0, attempt), 15_000);
 }
 
+/** __Host- cookies must be host-only, Secure, Path=/ — writing
+ *  them with a Domain attribute is rejected by Chromium and the
+ *  login cookie silently never lands (叠号 v0.9.8 cookie-domain
+ *  export lesson). __Secure- likewise requires Secure. */
+export function cookieWriteShape(cookie: {
+  name: string;
+  domain: string;
+  path?: string;
+  secure?: boolean;
+}): { domain?: string; path: string; secure: boolean } {
+  const hostPrefix = cookie.name.startsWith('__Host-');
+  return {
+    ...(hostPrefix || !cookie.domain.startsWith('.')
+      ? {} : { domain: cookie.domain }),
+    path: hostPrefix ? '/' : (cookie.path || '/'),
+    secure: cookie.secure === true || hostPrefix
+      || cookie.name.startsWith('__Secure-'),
+  };
+}
+
 export type AutoSyncPlan = 'none' | 'download' | 'upload' | 'merge-upload';
 
 /**
@@ -655,7 +675,15 @@ export function planAutoSync(input: {
     && input.remoteUpdatedAt > input.lastSyncAt;
   const localDirty = input.dataUpdatedAt > input.lastSyncAt
     || (input.sessionUpdatedAt ?? 0) > input.lastSyncAt;
-  if (remoteNewer && input.lastSyncAt <= 0) return 'download';
+  // First sync normally downloads (starter accounts must not push
+  // over the established file) — but a login session collected
+  // AFTER the remote file was written is fresher than anything in
+  // it: merging keeps that login instead of the download silently
+  // overwriting it (叠号 v0.9.11 login-then-sync overwrite lesson).
+  if (remoteNewer && input.lastSyncAt <= 0) {
+    return (input.sessionUpdatedAt ?? 0) > input.remoteUpdatedAt
+      ? 'merge-upload' : 'download';
+  }
   if (remoteNewer && localDirty) return 'merge-upload';
   if (remoteNewer) return 'download';
   if (localDirty) return 'upload';

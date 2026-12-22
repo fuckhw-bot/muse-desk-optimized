@@ -75,3 +75,33 @@ export function isUsableTransferFile(
 ): boolean {
   return file.size > 0 || (file.name ?? '').trim().length > 0;
 }
+
+/**
+ * Total staged-attachment budget per batch (叠号 v0.9.8 dropped-
+ * attachment staging cap lesson): per-file caps alone let ten
+ * 50MB documents stage half a gigabyte in the renderer. Files
+ * are admitted in order until the batch budget is exhausted.
+ */
+export const MAX_ATTACHMENT_BATCH_BYTES = 100 * 1024 * 1024;
+export const MAX_ATTACHMENT_FILES = 10;
+
+export function selectAttachmentBatch<T extends { size: number }>(
+  files: readonly T[],
+  existingCount: number,
+  maxBytes: number = MAX_ATTACHMENT_BATCH_BYTES,
+  maxFiles: number = MAX_ATTACHMENT_FILES
+): { accepted: T[]; rejected: T[] } {
+  const accepted: T[] = [];
+  const rejected: T[] = [];
+  let total = 0;
+  for (const file of files) {
+    if (existingCount + accepted.length >= maxFiles
+      || total + Math.max(0, file.size) > maxBytes) {
+      rejected.push(file);
+    } else {
+      accepted.push(file);
+      total += Math.max(0, file.size);
+    }
+  }
+  return { accepted, rejected };
+}

@@ -9,6 +9,7 @@ import {
   sanitizeSession,
   shouldAutoHibernate,
   shouldThrottleBackground,
+  shouldWakeTab,
 } from '../src/lib/keepAlive.ts';
 
 test('keepalive level defaults to standard, only off/strong pass through', () => {
@@ -108,4 +109,17 @@ test('quota sweep honors interval pref and protocol-direct switch', () => {
   assert.equal(quotaSweepDue({ ...base, lastSweepAt: base.now - 15 * 60_000 }), true);
   assert.equal(quotaSweepDue({ ...base, intervalMinutes: 60, lastSweepAt: base.now - 30 * 60_000 }), false);
   assert.equal(quotaSweepDue({ ...base, intervalMinutes: 999 }), true); // invalid -> 15
+});
+
+test('shouldWakeTab: dedupes rapid wakes, focus upgrade still wakes', () => {
+  assert.equal(shouldWakeTab({ now: 1000, lastWakeAt: 0,
+    lastWakeFocused: false, focus: false }), true);
+  assert.equal(shouldWakeTab({ now: 1100, lastWakeAt: 1000,
+    lastWakeFocused: false, focus: false }), false);
+  assert.equal(shouldWakeTab({ now: 1100, lastWakeAt: 1000,
+    lastWakeFocused: true, focus: true }), false);
+  assert.equal(shouldWakeTab({ now: 1100, lastWakeAt: 1000,
+    lastWakeFocused: false, focus: true }), true);
+  assert.equal(shouldWakeTab({ now: 1500, lastWakeAt: 1000,
+    lastWakeFocused: true, focus: false }), true);
 });

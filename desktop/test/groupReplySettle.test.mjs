@@ -4,6 +4,7 @@ import {
   groupPollDeadlineMs,
   replyAsksChoice,
   replyMentionsMediaKind,
+  replyLooksRefusalOrError,
   replyPromisesAsyncMedia,
   stripWidgetPlaceholders,
 } from '../src/lib/groupRound.ts';
@@ -68,4 +69,25 @@ test('widget placeholders are stripped and blank lines collapsed', () => {
   assert.equal(stripWidgetPlaceholders('[[hatch_widget:x]]'), '');
   assert.equal(stripWidgetPlaceholders('没有占位符的回复'), '没有占位符的回复');
   assert.equal(stripWidgetPlaceholders(''), '');
+});
+
+test('refusal/error settles: no extended media wait', () => {
+  for (const reply of [
+    '抱歉，我无法生成这个视频。',
+    '正在为你生成视频，但生成失败了，请重试。',
+    "Sorry, I can't generate that video.",
+    'Something went wrong while generating your image.',
+  ]) {
+    assert.equal(replyLooksRefusalOrError(reply), true, reply);
+    assert.equal(groupPollDeadlineMs('做个视频', reply, BASE), BASE, reply);
+  }
+  assert.equal(replyLooksRefusalOrError('好的，正在生成视频'), false);
+  assert.equal(replyLooksRefusalOrError(''), false);
+});
+
+test('choice question / widget placeholder settles despite media promise', () => {
+  assert.equal(groupPollDeadlineMs('做个视频',
+    '我来生成视频，你想选哪一个风格？写实还是卡通？', BASE), BASE);
+  assert.equal(groupPollDeadlineMs('做个视频',
+    '正在生成视频 [[hatch_widget:abc]]', BASE), BASE);
 });

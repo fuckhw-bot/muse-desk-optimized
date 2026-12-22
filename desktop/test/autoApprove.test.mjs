@@ -263,3 +263,18 @@ test('guard: real innerText shape (description + trailing button labels)', () =>
   vm.runInContext(autoApproveScript(true), card.sandbox);
   assert.equal(card.btnEls[0].clicked, 1);
 });
+
+test('idle backoff: empty scans skip ticks, DOM change resets', () => {
+  const { sandbox } = makePage({
+    promptText: '普通聊天，没有授权请求。',
+    buttons: ['发送'],
+  });
+  let tick = null;
+  sandbox.setInterval = (fn) => { tick = fn; return 0; };
+  vm.runInContext(autoApproveScript(true), sandbox);
+  assert.equal(typeof tick, 'function');
+  // Scans happen on ticks 1,2,4,9,... (skip 0,1,4,9 between).
+  for (let i = 0; i < 20; i++) tick();
+  const empty = sandbox.__aiproAutoApproveEmptyScans;
+  assert.ok(empty >= 4 && empty <= 7, `emptyScans=${empty}`);
+});

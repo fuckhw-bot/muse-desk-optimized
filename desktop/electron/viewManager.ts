@@ -46,6 +46,7 @@ import {
 } from '../src/lib/parsers';
 import {
   canonicalSessionCookies,
+  cookieWriteShape,
   shouldApplySyncSession,
   shouldCollectSyncSession,
   SYNC_SESSION_LIMITS,
@@ -113,6 +114,7 @@ import {
   quotaSweepDue,
   shouldAutoHibernate,
   shouldThrottleBackground,
+  shouldWakeTab,
   type KeepAliveLevel,
   type SessionState,
 } from '../src/lib/keepAlive';
@@ -151,6 +153,9 @@ interface TabInstance {
    *  dedup). Lives on the tab instance, so a rebuilt view starts
    *  uncached and always gets its first setBounds. */
   lastBounds?: { x: number; y: number; width: number; height: number };
+  /** Last wakeTab dispatch (focus-jitter dedup, see keepAlive). */
+  lastWakeAt?: number;
+  lastWakeFocused?: boolean;
 }
 
 interface AccountTabGroup {
@@ -699,6 +704,15 @@ export class ViewManager {
   private wakeTab(tab: TabInstance, focus: boolean): void {
     const wc = tab.view.webContents;
     if (wc.isDestroyed()) return;
+    const now = Date.now();
+    if (!shouldWakeTab({
+      now,
+      lastWakeAt: tab.lastWakeAt ?? 0,
+      lastWakeFocused: tab.lastWakeFocused === true,
+      focus,
+    })) return;
+    tab.lastWakeAt = now;
+    tab.lastWakeFocused = focus;
     try { wc.setBackgroundThrottling(false); } catch { /* ignore */ }
     if (focus) { try { wc.focus(); } catch { /* ignore */ } }
     void wc.executeJavaScript(
@@ -3940,14 +3954,16 @@ export class ViewManager {
           if (cookie.expires && cookie.expires <= nowSec) continue;
           try {
             const host = cookie.domain.replace(/^\./, '');
+            // __Host- must stay host-only/Secure/Path=/ or
+            // Chromium rejects the write (see cookieWriteShape).
+            const shape = cookieWriteShape(cookie);
             await ses.cookies.set({
-              url: `https://${host}${cookie.path || '/'}`,
+              url: `https://${host}${shape.path}`,
               name: cookie.name,
               value: cookie.value,
-              // Leading dot = domain cookie; otherwise host-only.
-              ...(cookie.domain.startsWith('.') ? { domain: cookie.domain } : {}),
-              path: cookie.path || '/',
-              secure: cookie.secure,
+              ...(shape.domain ? { domain: shape.domain } : {}),
+              path: shape.path,
+              secure: shape.secure,
               httpOnly: cookie.httpOnly,
               ...(cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
               expirationDate: cookie.expires
@@ -4081,16 +4097,23 @@ export class ViewManager {
         // https + long-expiry defaults.
         const isDomainCookie = cookie.hostOnly === false
           || cookie.domain.startsWith('.');
+        const shape = cookieWriteShape({
+          name: cookie.name,
+          domain: isDomainCookie
+            ? (cookie.domain.startsWith('.')
+              ? cookie.domain : `.${host}`)
+            : host,
+          path: cookie.path,
+          secure: cookie.secure || cookie.sameSite === 'no_restriction',
+        });
         await ses.cookies.set({
-          url: `${cookie.secure || account.url.startsWith('https:')
-            ? 'https' : 'http'}://${host}${cookie.path || '/'}`,
+          url: `${shape.secure || account.url.startsWith('https:')
+            ? 'https' : 'http'}://${host}${shape.path}`,
           name: cookie.name,
           value: cookie.value,
-          ...(isDomainCookie
-            ? { domain: cookie.domain.startsWith('.')
-              ? cookie.domain : `.${host}` } : {}),
-          path: cookie.path || '/',
-          secure: cookie.secure || cookie.sameSite === 'no_restriction',
+          ...(shape.domain ? { domain: shape.domain } : {}),
+          path: shape.path,
+          secure: shape.secure,
           httpOnly: cookie.httpOnly,
           ...(cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
           ...(cookie.session ? {} : {

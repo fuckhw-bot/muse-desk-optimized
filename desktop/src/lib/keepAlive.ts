@@ -51,6 +51,27 @@ export function powerBlockerType(settings: {
     : null;
 }
 
+/**
+ * Wake/focus de-jitter (叠号 v0.9.11 focus-jitter lesson): account
+ * activation, overlay close, window focus and load-complete can
+ * all wake the same tab within a few hundred ms; re-dispatching
+ * resize/visibility/focus events each time makes SPAs relayout
+ * and steal input focus repeatedly. A wake inside the window is
+ * redundant unless it newly requests keyboard focus.
+ */
+export const WAKE_DEDUPE_MS = 400;
+
+export function shouldWakeTab(input: {
+  now: number;
+  lastWakeAt: number;
+  lastWakeFocused: boolean;
+  focus: boolean;
+}): boolean {
+  if (input.lastWakeAt <= 0) return true;
+  if (input.now - input.lastWakeAt >= WAKE_DEDUPE_MS) return true;
+  return input.focus && !input.lastWakeFocused;
+}
+
 /** Auto-hibernate of idle hidden accounts (pinned/visible excluded by caller). */
 export function shouldAutoHibernate(
   level: KeepAliveLevel,

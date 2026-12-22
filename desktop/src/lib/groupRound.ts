@@ -113,11 +113,38 @@ export function replyAsksChoice(text: string): boolean {
  * video gets ~420s and image/audio (or an unspecified promise) ~180s.
  * Never shrinks below the base budget.
  */
+const REFUSAL_OR_ERROR_PATTERNS: RegExp[] = [
+  /无法(生成|绘制|制作|创建|完成|处理|提供|帮助)/,
+  /(抱歉|对不起)[^。！？\n]{0,40}(无法|不能|失败|出错)/,
+  /(生成|请求|操作|处理)(失败|出错|出现错误|遇到问题)/,
+  /\b(i (?:can'?t|cannot|am unable to)|sorry,? (?:i|but))\b[^.!?\n]{0,60}\b(generate|create|make|complete|help)\b/i,
+  /\b(generation|request) (?:failed|error)\b/i,
+  /\bsomething went wrong\b/i,
+];
+
+/**
+ * The reply already refused or errored: no async media is coming,
+ * so polling must not sit on the extended media budget waiting
+ * for it (叠号 v0.9.8+ settle lesson, original word lists).
+ */
+export function replyLooksRefusalOrError(text: string): boolean {
+  if (!text) return false;
+  return REFUSAL_OR_ERROR_PATTERNS.some((re) => re.test(text));
+}
+
 export function groupPollDeadlineMs(
   prompt: string,
   replySoFar: string,
   baseMs: number
 ): number {
+  // A choice question, an interactive widget placeholder, or a
+  // refusal/error settles the round: the promised media cannot
+  // arrive without the user, or at all.
+  if (replyAsksChoice(replySoFar)
+    || replyLooksRefusalOrError(replySoFar)
+    || /\[\[(?:hatch_widget|muse_options)/.test(replySoFar)) {
+    return baseMs;
+  }
   if (!replyPromisesAsyncMedia(replySoFar)) return baseMs;
   const kind = replyMentionsMediaKind(replySoFar, prompt);
   const extended = kind === 'video' ? GROUP_POLL_VIDEO_MS : GROUP_POLL_MEDIA_MS;

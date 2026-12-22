@@ -236,6 +236,26 @@ export function showWebContextMenu(
     );
   }
 
+  // Video/audio save (叠号 v0.9.8 save-media-to-downloads lesson):
+  // generated clips in chat previously had no save entry at all —
+  // only images did. Same session download path (cookies/proxy +
+  // will-download bar) as image save.
+  if ((params.mediaType === 'video' || params.mediaType === 'audio')
+    && params.srcURL) {
+    const kind = params.mediaType === 'video' ? '视频' : '音频';
+    items.push(
+      {
+        label: `${kind}另存为…`,
+        click: () => wc.downloadURL(params.srcURL),
+      },
+      {
+        label: `复制${kind}地址`,
+        click: () => clipboard.writeText(params.srcURL),
+      },
+      { type: 'separator' }
+    );
+  }
+
   if (params.mediaType === 'image' && params.srcURL) {
     items.push(
       {
