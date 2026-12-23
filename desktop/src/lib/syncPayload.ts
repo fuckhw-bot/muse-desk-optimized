@@ -48,6 +48,7 @@ import type { PromptTemplate } from './features';
 import {
   IMPORT_CAPS, capString, dedupeById, isHttpUrl, sanitizeSyncSettings,
 } from './sanitize.ts';
+import { accountEmailFromRecord, normalizeAccountEmail } from './accountEmail.ts';
 
 export type SyncDevice = 'android' | 'windows' | 'macos';
 
@@ -59,6 +60,7 @@ export interface SyncAccount {
   pinned: boolean;
   tags: string[];
   note: string;
+  accountEmail?: string;
   /** Per-account IANA timezone; undefined in old payloads (keep local). */
   timezone?: string;
   /** Opt-in to login-state sync; undefined in old payloads (keep local). */
@@ -163,6 +165,7 @@ export function buildSyncPayload(input: {
       pinned: Boolean(a.pinned),
       tags: [...(a.tags ?? [])],
       note: a.note ?? '',
+      ...(normalizeAccountEmail(a.accountEmail) ? { accountEmail: normalizeAccountEmail(a.accountEmail)! } : {}),
       ...(a.timezone ? { timezone: a.timezone } : {}),
       syncLoginState: Boolean(a.syncLoginState),
       ...(a.avatarUrl && /^https:\/\//i.test(a.avatarUrl)
@@ -251,6 +254,7 @@ export function parseSyncPayload(jsonText: string): SyncPayload {
           ? item.tags.split(',').map((t) => t.trim()).filter(Boolean).slice(0, 12)
           : [],
       note: capString(item.note, IMPORT_CAPS.note),
+      ...(accountEmailFromRecord(item) ? { accountEmail: accountEmailFromRecord(item)! } : {}),
       ...(typeof item.timezone === 'string' && item.timezone.trim()
         ? { timezone: item.timezone.trim().slice(0, 64) } : {}),
       ...(typeof item.syncLoginState === 'boolean'
@@ -761,6 +765,7 @@ export function legacyConfigToSyncPayload(jsonText: string): SyncPayload {
         pinned: a.pinned,
         tags: a.tags,
         note: a.note,
+        accountEmail: a.accountEmail ?? a.account_email ?? a.alias,
         avatarUrl: a.avatarUrl,
         quotaLabel: a.quotaLabel,
         quotaCheckedAt: a.quotaCheckedAt,
@@ -822,6 +827,7 @@ export function mergeSyncPayload(
       pinned: sync.pinned,
       tags: [...sync.tags],
       note: sync.note,
+      accountEmail: sync.accountEmail ?? existing.accountEmail,
       timezone: sync.timezone ?? existing.timezone,
       // Fingerprint: present-in-payload wins (''/auto clears), absent
       // (old payload) keeps local.

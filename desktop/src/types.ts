@@ -334,6 +334,8 @@ export interface Account {
   /** Identity fetched once after first login; auto-fetch stops after this. */
   profileSyncedAt?: number;
   note: string;
+  /** Login email when known (sync/import, 叠号 v0.9.12); display only. */
+  accountEmail?: string;
   pinned: boolean;
   proxyUrl: string;
   /** Per-account IANA timezone (e.g. America/New_York); empty/undefined

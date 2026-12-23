@@ -155,3 +155,26 @@ accept-all-certificates proxy probe were not adopted. Those
 releases contained no quota-protocol change (quota fields were
 only exposed read-only through the new local MCP tools, which
 were not adopted).
+
+The group-relay produced-media note, vault/Stripe approval danger
+terms for the auto-approve watcher, account-email normalization
+in sync/import payloads, the proxy initial-load watchdog race
+guard, and the Android 16 WebView crash-safety measures
+(safe JS injection, renderer priority, saved-state hierarchy
+removal, earlier memory trim) are adapted from that project's
+v0.9.12 (group_chat.rs media relay note, protocol_muse.rs
+vault_preapproval/stripe_link_checkout_approval approval types,
+storage.rs normalize_account_email, webview_lifecycle.rs proxy
+timeout deadline, AccountSessionPlugin/AccountWebActivity/
+RecentAccountPages Android crash fixes), used under the Apache
+License 2.0 with attribution here; implementations are rewritten
+in TypeScript/Java and modified (media filenames extracted from
+reply text since AI Pro group chat relays text only, no Noise
+direct-chat or Muse Space preview layer, Electron load
+generation guard instead of a Tauri webview deadline). The
+v0.9.12 English i18n, settings refactor, welfare/sponsor/QR
+features, Muse Space preview, Noise handshake/daemon protocol
+work, local-gateway media/cooldown config and Tauri/WebView2
+specifics were not adopted. That release's quota work was a
+protocol-API quota refresh with no AI Pro equivalent adopted
+here; no quota-protocol change is claimed.

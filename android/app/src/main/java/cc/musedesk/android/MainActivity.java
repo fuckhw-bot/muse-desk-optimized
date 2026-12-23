@@ -161,7 +161,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.5.6";
+    private static final String APP_VERSION = "2.5.7";
 
     static final class Account {
         String id;
@@ -2966,9 +2966,9 @@ public class MainActivity extends Activity {
                     // the pref at page-start / document-start.
                     for (WebView view : liveViews.values()) {
                         try {
-                            view.evaluateJavascript(next
+                            safeEval(view, next
                                     ? AutoApprove.script(true)
-                                    : AutoApprove.setScript(false), null);
+                                    : AutoApprove.setScript(false));
                         } catch (Exception ignored) { }
                     }
                     toast(next ? "自动审批已开启" : "自动审批已关闭");
@@ -6272,7 +6272,7 @@ public class MainActivity extends Activity {
         Long lastProbe = lastGoogleBlockProbeAt.get(account.id);
         if (lastProbe != null && now - lastProbe < 5_000) return;
         lastGoogleBlockProbeAt.put(account.id, now);
-        view.evaluateJavascript(WebCompat.GOOGLE_BLOCK_PROBE_JS, null);
+        safeEval(view, WebCompat.GOOGLE_BLOCK_PROBE_JS);
     }
 
     private void onGoogleBlockProbe(String accountId, WebView view,
@@ -9130,13 +9130,13 @@ public class MainActivity extends Activity {
     private void injectMuseChrome(WebView view, Account account) {
         if (view == null || account == null) return;
         if (!"muse".equals(account.platform)) return;
-        try { view.evaluateJavascript(MUSE_HIDE_BOTTOM_BAR_SCRIPT, null); }
+        try { safeEval(view, MUSE_HIDE_BOTTOM_BAR_SCRIPT); }
         catch (Exception ignored) { }
     }
 
     private void injectDarkCss(WebView view) {
         if (!isDark || view == null) return; // light mode untouched
-        try { view.evaluateJavascript(DARK_CSS_SCRIPT, null); }
+        try { safeEval(view, DARK_CSS_SCRIPT); }
         catch (Exception ignored) { }
     }
 
@@ -9183,6 +9183,14 @@ public class MainActivity extends Activity {
      *  detach, stop, drop JS bridges/clients, then destroy.
      *  (loadUrl("about:blank") right before destroy raced the
      *  renderer on some OEM WebViews.) */
+    /** Crash-safe JS injection (叠号 v0.9.12 Android 16 lesson):
+     *  evaluateJavascript on a dying renderer can throw. */
+    private void safeEval(WebView w, String script) {
+        if (w == null) return;
+        try { w.evaluateJavascript(script, null); }
+        catch (Throwable ignored) { }
+    }
+
     private void destroyWebViewSafely(WebView w) {
         if (w == null) return;
         try {
@@ -9217,6 +9225,13 @@ public class MainActivity extends Activity {
         WebView w;
         try {
             w = new WebView(this);
+            if (android.os.Build.VERSION.SDK_INT
+                    >= android.os.Build.VERSION_CODES.O) {
+                try {
+                    w.setRendererPriorityPolicy(
+                            WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                } catch (Throwable ignored) { }
+            }
             if (WebViewFeature.isFeatureSupported(
                     WebViewFeature.MULTI_PROFILE)) {
                 // Must set the profile before any load.
@@ -9278,24 +9293,24 @@ public class MainActivity extends Activity {
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
                 injectDarkCss(view);
-                view.evaluateJavascript(BLOB_DOWNLOAD_SCRIPT, null);
+                safeEval(view, BLOB_DOWNLOAD_SCRIPT);
                 // Identity hook is Muse-only; other platforms get
                 // no fetch/XHR wrapping at all.
                 if (identitySyncSupported(account)) {
-                    view.evaluateJavascript(IDENTITY_HOOK_SCRIPT, null);
+                    safeEval(view, IDENTITY_HOOK_SCRIPT);
                 }
                 // Quota network hook (muse/hark): document-start
                 // injection below is primary; this covers WebViews
                 // without DOCUMENT_START_SCRIPT and SPA reloads.
                 if (QuotaHook.supports(account.platform)) {
-                    view.evaluateJavascript(QuotaHook.SCRIPT, null);
+                    safeEval(view, QuotaHook.SCRIPT);
                 }
                 // Auto-approve watcher (opt-in): re-checked per page
                 // so toggling needs no view recreation. OAuth popups
                 // deliberately get no watcher.
                 if (autoApproveEnabled()) {
-                    view.evaluateJavascript(
-                            AutoApprove.script(true), null);
+                    safeEval(view, 
+                            AutoApprove.script(true));
                 }
             }
 
@@ -9310,8 +9325,8 @@ public class MainActivity extends Activity {
                 // Watcher re-inject (install-once + scan): covers
                 // page-start injection landing in the previous doc.
                 if (autoApproveEnabled()) {
-                    view.evaluateJavascript(
-                            AutoApprove.script(true), null);
+                    safeEval(view, 
+                            AutoApprove.script(true));
                 }
                 injectMuseChrome(view, account);
                 persistLiveSession();
@@ -9321,7 +9336,7 @@ public class MainActivity extends Activity {
                 // Navigation only schedules a login CHECK; avatar/name
                 // fetch waits for a logged_in verdict (guest pages share
                 // the app URL, so URL alone never proves login).
-                view.evaluateJavascript(REPLY_WATCH_SCRIPT, null);
+                safeEval(view, REPLY_WATCH_SCRIPT);
                 maybeGoogleBlockProbe(view, url, account, false);
                 if (isLoginUrl(account, url)) applyNotLoggedIn(account);
                 else {
@@ -12150,6 +12165,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
+        // Android 16: WebView hierarchy state can crash / bloat
+        // the saved bundle; we restore from our own fields below.
+        outState.remove("android:viewHierarchyState");
         outState.putInt("tab2", currentTab);
         outState.putBoolean("inWeb", inWebView);
         outState.putString("activeId", activeId);
@@ -12327,7 +12345,7 @@ public class MainActivity extends Activity {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= TRIM_MEMORY_RUNNING_MODERATE) {
             avatarCache.clear();
             platformIconCache.clear();
         }

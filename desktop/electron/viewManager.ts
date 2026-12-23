@@ -69,6 +69,7 @@ import { decideProfileUpdate } from '../src/lib/profileValidation';
 import { parseAccountTimezone } from '../src/lib/timezone';
 import { autoApproveSetScript } from '../src/lib/autoApprove';
 import { normalizeProxyRules } from '../src/lib/proxyRules';
+import { loadTimeoutMs, loadWatchdogShouldFire } from '../src/lib/loadWatchdog.ts';
 import {
   isLocalProxyBridgeAlive,
   resolveLocalHttpProxy,
@@ -154,6 +155,8 @@ interface TabInstance {
    *  uncached and always gets its first setBounds. */
   lastBounds?: { x: number; y: number; width: number; height: number };
   /** Last wakeTab dispatch (focus-jitter dedup, see keepAlive). */
+  loadGen?: number;
+  watchdogFiredGen?: number;
   lastWakeAt?: number;
   lastWakeFocused?: boolean;
 }
@@ -2162,6 +2165,30 @@ export class ViewManager {
 
     wc.on('did-start-loading', () => {
       tab.loading = true;
+      // Proxy load watchdog (叠号 v0.9.12 race lesson): proxied
+      // first loads get a longer budget, and a timer armed for
+      // an earlier navigation never fails a later/finished one.
+      const armedGen = (tab.loadGen = (tab.loadGen ?? 0) + 1);
+      const armedUrl = tab.url;
+      const usesProxy = Boolean(
+        (this.store.getAccount(account.id)?.proxyUrl ?? '').trim()
+        || this.store.getSettings().globalProxyUrl.trim());
+      setTimeout(() => {
+        if (wc.isDestroyed() || !loadWatchdogShouldFire({
+          armedGen, currentGen: tab.loadGen ?? 0,
+          stillLoading: tab.loading, armedUrl, currentUrl: tab.url,
+        })) return;
+        tab.watchdogFiredGen = armedGen;
+        const rtW = this.runtime.get(account.id);
+        if (rtW && isActiveTab()) {
+          rtW.status = 'error';
+          rtW.errorMessage = usesProxy
+            ? '页面加载超时（代理较慢或不可用），可重试或检查代理'
+            : '页面加载超时，可重试或检查网络';
+        }
+        this.syncLayout();
+        this.emitSnapshot();
+      }, loadTimeoutMs(usesProxy));
       tab.navSynced = false; // a real (re)load re-runs nav sync once
       const rt = this.runtime.get(account.id);
       if (rt && isActiveTab()) {
@@ -2174,6 +2201,18 @@ export class ViewManager {
 
     wc.on('did-stop-loading', () => {
       tab.loading = false;
+      // A load that eventually arrives clears its own watchdog
+      // error (never a real did-fail-load error).
+      if (tab.watchdogFiredGen !== undefined
+        && tab.watchdogFiredGen === tab.loadGen) {
+        tab.watchdogFiredGen = undefined;
+        const rtW = this.runtime.get(account.id);
+        if (rtW && rtW.status === 'error'
+          && /页面加载超时/.test(rtW.errorMessage ?? '')) {
+          rtW.status = 'active';
+          rtW.errorMessage = undefined;
+        }
+      }
       wc.setBackgroundThrottling(
         shouldThrottleBackground(
           this.keepAliveLevel(),

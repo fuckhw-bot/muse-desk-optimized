@@ -155,6 +155,28 @@ export function groupPollDeadlineMs(
  * Remove internal widget placeholders (e.g. [[hatch_widget:...]])
  * from extracted reply text and collapse the blank lines they leave.
  */
+/** Media filenames a reply claims to have produced (deduped, capped). */
+export function relayMediaNames(reply: string): string[] {
+  const names: string[] = [];
+  const re = /[\w\-\u4e00-\u9fff]+\.(?:mp4|mov|webm|mkv|png|jpe?g|webp|gif|mp3|wav|m4a|ogg|pdf|zip)/gi;
+  for (const m of (reply || '').matchAll(re)) {
+    if (!names.includes(m[0])) names.push(m[0]);
+    if (names.length >= 8) break;
+  }
+  return names;
+}
+
+/**
+ * Relay note (叠号 v0.9.12 group video relay lesson): the next
+ * account only receives text, so name the produced media files
+ * explicitly instead of letting it assume the video/image itself
+ * was attached. Empty when the reply produced no named media.
+ */
+export function relayMediaNote(reply: string): string {
+  const names = relayMediaNames(reply);
+  return names.length ? `[上一位已产出文件（未随文本传递）: ${names.join(', ')}]` : '';
+}
+
 export function stripWidgetPlaceholders(text: string): string {
   if (!text) return text;
   return text

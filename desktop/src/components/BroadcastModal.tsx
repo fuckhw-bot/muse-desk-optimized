@@ -14,6 +14,7 @@ import {
 import {
   groupPollDeadlineMs,
   groupRoundSummaryText,
+  relayMediaNote,
   replyAsksChoice,
   replyPromisesAsyncMedia,
   summarizeGroupRound,
@@ -241,8 +242,9 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
         let previousName = '';
         for (const acct of chosen) {
           if (cancelRef.current) break;
+          const mediaNote = previous ? relayMediaNote(previous) : '';
           const text = previous
-            ? `${fullPrompt}\n\n上一位「${previousName}」的回复：\n${previous}\n\n请在此基础上继续。`
+            ? `${fullPrompt}\n\n上一位「${previousName}」的回复：\n${previous}${mediaNote ? `\n\n${mediaNote}` : ''}\n\n请在此基础上继续。`
             : fullPrompt;
           previous = await runOne(acct, text, gen);
           previousName = acct.note?.trim() || acct.name;
