@@ -1,4 +1,8 @@
-# QA 2.5.8
+# QA 2.5.9
+
+注：v2.5.8 标签的 macOS CI 排队后被取消（草稿 8 资产，
+未发布），按发版铁律升小版本 2.5.9 重打标签，代码内容
+与 2.5.8 相同（仅版本号）。
 
 叠号 v0.9.13（单提交 c34fa71，47 文件 +5124/-725：前端增量
 热更与最低版本校验、macOS 13 兼容、群聊媒体互传、小豆多媒体
@@ -81,7 +85,7 @@
 - NAS `python3 -m unittest discover -s nas/tests` 36 项 OK。
 - 入口回归：「从叠号导入」桌面 Sidebar/SettingsModal、
   安卓 MainActivity 入口仍在且显眼。
-- 全渠道 2.5.8 / Android versionCode 20508；grep 旧
+- 全渠道 2.5.9 / Android versionCode 20509；grep 旧
   版本号只剩 docs/QA 历史记录。package-lock 只改顶部
   两处 version。
 
