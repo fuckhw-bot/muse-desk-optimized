@@ -1075,6 +1075,9 @@ final class NativeQuota {
         String username;
         String password;
         String raw;
+        /** Account front relay (叠号 v0.9.13): chain relay ->
+         *  this landing proxy -> target. Null = no relay. */
+        ProxyConfig relay;
     }
 
     /** Parse a proxy URL; null when unsupported/unparseable. */
@@ -1347,6 +1350,39 @@ final class NativeQuota {
         throw new Exception("HTTP 响应头过大");
     }
 
+    /** Handshake through an already-connected proxy to host:port. */
+    private static void handshakeVia(Socket sock, ProxyConfig via,
+                                     String host, int port)
+            throws Exception {
+        if ("http".equals(via.scheme) || "https".equals(via.scheme)) {
+            String authority = host.contains(":")
+                    ? "[" + host + "]:" + port : host + ":" + port;
+            StringBuilder req = new StringBuilder()
+                    .append("CONNECT ").append(authority)
+                    .append(" HTTP/1.1\r\nHost: ").append(authority)
+                    .append("\r\n");
+            String auth = basicAuth(via);
+            if (auth != null) {
+                req.append("Proxy-Authorization: ").append(auth)
+                        .append("\r\n");
+            }
+            req.append("\r\n");
+            sock.getOutputStream().write(
+                    req.toString().getBytes(StandardCharsets.UTF_8));
+            sock.getOutputStream().flush();
+            String head = readHttpHead(sock);
+            int code = parseStatusLine(head);
+            if (code < 200 || code >= 300) {
+                throw new Exception("前置代理拒绝 CONNECT: "
+                        + head.split("\r\n")[0]);
+            }
+        } else if ("socks4".equals(via.scheme)) {
+            socks4Connect(sock, via, host, port);
+        } else {
+            socks5Connect(sock, via, host, port);
+        }
+    }
+
     /**
      * One proxied HTTP request (no redirect following; the caller
      * loop handles redirects so Cookie stripping still applies).
@@ -1362,8 +1398,20 @@ final class NativeQuota {
         boolean targetTls = "https".equalsIgnoreCase(u.getProtocol());
         String host = u.getHost();
         int port = u.getPort() > 0 ? u.getPort() : targetTls ? 443 : 80;
-        Socket sock = connectTcp(p.host, p.port);
+        ProxyConfig relay = expandRandProxy(p.relay);
+        Socket sock = relay != null
+                ? connectTcp(relay.host, relay.port)
+                : connectTcp(p.host, p.port);
         try {
+            if (relay != null) {
+                // Fail-closed: relay failure throws, never dials
+                // the landing proxy directly (叠号 v0.9.13, but
+                // without upstream's silent-drop of bad relays).
+                if ("https".equals(relay.scheme)) {
+                    sock = wrapTls(sock, relay.host);
+                }
+                handshakeVia(sock, relay, p.host, p.port);
+            }
             boolean httpProxy = "http".equals(p.scheme)
                     || "https".equals(p.scheme);
             if ("https".equals(p.scheme)) sock = wrapTls(sock, p.host);
@@ -1762,6 +1810,12 @@ final class NativeQuota {
      */
     static Result fetch(String platform, String cookieHeader,
                         String userAgent, String proxyUrl) {
+        return fetch(platform, cookieHeader, userAgent, proxyUrl, "");
+    }
+
+    static Result fetch(String platform, String cookieHeader,
+                        String userAgent, String proxyUrl,
+                        String relayUrl) {
         Result out = new Result();
         if (!supports(platform)) {
             out.detail = "原生接口不支持该平台";
@@ -1780,6 +1834,20 @@ final class NativeQuota {
                 out.detail = "代理不可用，已阻止直连：代理地址格式不支持";
                 return out;
             }
+            if (relayUrl != null && !relayUrl.trim().isEmpty()) {
+                ProxyConfig relay = parseProxy(relayUrl);
+                if (relay == null) {
+                    out.proxyFailed = true;
+                    out.detail = "前置代理不可用，已阻止直连："
+                            + "前置代理地址格式不支持";
+                    return out;
+                }
+                proxy.relay = relay;
+            }
+        } else if (relayUrl != null && !relayUrl.trim().isEmpty()) {
+            out.proxyFailed = true;
+            out.detail = "前置代理需配合独立代理使用，已阻止直连";
+            return out;
         }
         // Ignore the caller's WebView UA (see CHROME_UA).
         try {

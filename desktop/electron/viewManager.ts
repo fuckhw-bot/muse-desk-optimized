@@ -1651,7 +1651,15 @@ export class ViewManager {
     const partition = this.getPartition(account.id);
     const effectiveProxy =
       account.proxyUrl.trim() || this.store.getSettings().globalProxyUrl.trim();
-    if (this.appliedProxies.get(partition) === effectiveProxy) {
+    // Relay/skip only apply to the account's own landing proxy
+    // (叠号 v0.9.13): a global-proxy account keeps system chaining.
+    const bridgeOpts = account.proxyUrl.trim()
+      ? { relayUrl: (account.proxyRelayUrl ?? '').trim() || undefined,
+          skipSystemProxy: Boolean(account.proxySkipSystemProxy)
+            && !(account.proxyRelayUrl ?? '').trim() }
+      : {};
+    const appliedKey = `${effectiveProxy}\n${bridgeOpts.relayUrl ?? ''}\n${bridgeOpts.skipSystemProxy ? 1 : 0}`;
+    if (this.appliedProxies.get(partition) === appliedKey) {
       // 叠号 v0.8.0 proxy_bridge alive check: the cache key is the
       // proxy string, so a bridge listener that died (fatal accept
       // error) or was LRU-evicted is invisible here — the session
@@ -1659,8 +1667,10 @@ export class ViewManager {
       // request would fail until restart. Re-apply (recreate the
       // bridge, setProxy the new port) when it is not alive.
       const needsBridge = effectiveProxy
-        && normalizeProxyRules(effectiveProxy)?.needsBridge;
-      if (!needsBridge || isLocalProxyBridgeAlive(effectiveProxy)) {
+        && (normalizeProxyRules(effectiveProxy)?.needsBridge
+          || bridgeOpts.relayUrl || bridgeOpts.skipSystemProxy);
+      if (!needsBridge
+          || isLocalProxyBridgeAlive(effectiveProxy, bridgeOpts)) {
         return;
       }
     }
@@ -1675,8 +1685,10 @@ export class ViewManager {
       // SOCKS5/auth credentials). Bridge start failure throws ->
       // fail-closed, never direct.
       let rules = normalized.rules;
-      if (normalized.needsBridge) {
-        const bridge = (await resolveLocalHttpProxy(effectiveProxy))
+      if (normalized.needsBridge || bridgeOpts.relayUrl
+          || bridgeOpts.skipSystemProxy) {
+        const bridge = (await resolveLocalHttpProxy(
+          effectiveProxy, bridgeOpts))
           .replace(/^https?:\/\//, '');
         rules = `http=${bridge};https=${bridge}`;
       }
@@ -1693,7 +1705,7 @@ export class ViewManager {
       await ses.setProxy({ mode: 'system' });
       this.proxyCredentials.delete(partition);
     }
-    this.appliedProxies.set(partition, effectiveProxy);
+    this.appliedProxies.set(partition, appliedKey);
   }
 
   /** Answer proxy-auth challenges for an embedded page from the
@@ -4409,7 +4421,10 @@ export class ViewManager {
 
     const group = this.accountTabs.get(id);
     if (group) {
-      if (prev.proxyUrl !== updated.proxyUrl) {
+      if (prev.proxyUrl !== updated.proxyUrl
+          || (prev.proxyRelayUrl ?? '') !== (updated.proxyRelayUrl ?? '')
+          || Boolean(prev.proxySkipSystemProxy)
+            !== Boolean(updated.proxySkipSystemProxy)) {
         await this.applyProxyForAccount(updated).catch(() => undefined);
         // New exit IP: quota verdicts from the old proxy are stale.
         this.triggerQuotaRefresh(id);

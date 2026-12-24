@@ -167,6 +167,28 @@ export interface PreProxyEndpoint {
   password?: string;
 }
 
+export interface ProxyBridgeOptions {
+  /** Account-level front relay (叠号 v0.9.13 proxy_relay_url):
+   *  chain relay -> landing proxy -> target. socks/http(s) only
+   *  here (no sing-box kernel for vless/vmess/ss/hy2). */
+  relayUrl?: string;
+  /** Dial the landing proxy directly, never via system proxy
+   *  (叠号 v0.9.13 proxy_skip_system_proxy). Mutually exclusive
+   *  with relayUrl; relay wins if both are somehow set. */
+  skipSystemProxy?: boolean;
+}
+
+/** Bridge cache key: landing + relay + skip mode are distinct
+ *  routes and must never share a listener (叠号 cache key gained
+ *  the skip dimension in v0.9.13). */
+export function proxyBridgeKey(
+  upstreamRaw: string, opts?: ProxyBridgeOptions
+): string {
+  const relay = (opts?.relayUrl ?? '').trim();
+  const skip = !relay && Boolean(opts?.skipSystemProxy);
+  return `${(upstreamRaw ?? '').trim()}\nrelay=${relay}\nskip=${skip ? 1 : 0}`;
+}
+
 export type PreProxyResolver = (
   upstream: Readonly<UpstreamProxy>
 ) => Promise<PreProxyEndpoint | string | null | undefined>
@@ -182,8 +204,10 @@ export function setPreProxyResolver(fn: PreProxyResolver | null): void {
  *  (e.g. "经系统代理 127.0.0.1:7890 转发"); absent = direct. */
 const lastRouteLabels = new Map<string, string>();
 
-export function getRecentRouteLabel(raw: string): string | null {
-  return lastRouteLabels.get((raw ?? '').trim()) ?? null;
+export function getRecentRouteLabel(
+  raw: string, opts?: ProxyBridgeOptions
+): string | null {
+  return lastRouteLabels.get(proxyBridgeKey(raw, opts)) ?? null;
 }
 
 function normalizePreProxy(
@@ -428,7 +452,7 @@ async function handshakeTo(
  * pre-proxy failures throw, they never fall back to direct.
  */
 async function connectUpstream(
-  p: UpstreamProxy, routeKey: string
+  p: UpstreamProxy, routeKey: string, opts?: ProxyBridgeOptions
 ): Promise<{ sock: net.Socket; reader: SocketReader }> {
   const key = routeKey.trim() || p.raw;
   const direct = async () => {
@@ -436,6 +460,47 @@ async function connectUpstream(
     const sock = await connectToProxyEndpoint(p);
     return { sock, reader: new SocketReader(sock) };
   };
+  // Account-level front relay (叠号 v0.9.13): chain through the
+  // relay first, whatever the landing scheme. Fail-closed: a
+  // broken/unparseable relay throws, never dials landing direct
+  // (upstream silently dropped unparseable relays; we do not).
+  const relayRaw = (opts?.relayUrl ?? '').trim();
+  if (relayRaw) {
+    const relay = parseUpstreamProxy(expandRand(relayRaw));
+    if (!relay) throw new Error('前置代理地址格式不支持，已阻止直连');
+    if (relay.host.toLowerCase() === p.host.toLowerCase()
+        && relay.port === p.port) {
+      throw new Error('前置代理与落地代理相同，已阻止回环');
+    }
+    const label = formatHostPort(relay.host, relay.port);
+    lastRouteLabels.delete(key);
+    lastRouteLabels.set(key, `经前置代理 ${label} 转发`);
+    let sock: net.Socket | null = null;
+    try {
+      sock = await connectToProxyEndpoint(relay);
+      const reader = new SocketReader(sock);
+      await handshakeTo(sock, reader, relay, p.host, p.port);
+      // Landing https proxy still needs its TLS layer over the
+      // relay tunnel before the landing handshake.
+      if (p.scheme === 'https') {
+        const secure = await new Promise<net.Socket>((resolve, reject) => {
+          const s = tls.connect(
+            { socket: sock!, servername: net.isIP(p.host) ? undefined : p.host },
+            () => resolve(s));
+          const t = setTimeout(() => { s.destroy(); reject(new Error('HTTPS 代理握手超时')); }, CONNECT_TIMEOUT_MS);
+          s.once('secureConnect', () => clearTimeout(t));
+          s.once('error', (e) => { clearTimeout(t); reject(e); });
+        });
+        return { sock: secure, reader: new SocketReader(secure) };
+      }
+      return { sock, reader };
+    } catch (e) {
+      sock?.destroy();
+      throw new Error(`前置代理(${label})转发失败: ${stripProxyCredentials(
+        e instanceof Error ? e.message : String(e)).slice(0, 120)}`);
+    }
+  }
+  if (opts?.skipSystemProxy) return direct();
   if ((p.scheme !== 'socks5' && p.scheme !== 'socks5h')
       || !preProxyResolver
       || isLoopbackOrPrivateHost(p.host)) {
@@ -573,9 +638,10 @@ function expandIpv6(ip: string): Buffer | null {
  * (must be forwarded to the client first).
  */
 async function tunnel(
-  p: UpstreamProxy, host: string, port: number, routeKey: string
+  p: UpstreamProxy, host: string, port: number, routeKey: string,
+  opts?: ProxyBridgeOptions
 ): Promise<{ sock: net.Socket; extra: Buffer }> {
-  const { sock, reader } = await connectUpstream(p, routeKey);
+  const { sock, reader } = await connectUpstream(p, routeKey, opts);
   try {
     await handshakeTo(sock, reader, p, host, port);
     const extra = reader.drain();
@@ -588,7 +654,7 @@ async function tunnel(
 }
 
 async function handleClient(
-  client: net.Socket, upstreamRaw: string
+  client: net.Socket, upstreamRaw: string, opts?: ProxyBridgeOptions
 ): Promise<void> {
   client.setNoDelay(true);
   const clientReader = new SocketReader(client);
@@ -617,7 +683,7 @@ async function handleClient(
   if (method.toUpperCase() === 'CONNECT') {
     const hp = splitHostPort(target, 443);
     if (!hp) throw new Error('CONNECT 目标无效');
-    const { sock, extra } = await tunnel(p, hp.host, hp.port, upstreamRaw);
+    const { sock, extra } = await tunnel(p, hp.host, hp.port, proxyBridgeKey(upstreamRaw, opts), opts);
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (rest.length) sock.write(rest);
     if (extra.length) client.write(extra);
@@ -634,7 +700,7 @@ async function handleClient(
   }
   const host = url.hostname.replace(/^\[|\]$/g, '');
   const port = url.port ? Number(url.port) : 80;
-  const { sock, reader } = await connectUpstream(p, upstreamRaw);
+  const { sock, reader } = await connectUpstream(p, proxyBridgeKey(upstreamRaw, opts), opts);
   try {
     const headerLines = lines.slice(1).filter((l) => l.length > 0);
     if (p.scheme === 'http' || p.scheme === 'https') {
@@ -716,8 +782,10 @@ export function isTransientAcceptError(err: unknown): boolean {
 /** True when a live local bridge already serves this upstream.
  *  viewManager uses it to bypass its applied-proxy cache: the
  *  cache key (proxy string) cannot see a dead/evicted listener. */
-export function isLocalProxyBridgeAlive(upstreamRaw: string): boolean {
-  const entry = bridges.get((upstreamRaw ?? '').trim());
+export function isLocalProxyBridgeAlive(
+  upstreamRaw: string, opts?: ProxyBridgeOptions
+): boolean {
+  const entry = bridges.get(proxyBridgeKey(upstreamRaw, opts));
   return Boolean(entry?.alive && entry.server.listening);
 }
 
@@ -728,11 +796,15 @@ export function isLocalProxyBridgeAlive(upstreamRaw: string): boolean {
  * must fail closed, never direct.
  */
 export async function resolveLocalHttpProxy(
-  upstreamRaw: string
+  upstreamRaw: string, opts?: ProxyBridgeOptions
 ): Promise<string> {
   const parsed = parseUpstreamProxy(upstreamRaw);
   if (!parsed) throw new Error('代理地址格式不支持');
-  const key = upstreamRaw.trim();
+  if ((opts?.relayUrl ?? '').trim()
+      && !parseUpstreamProxy((opts!.relayUrl as string).trim())) {
+    throw new Error('前置代理地址格式不支持，已阻止直连');
+  }
+  const key = proxyBridgeKey(upstreamRaw, opts);
   const existing = bridges.get(key);
   if (existing?.alive && existing.server.listening) {
     existing.lastUsedMs = Date.now();
@@ -744,14 +816,16 @@ export async function resolveLocalHttpProxy(
   // listener that overwrites the cache entry.
   const starting = bridgeStarts.get(key);
   if (starting) return starting;
-  const start = startBridge(key).finally(() => {
+  const start = startBridge(key, upstreamRaw.trim(), opts).finally(() => {
     if (bridgeStarts.get(key) === start) bridgeStarts.delete(key);
   });
   bridgeStarts.set(key, start);
   return start;
 }
 
-async function startBridge(key: string): Promise<string> {
+async function startBridge(
+  key: string, upstreamRaw: string, opts?: ProxyBridgeOptions
+): Promise<string> {
   const entry: BridgeEntry = {
     server: null as unknown as net.Server,
     localUrl: '',
@@ -761,11 +835,11 @@ async function startBridge(key: string): Promise<string> {
   };
   const server = net.createServer((client) => {
     entry.acceptErrs = 0;
-    handleClient(client, key).catch((err: unknown) => {
+    handleClient(client, upstreamRaw, opts).catch((err: unknown) => {
       // Keep the real upstream cause for the proxy test /
       // diagnostics instead of swallowing it; Chromium only
       // sees the destroyed socket.
-      recordBridgeError(key, err);
+      recordBridgeError(upstreamRaw, err);
       client.destroy();
     });
   });

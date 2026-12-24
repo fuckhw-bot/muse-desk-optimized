@@ -338,6 +338,14 @@ export interface Account {
   accountEmail?: string;
   pinned: boolean;
   proxyUrl: string;
+  /** Account-level front relay (叠号 v0.9.13): chain
+   *  relay -> proxyUrl (landing) -> target. socks/http(s) only
+   *  (no sing-box kernel for vless/vmess/ss/hy2). Empty = none.
+   *  Local only, never synced (may carry credentials). */
+  proxyRelayUrl?: string;
+  /** Dial landing proxy directly, bypassing system proxy
+   *  (叠号 v0.9.13). Mutually exclusive with proxyRelayUrl. */
+  proxySkipSystemProxy?: boolean;
   /** Per-account IANA timezone (e.g. America/New_York); empty/undefined
    *  = system zone. Injected at document-start （叠号 model). */
   timezone?: string;
@@ -804,7 +812,7 @@ export interface MuseDeskAPI {
     kind?: 'all' | 'mcp' | 'skill'
   ) => Promise<{ ok: boolean; count: number; error?: string }>;
 
-  testProxy: (proxyUrl: string) => Promise<ProxyTestResult>;
+  testProxy: (proxyUrl: string, relayUrl?: string, skipSystemProxy?: boolean) => Promise<ProxyTestResult>;
 
   setPin: (pin: string, currentPin?: string) => Promise<{ ok: boolean; error?: string }>;
   clearPin: (currentPin?: string) => Promise<{ ok: boolean; error?: string }>;

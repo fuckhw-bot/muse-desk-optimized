@@ -117,6 +117,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [customAvatar, setCustomAvatar] = useState(false);
   const [note, setNote] = useState('');
   const [proxyUrl, setProxyUrl] = useState('');
+  const [proxyRelayUrl, setProxyRelayUrl] = useState('');
+  const [proxySkipSystem, setProxySkipSystem] = useState(false);
   const [timezone, setTimezone] = useState('');
   const [uaPreset, setUaPreset] = useState<UserAgentPreset>('auto');
   const [customUa, setCustomUa] = useState('');
@@ -160,6 +162,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setCustomAvatar(Boolean(editingAccount.customAvatar));
       setNote(editingAccount.note);
       setProxyUrl(editingAccount.proxyUrl);
+      setProxyRelayUrl(editingAccount.proxyRelayUrl ?? '');
+      setProxySkipSystem(Boolean(editingAccount.proxySkipSystemProxy));
       setTimezone(editingAccount.timezone ?? '');
       setUaPreset(editingAccount.userAgentPreset ?? 'auto');
       setCustomUa(editingAccount.customUserAgent ?? '');
@@ -177,6 +181,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setCustomAvatar(false);
       setNote('');
       setProxyUrl('');
+      setProxyRelayUrl('');
+      setProxySkipSystem(false);
       setTimezone('');
       setUaPreset('auto');
       setCustomUa('');
@@ -242,6 +248,14 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setFormError('代理地址格式不支持，请使用 http://host:port 或 socks5://host:port（可带 user:pass@）');
       return;
     }
+    if (proxyRelayUrl.trim() && !proxyUrl.trim()) {
+      setFormError('前置代理需配合独立代理（落地）使用，请先填独立代理');
+      return;
+    }
+    if (proxyRelayUrl.trim() && !normalizeProxyRules(proxyRelayUrl)) {
+      setFormError('前置代理格式不支持，请使用 http://host:port 或 socks5://host:port（vless/vmess/ss 等节点需先用本地客户端转成本地 socks/http）');
+      return;
+    }
     const parsedTimezone = timezone.trim()
       ? parseAccountTimezone(timezone) : null;
     if (timezone.trim() && !parsedTimezone) {
@@ -277,6 +291,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           color,
           note: note.trim(),
           proxyUrl: proxyUrl.trim(),
+          proxyRelayUrl: proxyRelayUrl.trim() || undefined,
+          proxySkipSystemProxy: proxySkipSystem
+            && !proxyRelayUrl.trim() ? true : undefined,
           timezone: parsedTimezone ?? undefined,
           userAgentPreset: uaPreset === 'auto' ? undefined : uaPreset,
           customUserAgent: parsedCustomUa,
@@ -567,7 +584,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   onClick={async () => {
                     setTestingProxy(true);
                     try {
-                      const res = await window.museDesk.testProxy(proxyUrl);
+                      const res = await window.museDesk.testProxy(proxyUrl, proxyRelayUrl, proxySkipSystem);
                       setProxyResult(res);
                     } finally {
                       setTestingProxy(false);
@@ -600,6 +617,40 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     : `不可用：${proxyResult.error || '连接失败'}`}
                 </p>
               )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-5 items-start">
+            <div className="min-w-0">
+              <label className="wf-label" htmlFor="acct-proxy-relay">前置代理 <span className="ml-1 text-[12px] font-normal text-[var(--wf-tertiary)]">可选，先经它再连独立代理</span></label>
+              <input
+                id="acct-proxy-relay" type="text" aria-label="前置代理"
+                value={proxyRelayUrl}
+                onChange={(e) => {
+                  setProxyRelayUrl(e.target.value);
+                  if (e.target.value.trim()) setProxySkipSystem(false);
+                  setProxyResult(null);
+                }}
+                placeholder="socks5://127.0.0.1:7890"
+                className="wf-field"
+              />
+              <p className="wf-helper mt-1.5">链路：前置代理 → 独立代理（落地）→ 目标。仅 http/socks5；vless 等节点请先用本地客户端转成本地端口。前置不通会直接报错，不会直连。</p>
+            </div>
+            <div className="min-w-0">
+              <label className="wf-label" htmlFor="acct-proxy-skip">直连落地代理</label>
+              <label className="flex items-center gap-2 text-[13px] mt-2 cursor-pointer">
+                <input
+                  id="acct-proxy-skip" type="checkbox"
+                  checked={proxySkipSystem}
+                  disabled={Boolean(proxyRelayUrl.trim())}
+                  onChange={(e) => {
+                    setProxySkipSystem(e.target.checked);
+                    setProxyResult(null);
+                  }}
+                />
+                不经系统代理，直接连接独立代理
+              </label>
+              <p className="wf-helper mt-1.5">默认 socks5 落地会先经系统代理（如 Clash）转发；勾选后直连落地。与前置代理二选一。</p>
             </div>
           </div>
 

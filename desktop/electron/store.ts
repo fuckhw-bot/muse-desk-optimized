@@ -770,6 +770,11 @@ export class ConfigStore {
         avatarUrl: existing.customAvatar
           ? existing.avatarUrl : (incoming.avatarUrl ?? existing.avatarUrl),
         proxyUrl: incoming.proxyUrl || existing.proxyUrl,
+        proxyRelayUrl: incoming.proxyRelayUrl || existing.proxyRelayUrl,
+        proxySkipSystemProxy: incoming.proxyRelayUrl
+          ? undefined
+          : (incoming.proxySkipSystemProxy
+            ?? existing.proxySkipSystemProxy),
         quotaLabel: incoming.quotaLabel ?? existing.quotaLabel,
         profileNameConfidence: Math.max(
           existing.profileNameConfidence ?? 0,
@@ -871,6 +876,14 @@ export class ConfigStore {
         note: capString(item.note, IMPORT_CAPS.note),
         pinned: Boolean(item.pinned),
         proxyUrl: typeof item.proxyUrl === 'string' ? item.proxyUrl : '',
+        // Relay/skip are mutually exclusive (叠号 v0.9.13 storage
+        // cleanup): relay wins, skip only kept without a relay.
+        proxyRelayUrl: typeof item.proxyRelayUrl === 'string'
+          && item.proxyRelayUrl.trim()
+          ? item.proxyRelayUrl.trim().slice(0, 2048) : undefined,
+        proxySkipSystemProxy: Boolean(item.proxySkipSystemProxy)
+          && !(typeof item.proxyRelayUrl === 'string'
+            && item.proxyRelayUrl.trim()) ? true : undefined,
         timezone: typeof item.timezone === 'string' && item.timezone.trim()
           ? item.timezone.trim().slice(0, 64) : undefined,
         zoomFactor: clampZoom(item.zoomFactor),

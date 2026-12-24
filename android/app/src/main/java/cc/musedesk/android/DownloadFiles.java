@@ -99,6 +99,43 @@ final class DownloadFiles {
      * octet-stream for what is plainly a PNG, which would route
      * the image out of the gallery and confuse other apps.
      */
+    /** Magic-number MIME sniff (叠号 v0.9.13 media_cache.rs):
+     *  CDNs serve generated media as octet-stream / no type.
+     *  Returns null when unrecognized. */
+    static String sniffMime(byte[] b) {
+        if (b == null || b.length < 4) return null;
+        if ((b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N'
+                && b[3] == 'G') return "image/png";
+        if ((b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8
+                && (b[2] & 0xFF) == 0xFF) return "image/jpeg";
+        String head4 = new String(b, 0, 4, java.nio.charset.StandardCharsets.US_ASCII);
+        if ("GIF8".equals(head4)) return "image/gif";
+        if ("%PDF".equals(head4)) return "application/pdf";
+        if (b.length >= 12 && "RIFF".equals(head4)) {
+            String form = new String(b, 8, 4,
+                    java.nio.charset.StandardCharsets.US_ASCII);
+            if ("WEBP".equals(form)) return "image/webp";
+            if ("WAVE".equals(form)) return "audio/wav";
+        }
+        if (b.length >= 12 && "ftyp".equals(new String(b, 4, 4,
+                java.nio.charset.StandardCharsets.US_ASCII))) {
+            String brand = new String(b, 8, 4,
+                    java.nio.charset.StandardCharsets.US_ASCII)
+                    .toLowerCase(Locale.ROOT);
+            if (brand.startsWith("heic") || brand.startsWith("mif1")) {
+                return "image/heic";
+            }
+            if (brand.startsWith("avif")) return "image/avif";
+            if (brand.startsWith("m4a")) return "audio/mp4";
+            return "video/mp4";
+        }
+        if ((b[0] & 0xFF) == 0x1A && (b[1] & 0xFF) == 0x45
+                && (b[2] & 0xFF) == 0xDF && (b[3] & 0xFF) == 0xA3) {
+            return "video/webm";
+        }
+        return null;
+    }
+
     static String normalizeMime(String filename, String mime) {
         String m = cleanMime(mime);
         if (m.equals("image/jpg")) return "image/jpeg";

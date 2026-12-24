@@ -172,9 +172,26 @@ export function relayMediaNames(reply: string): string[] {
  * explicitly instead of letting it assume the video/image itself
  * was attached. Empty when the reply produced no named media.
  */
+const MEDIA_EXT_KIND: Record<string, string> = {
+  mp4: 'video', mov: 'video', webm: 'video', mkv: 'video',
+  png: 'image', jpg: 'image', jpeg: 'image', webp: 'image',
+  gif: 'image', mp3: 'audio', wav: 'audio', m4a: 'audio',
+  ogg: 'audio', pdf: 'file', zip: 'file',
+};
+
+/** "name (kind)" summary so the next member knows a video/image
+ *  was produced, not just a filename (叠号 v0.9.13 group_chat). */
+export function relayMediaSummary(reply: string): string {
+  return relayMediaNames(reply).map((name) => {
+    const ext = name.split('.').pop()?.toLowerCase() ?? '';
+    const kind = MEDIA_EXT_KIND[ext];
+    return kind ? `${name} (${kind})` : name;
+  }).join(', ');
+}
+
 export function relayMediaNote(reply: string): string {
-  const names = relayMediaNames(reply);
-  return names.length ? `[上一位已产出文件（未随文本传递）: ${names.join(', ')}]` : '';
+  const summary = relayMediaSummary(reply);
+  return summary ? `[上一位已产出文件（未随文本传递）: ${summary}]` : '';
 }
 
 export function stripWidgetPlaceholders(text: string): string {

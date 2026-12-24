@@ -15,7 +15,7 @@ const DOWNLOAD_EXTENSIONS = new Set([
   // Archives
   'zip', 'rar', '7z', 'tar', 'gz',
   // Images (svg intentionally excluded: it renders as a page)
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'image',
   // Audio / video
   'mp3', 'wav', 'm4a', 'mp4', 'm4v', 'mkv', 'avi', 'mov',
 ]);
@@ -30,6 +30,13 @@ export function looksLikeFileDownload(rawUrl: string): boolean {
     return false;
   }
   if (url.protocol !== 'https:') return false;
+
+  // Byte-CDN media often has no extension but a mime_type hint
+  // (叠号 v0.9.13 protocol_client classify_media_kind).
+  const mimeHint = (url.searchParams.get('mime_type')
+    || url.searchParams.get('mimeType') || '').toLowerCase();
+  if (mimeHint.includes('video') || mimeHint.includes('image')
+      || mimeHint.includes('audio')) return true;
 
   for (const param of DISPOSITION_PARAMS) {
     const value = url.searchParams.get(param);

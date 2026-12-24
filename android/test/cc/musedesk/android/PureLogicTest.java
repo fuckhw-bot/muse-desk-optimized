@@ -1716,6 +1716,18 @@ public class PureLogicTest {
                 SessionSync.planAutoSync(true, 200, 100, true, false),
                 SessionSync.PLAN_MERGE_UPLOAD);
 
+        // 叠号 v0.9.13 media magic sniff
+        check("sniff png", DownloadFiles.sniffMime(new byte[]{
+                (byte) 0x89, 'P', 'N', 'G', 13, 10}), "image/png");
+        check("sniff mp4", DownloadFiles.sniffMime(new byte[]{
+                0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}),
+                "video/mp4");
+        check("sniff pdf", DownloadFiles.sniffMime(
+                "%PDF-1.7".getBytes(java.nio.charset.StandardCharsets.US_ASCII)),
+                "application/pdf");
+        check("sniff unknown", DownloadFiles.sniffMime(
+                new byte[]{1, 2, 3, 4}), null);
+
         System.out.println("ALL PASS");
     }
 }

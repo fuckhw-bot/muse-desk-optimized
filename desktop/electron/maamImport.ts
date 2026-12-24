@@ -780,6 +780,16 @@ export function mapMaamPayload(
       }
     }
     if (proxyUrl) proxiesApplied += 1;
+    // 叠号 v0.9.13 account relay / direct-landing. Only plain
+    // socks/http(s) relays run here; vless/vmess/ss/hy2 relays
+    // are counted unsupported and dropped (never silently used
+    // as direct without telling the user via the warning below).
+    const rawRelay = asStr(a.proxyRelayUrl) || asStr(a.proxy_relay_url);
+    const proxyRelayUrl = proxyUrl ? usableProxy(rawRelay) : '';
+    if (rawRelay.trim() && !proxyRelayUrl) unsupportedProxies += 1;
+    const proxySkipSystemProxy = Boolean(
+      a.proxySkipSystemProxy ?? a.proxy_skip_system_proxy)
+      && Boolean(proxyUrl) && !proxyRelayUrl;
 
     const timezone = asStr(a.timezone).trim();
     const avatarUrl = sanitizeHttpsUrl(asStr(a.avatarUrl));
@@ -800,6 +810,8 @@ export function mapMaamPayload(
       note: '',
       pinned: false,
       proxyUrl,
+      proxyRelayUrl: proxyRelayUrl || undefined,
+      proxySkipSystemProxy: proxySkipSystemProxy || undefined,
       zoomFactor: 1,
       muted: false,
       tags: [...new Set(asArr(a.tags).map(asStr)

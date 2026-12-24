@@ -161,7 +161,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.5.7";
+    private static final String APP_VERSION = "2.5.8";
 
     static final class Account {
         String id;
@@ -211,6 +211,10 @@ public class MainActivity extends Activity {
         long sessionLastSyncedAt;
         String proxyUrl = "";  // per-account proxy (叠号 import/sync);
                                // native quota only, fail-closed
+        String proxyRelayUrl = ""; // front relay (叠号 v0.9.13)
+        boolean proxySkipSystemProxy; // direct landing (desktop;
+                               // Android has no system-proxy chain,
+                               // kept for cross-device fidelity)
         Account(String id, String name) { this(id, name, "muse", ""); }
         Account(String id, String name, String platform, String url) {
             this.id = id;
@@ -1791,7 +1795,7 @@ public class MainActivity extends Activity {
                     } else {
                         try {
                             res = NativeQuota.fetch(a.platform, header, null,
-                                    a.proxyUrl);
+                                    a.proxyUrl, a.proxyRelayUrl);
                         } catch (Throwable t) {
                             CrashGuard.record(this, "native-quota", t);
                             res = new NativeQuota.Result();
@@ -3578,6 +3582,29 @@ public class MainActivity extends Activity {
                 if (proxyUsable) {
                     a.proxyUrl = importedProxy;
                     proxiesApplied++;
+                    // 叠号 v0.9.13 relay / direct-landing; only
+                    // plain socks/http relays run here.
+                    String rawRelay = o.optString("proxyRelayUrl", "")
+                            .trim();
+                    if (rawRelay.isEmpty()) {
+                        rawRelay = o.optString("proxy_relay_url", "")
+                                .trim();
+                    }
+                    if (!rawRelay.isEmpty()
+                            && MaamImport.isUsableProxy(rawRelay)) {
+                        a.proxyRelayUrl = rawRelay;
+                        a.proxySkipSystemProxy = false;
+                    } else if (!rawRelay.isEmpty()) {
+                        proxiesSkipped++;
+                        a.proxyRelayUrl = "";
+                    }
+                    if (a.proxyRelayUrl == null
+                            || a.proxyRelayUrl.isEmpty()) {
+                        a.proxySkipSystemProxy = o.optBoolean(
+                                "proxySkipSystemProxy",
+                                o.optBoolean("proxy_skip_system_proxy",
+                                        false));
+                    }
                 }
                 imported.add(a);
                 // 1.9.7: 叠号 payload carries avatarUrl — cache it as the
@@ -5910,7 +5937,8 @@ public class MainActivity extends Activity {
         final String header = nativeCookieHeader(a);
         new Thread(() -> {
             NativeQuota.Result res = NativeQuota.fetch(
-                    a.platform, header, null, a.proxyUrl);
+                    a.platform, header, null, a.proxyUrl,
+                    a.proxyRelayUrl);
             uiHandler.post(() -> {
                 nativeQuotaInFlight.remove(a.id);
                 if (!activityAlive() || findAccount(a.id) == null) return;
@@ -7379,41 +7407,77 @@ public class MainActivity extends Activity {
         throw lastError != null ? lastError : new Exception("WebDAV 请求失败");
     }
 
-    /** WebDAV request; credentials only in the Authorization header. */
+    /** WebDAV request; credentials only in the Authorization header.
+     *  Manual redirects (叠号 v0.9.13 WebDAV import fix): servers
+     *  commonly 301/302/307/308 (trailing slash, http->https,
+     *  reverse proxy) and the old no-follow code treated the
+     *  redirect itself as the result. Follow GET/HEAD and
+     *  body-preserving 307/308, max 5 hops; refuse https->http
+     *  downgrade; strip Authorization on cross-origin hops. */
     private int webdavOnce(String method, String url, byte[] body,
                        StringBuilder responseOut) throws Exception {
         if (url == null || !(url.regionMatches(true, 0, "https://", 0, 8)
                 || url.regionMatches(true, 0, "http://", 0, 7))) {
             throw new Exception("NAS 地址不是 http(s)");
         }
-        java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
-                new java.net.URL(url).openConnection();
-        conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(20000);
-        conn.setRequestMethod(method);
         String user = prefs.getString("nasUser", "");
         String pass = decryptPref("nasPassEnc");
-        String auth = Base64.encodeToString(
+        String auth = "Basic " + Base64.encodeToString(
                 (user + ":" + pass).getBytes(StandardCharsets.UTF_8),
                 Base64.NO_WRAP);
-        conn.setRequestProperty("Authorization", "Basic " + auth);
-        conn.setRequestProperty("Depth", "0");
-        if (body != null) {
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json");
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(body);
+        String current = url;
+        boolean sendAuth = true;
+        for (int hop = 0; hop <= 5; hop++) {
+            java.net.URL target = new java.net.URL(current);
+            java.net.HttpURLConnection conn =
+                    (java.net.HttpURLConnection) target.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(10000);
+            // Big sync bundles on slow NAS links need >20s
+            // (叠号 v0.9.13 raised GET/PUT to 180s).
+            conn.setReadTimeout(("GET".equals(method)
+                    || "PUT".equals(method)
+                    || "POST".equals(method)) ? 180000 : 30000);
+            conn.setRequestMethod(method);
+            if (sendAuth) conn.setRequestProperty("Authorization", auth);
+            conn.setRequestProperty("Depth", "0");
+            if (body != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(body);
+                }
             }
-        }
-        int code = conn.getResponseCode();
-        if (responseOut != null && code >= 200 && code < 300) {
-            try (InputStream in = conn.getInputStream()) {
-                responseOut.append(readAll(in, 16 * 1024 * 1024));
+            int code = conn.getResponseCode();
+            String location = conn.getHeaderField("Location");
+            boolean redirect = (code == 301 || code == 302 || code == 303
+                    || code == 307 || code == 308)
+                    && location != null && !location.isEmpty();
+            boolean followable = "GET".equals(method)
+                    || "HEAD".equals(method) || code == 307 || code == 308;
+            if (!redirect || !followable || hop == 5) {
+                if (responseOut != null && code >= 200 && code < 300) {
+                    try (InputStream in = conn.getInputStream()) {
+                        responseOut.append(readAll(in, 16 * 1024 * 1024));
+                    }
+                }
+                conn.disconnect();
+                return code;
             }
+            java.net.URL next = new java.net.URL(target, location);
+            conn.disconnect();
+            if ("https".equalsIgnoreCase(target.getProtocol())
+                    && "http".equalsIgnoreCase(next.getProtocol())) {
+                throw new Exception("同步地址重定向到不安全的 http，已拒绝");
+            }
+            if (!target.getProtocol().equalsIgnoreCase(next.getProtocol())
+                    || !target.getHost().equalsIgnoreCase(next.getHost())
+                    || target.getPort() != next.getPort()) {
+                sendAuth = false;
+            }
+            current = next.toString();
         }
-        conn.disconnect();
-        return code;
+        throw new Exception("WebDAV 重定向次数过多");
     }
 
     /** AI Pro NAS service (fnOS .fpk): GET /health, PUT/GET /sync,
@@ -7659,7 +7723,11 @@ public class MainActivity extends Activity {
                     .put("note", a.note == null ? "" : a.note)
                     .put("syncLoginState", a.syncLoginState)
                     .put("proxyUrl",
-                            a.proxyUrl == null ? "" : a.proxyUrl);
+                            a.proxyUrl == null ? "" : a.proxyUrl)
+                    .put("proxyRelayUrl",
+                            a.proxyRelayUrl == null ? "" : a.proxyRelayUrl)
+                    .put("proxySkipSystemProxy",
+                            a.proxySkipSystemProxy);
             if (a.customName != null && !a.customName.isEmpty()) {
                 o.put("customName", a.customName);
             }
@@ -8577,6 +8645,15 @@ public class MainActivity extends Activity {
                     }
                     if (o.has("proxyUrl")) {
                         a.proxyUrl = o.optString("proxyUrl", "");
+                    }
+                    if (o.has("proxyRelayUrl")) {
+                        a.proxyRelayUrl = o.optString("proxyRelayUrl", "");
+                    }
+                    if (o.has("proxySkipSystemProxy")) {
+                        a.proxySkipSystemProxy = o.optBoolean(
+                                "proxySkipSystemProxy", false)
+                                && (a.proxyRelayUrl == null
+                                    || a.proxyRelayUrl.isEmpty());
                     }
                     if (o.has("customName")) {
                         a.customName = o.optString("customName", "");
@@ -9643,6 +9720,24 @@ public class MainActivity extends Activity {
             // audio -> Music/AI Pro (upstream v0.9.8 video-gallery
             // lesson); gallery insert failure falls back to
             // Downloads instead of losing the file.
+            // Magic sniff (叠号 v0.9.13): octet-stream blobs that
+            // are really png/mp4 must still reach the gallery.
+            if ("application/octet-stream".equals(d.mime)) {
+                try (java.io.FileInputStream in =
+                             new java.io.FileInputStream(d.file)) {
+                    byte[] head = new byte[16];
+                    int n = in.read(head);
+                    if (n > 0) {
+                        String sniffed = DownloadFiles.sniffMime(
+                                java.util.Arrays.copyOf(head, n));
+                        if (sniffed != null) {
+                            d.mime = sniffed;
+                            d.name = DownloadFiles.sanitizeFilename(
+                                    d.name, sniffed);
+                        }
+                    }
+                } catch (Exception ignored) { }
+            }
             int kind = DownloadFiles.galleryKind(d.mime);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 android.net.Uri uri = null;
@@ -10966,6 +11061,9 @@ public class MainActivity extends Activity {
         a.syncLoginState = o.optBoolean("syncLoginState", false);
         a.sessionLastSyncedAt = o.optLong("sessionLastSyncedAt", 0);
         a.proxyUrl = o.optString("proxyUrl", "");
+        a.proxyRelayUrl = o.optString("proxyRelayUrl", "");
+        a.proxySkipSystemProxy = o.optBoolean("proxySkipSystemProxy", false)
+                && a.proxyRelayUrl.isEmpty();
     }
 
     // ------------------------------------------------------ small helpers
@@ -11757,7 +11855,12 @@ public class MainActivity extends Activity {
                         .put("syncLoginState", a.syncLoginState)
                         .put("sessionLastSyncedAt", a.sessionLastSyncedAt)
                         .put("proxyUrl",
-                                a.proxyUrl == null ? "" : a.proxyUrl));
+                                a.proxyUrl == null ? "" : a.proxyUrl)
+                        .put("proxyRelayUrl",
+                                a.proxyRelayUrl == null ? ""
+                                        : a.proxyRelayUrl)
+                        .put("proxySkipSystemProxy",
+                                a.proxySkipSystemProxy));
             }
             root.put("accounts", arr);
             // Serialize on the UI thread (small), write off it: the old

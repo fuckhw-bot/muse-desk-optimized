@@ -15,10 +15,13 @@ import {
 
 let proxyTestQueue: Promise<unknown> = Promise.resolve();
 
-export function testProxy(proxyUrl: string): Promise<ProxyTestResult> {
+export function testProxy(
+  proxyUrl: string, relayUrl?: string, skipSystemProxy?: boolean
+): Promise<ProxyTestResult> {
   // One shared test partition: concurrent tests would race setProxy
   // and report each other's exit IP. Serialize them.
-  const run = proxyTestQueue.then(() => testProxyInner(proxyUrl));
+  const run = proxyTestQueue.then(
+    () => testProxyInner(proxyUrl, relayUrl, skipSystemProxy));
   proxyTestQueue = run.catch(() => undefined);
   return run;
 }
@@ -91,7 +94,9 @@ async function fetchCloudflareTrace(
   return { ip, ...(loc && loc !== 'XX' ? { region: loc } : {}) };
 }
 
-async function testProxyInner(proxyUrl: string): Promise<ProxyTestResult> {
+async function testProxyInner(
+  proxyUrl: string, relayUrl?: string, skipSystemProxy?: boolean
+): Promise<ProxyTestResult> {
   const partition = 'proxy-test'; // fixed partition, reused instead of leaking a new one per test
   const ses = session.fromPartition(partition);
   const trimmed = proxyUrl.trim();
@@ -106,9 +111,15 @@ async function testProxyInner(proxyUrl: string): Promise<ProxyTestResult> {
       if (!normalized) {
         return { ok: false, error: '代理地址格式不支持' };
       }
+      const bridgeOpts = {
+        relayUrl: (relayUrl ?? '').trim() || undefined,
+        skipSystemProxy: Boolean(skipSystemProxy)
+          && !(relayUrl ?? '').trim(),
+      };
       let rules = normalized.rules;
-      if (normalized.needsBridge) {
-        const bridge = (await resolveLocalHttpProxy(trimmed))
+      if (normalized.needsBridge || bridgeOpts.relayUrl
+          || bridgeOpts.skipSystemProxy) {
+        const bridge = (await resolveLocalHttpProxy(trimmed, bridgeOpts))
           .replace(/^https?:\/\//, '');
         rules = `http=${bridge};https=${bridge}`;
       }
@@ -127,7 +138,10 @@ async function testProxyInner(proxyUrl: string): Promise<ProxyTestResult> {
       () => fetchIpify(ses, signal),
       () => fetchCloudflareTrace(ses, signal),
     ]);
-    const routeLabel = trimmed ? getRecentRouteLabel(trimmed) : null;
+    const routeLabel = trimmed ? getRecentRouteLabel(trimmed, {
+      relayUrl: (relayUrl ?? '').trim() || undefined,
+      skipSystemProxy: Boolean(skipSystemProxy) && !(relayUrl ?? '').trim(),
+    }) : null;
     const region = [info.region, routeLabel].filter(Boolean).join(' · ');
     return {
       ok: true,
@@ -139,7 +153,10 @@ async function testProxyInner(proxyUrl: string): Promise<ProxyTestResult> {
     // The bridge saw the real upstream failure (407, SOCKS5
     // auth, pre-proxy…); Chromium's fetch error is generic.
     const bridgeError = trimmed ? takeRecentBridgeError(trimmed) : null;
-    const routeLabel = trimmed ? getRecentRouteLabel(trimmed) : null;
+    const routeLabel = trimmed ? getRecentRouteLabel(trimmed, {
+      relayUrl: (relayUrl ?? '').trim() || undefined,
+      skipSystemProxy: Boolean(skipSystemProxy) && !(relayUrl ?? '').trim(),
+    }) : null;
     let error = describeProxyError(err, {
       usedProxy: Boolean(trimmed),
       elapsedMs: Date.now() - start,

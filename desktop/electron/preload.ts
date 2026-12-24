@@ -109,7 +109,7 @@ const api: MuseDeskAPI = {
     kind?: 'all' | 'mcp' | 'skill'
   ) => ipcRenderer.invoke('extensions:sync-all', targetAccountId, kind),
 
-  testProxy: (proxyUrl: string) => ipcRenderer.invoke('proxy:test', proxyUrl),
+  testProxy: (proxyUrl: string, relayUrl?: string, skipSystemProxy?: boolean) => ipcRenderer.invoke('proxy:test', proxyUrl, relayUrl, skipSystemProxy),
 
   setPin: (pin: string, currentPin?: string) =>
     ipcRenderer.invoke('privacy:set-pin', pin, currentPin) as Promise<{ ok: boolean; error?: string }>,

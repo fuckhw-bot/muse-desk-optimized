@@ -178,3 +178,28 @@ work, local-gateway media/cooldown config and Tauri/WebView2
 specifics were not adopted. That release's quota work was a
 protocol-API quota refresh with no AI Pro equivalent adopted
 here; no quota-protocol change is claimed.
+
+The account-level front relay / direct-landing proxy modes
+(proxy_relay_url / proxy_skip_system_proxy, three-state proxy
+routing, bridge cache key gaining the skip dimension, test path
+equals actual path, mutually-exclusive storage cleanup), the
+WebDAV manual-redirect sync fix (GET/HEAD + 307/308 following,
+https-downgrade refusal, cross-origin Authorization stripping,
+180s sync timeouts, streamed body cap), media magic-number MIME
+sniffing with generic-declaration-only fill-in, media URL
+classification (.image suffix, mime_type hints, byte-CDN markers),
+group relay media kind tagging, and batch cookie
+"alias----...----JSON" unwrapping are adapted from that project's
+v0.9.13 (proxy_bridge.rs, accounts_proxy.rs, storage.rs,
+sync_bundle.rs, media_cache.rs, protocol_client.rs, group_chat.rs,
+src/main.ts), used under the Apache License 2.0 with attribution
+here; implementations are rewritten in TypeScript/Java and
+modified (relay limited to socks/http(s) since AI Pro has no
+sing-box kernel for vless/vmess/ss/hy2, unparseable relays fail
+closed with an explicit error instead of being silently dropped,
+PUT 307/308 redirects followed as well). The v0.9.13 frontend
+incremental hot-update, minimum-version enforcement, macOS 13
+WKWebView compatibility, Turnstile/welfare/sponsor work, English
+i18n additions, Liquid Glass lens fixes and the Muse Noise/daemon
++ Xiaodou (Doubao) protocol media layers were not adopted. That
+release contained no quota-protocol change.

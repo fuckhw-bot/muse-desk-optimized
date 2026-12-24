@@ -712,20 +712,77 @@ async function syncHttp(
         + Math.floor(Math.random() * 250));
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20_000);
+    // 叠号 v0.9.13 WebDAV fix: big sync bundles need more than
+    // 20s on slow NAS links; metadata methods stay snappy.
+    const timeoutMs = (method === 'GET' || method === 'PUT'
+      || method === 'POST') ? 180_000 : 30_000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(url, {
-        method,
-        headers: {
-          ...headers,
-          ...(body ? { 'Content-Type': 'application/json' } : {}),
-        },
-        body,
-        signal: controller.signal,
-      });
-      let text = method === 'GET' ? await res.text() : undefined;
-      if (text && text.length > 32 * 1024 * 1024) {
-        return { ok: false, status: res.status, error: '同步文件过大，已拒绝处理' };
+      // Manual redirects (叠号 v0.9.13): WebDAV servers commonly
+      // 301/302/307/308 (trailing slash, http->https, reverse
+      // proxy). Follow GET/HEAD and body-preserving 307/308 for
+      // other methods, max 5 hops; refuse https->http downgrade;
+      // strip Authorization when the origin changes so Basic /
+      // Bearer credentials never leak to a third party.
+      let currentUrl = url;
+      let currentHeaders: Record<string, string> = {
+        ...headers,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      };
+      let res: Response | null = null;
+      for (let hop = 0; hop <= 5; hop += 1) {
+        res = await fetch(currentUrl, {
+          method,
+          headers: currentHeaders,
+          body,
+          signal: controller.signal,
+          redirect: 'manual',
+        });
+        const location = res.headers.get('location');
+        const isRedirect = [301, 302, 303, 307, 308].includes(res.status)
+          && Boolean(location);
+        if (!isRedirect) break;
+        const followable = method === 'GET' || method === 'HEAD'
+          || res.status === 307 || res.status === 308;
+        if (!followable || hop === 5) break;
+        const next = new URL(location as string, currentUrl);
+        if (currentUrl.startsWith('https://')
+            && next.protocol === 'http:') {
+          return { ok: false, status: res.status,
+            error: '同步地址重定向到不安全的 http，已拒绝' };
+        }
+        if (next.origin !== new URL(currentUrl).origin) {
+          currentHeaders = { ...currentHeaders };
+          delete currentHeaders.Authorization;
+          delete currentHeaders.authorization;
+        }
+        currentUrl = next.toString();
+        await res.body?.cancel().catch(() => undefined);
+      }
+      if (!res) throw new Error('sync request failed');
+      // Streamed size cap: stop reading past 32MB instead of
+      // buffering a hostile/huge body whole (叠号 v0.9.13).
+      let text: string | undefined;
+      if (method === 'GET') {
+        if (res.body) {
+          const reader = res.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value.byteLength;
+            if (total > 32 * 1024 * 1024) {
+              await reader.cancel().catch(() => undefined);
+              return { ok: false, status: res.status,
+                error: '同步文件过大，已拒绝处理' };
+            }
+            chunks.push(value);
+          }
+          text = Buffer.concat(chunks).toString('utf-8');
+        } else {
+          text = await res.text();
+        }
       }
       last = {
         ok: res.ok,
@@ -1584,7 +1641,7 @@ function registerIpcHandlers(): void {
       viewManager.setAccountCooldown(accountId, minutes, label)
   );
 
-  ipcMain.handle('proxy:test', (_e, proxyUrl: string) => testProxy(proxyUrl));
+  ipcMain.handle('proxy:test', (_e, proxyUrl: string, relayUrl?: string, skipSystemProxy?: boolean) => testProxy(proxyUrl, relayUrl, skipSystemProxy));
   ipcMain.handle('account:check-login-status', () => viewManager.checkAllLoginStatus());
   ipcMain.handle('account:refresh-quota', (_e, accountId: string) =>
     viewManager.refreshQuota(accountId, true));

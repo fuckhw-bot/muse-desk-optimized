@@ -19,6 +19,7 @@ import {
   replyPromisesAsyncMedia,
   summarizeGroupRound,
 } from '../lib/groupRound';
+import { resolveMediaMime } from '../lib/mediaSniff';
 import {
   hasTransferFiles,
   selectAttachmentBatch,
@@ -185,7 +186,9 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
           setFeedback(`「${name}」是 HEIC 图片，群聊附件只提取文档文本；图片请在账号页面内发送`);
           continue;
         }
-        if (!isDocumentName(name, file.type)) {
+        if (!isDocumentName(name, file.type)
+            && file.type !== 'application/octet-stream'
+            && file.type !== '') {
           setFeedback(`「${name}」不是支持的文档格式（docx/xlsx/pptx/ods/pdf/txt/md/csv/json/html 等）`);
           continue;
         }
@@ -194,7 +197,12 @@ export const BroadcastModal: React.FC<Props> = ({ open, accounts, onClose }) => 
           continue;
         }
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const text = await extractDocumentText(name, file.type, bytes);
+        // CDN/clipboard files often declare octet-stream; sniff
+        // the header so a real PDF still extracts (叠号 v0.9.13).
+        const mime = resolveMediaMime(file.type, bytes);
+        const docName = mime === 'application/pdf'
+          && !/\.pdf$/i.test(name) ? `${name}.pdf` : name;
+        const text = await extractDocumentText(docName, mime, bytes);
         added.push({ name, text });
       }
       if (added.length) setDocs((prev) => [...prev, ...added].slice(0, 10));

@@ -128,6 +128,15 @@ export function parseCookies(
 ): CookieParseResult {
   const trimmed = (text ?? '').trim();
   if (!trimmed) return { cookies: [], skipped: 0, format: 'empty' };
+  // Batch-export lines "alias----...----{JSON}" / "[...]"
+  // (叠号 v0.9.13 parseBatchCookieItems): the cookie JSON is the
+  // last ---- segment; alias/password segments are dropped.
+  if (trimmed.includes('----')) {
+    const last = trimmed.split('----').pop()?.trim() ?? '';
+    if (last.startsWith('[') || last.startsWith('{')) {
+      return parseCookies(last, allowedDomains, fallbackHost);
+    }
+  }
   // Header pastes carry no domain: attribute them to the account's
   // own host, never to the first allowed (possibly .meta.com) entry.
   const fallbackDomain = fallbackHost?.trim().toLowerCase()
