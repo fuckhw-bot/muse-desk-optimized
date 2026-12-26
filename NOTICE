@@ -203,3 +203,42 @@ WKWebView compatibility, Turnstile/welfare/sponsor work, English
 i18n additions, Liquid Glass lens fixes and the Muse Noise/daemon
 + Xiaodou (Doubao) protocol media layers were not adopted. That
 release contained no quota-protocol change.
+
+The account-group batch management (batch assign/remove group,
+rename/dissolve group, status-based selection, group filter pills),
+shared-proxy-configuration multi-account warning with severity tiers
+and an off switch, proxy-pool batch pinning of one node with the
+round-robin IP-drift warning, group-relay link neutralization with
+the no-fetch/no-interactive-card instruction, async-media
+negation/dispatch/short-reply guards, Muse weekly video-quota
+exhaustion reply detection (label only, no auto account switch),
+the "needs review" auto-approve prompt wording, proxy/WAF HTML
+403 error classification (not a logout verdict; JSON 403s stay
+auth rejections), attachment real-type sniff routing (docx/xlsx/
+pptx/ods/pdf/text/SVG by bytes, media and generic ZIPs not forced
+through document parsers), WebDAV ancestor-directory MKCOL with
+405 diagnostics and cross-origin write-redirect refusal, sync
+identical-cookie skip and authenticated-live-view no-reload
+guards, Android largeHeap for multi-WebView group chat, and
+custom avatar URL validation are adapted from that project's
+v0.9.14/v0.9.15 (src/main.ts, src/types.ts, group_orchestrator.rs,
+protocol_muse.rs, webview_scripts.rs, protocol_client.rs,
+doc_extract.rs, sync_bundle.rs, cloud_sync.rs, storage.rs,
+accounts_proxy.rs, AndroidManifest largeHeap), used under the
+Apache License 2.0 with attribution here; implementations are
+rewritten in TypeScript/Java and modified (warning counts shared
+proxy configuration rather than asserting a shared exit IP, WAF
+classification narrowed to HTML/challenge markers instead of all
+5xx, pptx sniffing added, video quota never auto-switches or
+resends as another account, avatar https links capped at 512
+chars on import). The v0.9.14/v0.9.15 built-in brain direct
+orchestration, Muse video auto-switch resend, cloud account
+password/E2EE reset, announcements, sponsor display, telemetry
+(now default-off upstream; AI Pro has none), community-edition
+CI builds, Android TUN bypass and sing-box pool work, Cue/Dot/
+Xiaodou protocol attachment uploads, Muse protocol review
+matching/delta dedup, group session modes, user avatar display,
+and English i18n additions were not adopted. Those releases
+contained no quota-protocol change; old-account quota and the
+Android launcher icon were not touched and remain unverified on
+a real device.

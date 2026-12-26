@@ -69,8 +69,21 @@ const ASYNC_MEDIA_PROMISE_PATTERNS: RegExp[] = [
   /\bonce\s+(it'?s|the\s+\w+\s+is)\s+(ready|done|finished)\b/i,
 ];
 
+// Negation / stop wording (叠号 v0.9.14 protocol_muse async-media
+// guard, rewritten): "不要再生成了" contains 生成 but promises the
+// opposite — it must settle the round, not extend polling.
+const ASYNC_MEDIA_NEGATION =
+  /不要(再)?(生成|绘制|渲染|制作|出图|出片)|停止(生成|绘制|渲染|制作)|喊停|先别(生成|出图|出片|做了)|别(再)?(生成|绘制|渲染)|取消(生成|绘制|渲染|制作)|\b(stop|cancel|don'?t|do not|no longer)\b[^.!?\n]{0,24}\b(generat\w*|render\w*|creat\w*|mak\w*)\b/i;
+
+// A reply that is itself a group dispatch ("@某人：去做…") is an
+// assignment, not a media promise (叠号 v0.9.14). Emails (@x.com)
+// are not dispatches.
+const GROUP_DISPATCH_SHAPE = /(^|\n)\s*@(?![\w.+-]+@)[^\s@:：]{1,24}\s*[:：]/;
+
 export function replyPromisesAsyncMedia(text: string): boolean {
   if (!text) return false;
+  if (ASYNC_MEDIA_NEGATION.test(text)) return false;
+  if (GROUP_DISPATCH_SHAPE.test(text)) return false;
   return ASYNC_MEDIA_PROMISE_PATTERNS.some((re) => re.test(text));
 }
 
@@ -89,12 +102,18 @@ function mediaKindIn(text: string): GroupMediaKind | null {
   return best?.kind ?? null;
 }
 
-/** Which media the reply (first) or the prompt (fallback) talks about. */
+/** Which media the reply (first) or the prompt (fallback) talks about.
+ *  The prompt fallback only applies to short replies (叠号 v0.9.14):
+ *  a long finished answer must not borrow the prompt's "视频" to
+ *  keep the extended video polling budget alive. */
 export function replyMentionsMediaKind(
   text: string,
   prompt?: string | null
 ): GroupMediaKind | null {
-  return mediaKindIn(text || '') ?? (prompt ? mediaKindIn(prompt) : null);
+  const own = mediaKindIn(text || '');
+  if (own) return own;
+  if (prompt && (text || '').trim().length <= 160) return mediaKindIn(prompt);
+  return null;
 }
 
 const CHOICE_WORDS =
@@ -201,4 +220,133 @@ export function stripWidgetPlaceholders(text: string): string {
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+/**
+ * Neutralize links in a relayed reply (叠号 v0.9.14
+ * group_orchestrator::neutralize_links_for_commander, rewritten):
+ * wrap Markdown links and bare URLs in backticks so the next
+ * account treats them as reference text instead of fetching them
+ * or popping an interactive confirmation card. Code blocks and
+ * inline code are left untouched; CJK punctuation ends a bare URL
+ * and trailing ASCII punctuation / unbalanced brackets stay out.
+ */
+const URL_STOP_CHARS = new Set([
+  '<', '>', '"', "'", '`',
+  '，', '。', '；', '：', '！', '？', '、',
+  '（', '）', '「', '」', '『', '』', '《', '》', '【', '】',
+]);
+
+function trimBareUrlTail(raw: string): [string, string] {
+  let end = raw.length;
+  while (end > 0) {
+    const ch = raw[end - 1];
+    if (',.;:!?'.includes(ch)) { end -= 1; continue; }
+    if (ch === ')' || ch === ']') {
+      const open = ch === ')' ? '(' : '[';
+      const opens = raw.slice(0, end).split(open).length - 1;
+      const closes = raw.slice(0, end).split(ch).length - 1;
+      if (closes > opens) { end -= 1; continue; }
+    }
+    break;
+  }
+  return [raw.slice(0, end), raw.slice(end)];
+}
+
+export function neutralizeLinksForRelay(raw: string): string {
+  if (!raw) return raw;
+  let out = '';
+  let i = 0;
+  const len = raw.length;
+  while (i < len) {
+    if (raw.startsWith('```', i)) {
+      const close = raw.indexOf('```', i + 3);
+      if (close === -1) { out += raw.slice(i); break; }
+      out += raw.slice(i, close + 3);
+      i = close + 3;
+      continue;
+    }
+    if (raw[i] === '`') {
+      const close = raw.indexOf('`', i + 1);
+      if (close === -1) { out += raw.slice(i); break; }
+      out += raw.slice(i, close + 1);
+      i = close + 1;
+      continue;
+    }
+    if (raw[i] === '[') {
+      const closeBracket = raw.indexOf(']', i + 1);
+      if (closeBracket !== -1) {
+        const label = raw.slice(i + 1, closeBracket);
+        const after = closeBracket + 1;
+        if (!label.includes('\n') && raw[after] === '(') {
+          const rest = raw.slice(after + 1);
+          if (rest.startsWith('https://') || rest.startsWith('http://')) {
+            let depth = 1;
+            let urlEnd = -1;
+            for (let j = 0; j < rest.length; j += 1) {
+              const ch = rest[j];
+              if (/\s/.test(ch)) break;
+              if (ch === '(') depth += 1;
+              else if (ch === ')') {
+                depth -= 1;
+                if (depth === 0) { urlEnd = j; break; }
+              }
+            }
+            if (urlEnd !== -1) {
+              const url = rest.slice(0, urlEnd);
+              const labelTrim = label.trim();
+              out += labelTrim ? `${labelTrim}（\`${url}\`）` : `\`${url}\``;
+              i = after + 1 + urlEnd + 1;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    if (raw.startsWith('https://', i) || raw.startsWith('http://', i)) {
+      const rest = raw.slice(i);
+      let stop = rest.length;
+      for (let j = 0; j < rest.length; j += 1) {
+        const ch = rest[j];
+        if (/\s/.test(ch) || URL_STOP_CHARS.has(ch)) { stop = j; break; }
+      }
+      const [url, tail] = trimBareUrlTail(rest.slice(0, stop));
+      if (url) {
+        out += `\`${url}\`${tail}`;
+        i += stop;
+        continue;
+      }
+    }
+    out += raw[i];
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Muse weekly video-generation quota exhausted (叠号 v0.9.14
+ * detect_muse_video_quota_exhausted, rewritten): reply-text
+ * detection only — no quota endpoint is involved. A reply that
+ * already produced a named video file does not count. AI Pro
+ * surfaces this as a label and settles the round; it does not
+ * auto-switch accounts (that would resend as another account).
+ */
+const VIDEO_QUOTA_PATTERNS: RegExp[] = [
+  /视频(生成)?(数量|次数)?(已)?(达|达到|超过)?(到)?上限/,
+  /每周视频[^。！？\n]{0,20}(上限|用完|耗尽|已满)/,
+  /视频(生成)?额度(已)?(用完|耗尽|不足|达上限)/,
+  /本周[^。！？\n]{0,16}视频[^。！？\n]{0,16}(上限|用完|耗尽)/,
+  /\bweekly video (generation )?(limit|quota)\b[^.!?\n]{0,40}\b(reached|exhausted|used up)\b/i,
+  /\bvideo generation (limit|quota)\b[^.!?\n]{0,40}\b(reached|exhausted)\b/i,
+  /\breached (your|the) (weekly )?video (generation )?(limit|quota)\b/i,
+];
+
+export function replyLooksVideoQuotaExhausted(text: string): boolean {
+  if (!text) return false;
+  if (!VIDEO_QUOTA_PATTERNS.some((re) => re.test(text))) return false;
+  // Already produced a video file: the limit note is not blocking.
+  if (relayMediaNames(text).some((n) => /\.(mp4|mov|webm|mkv)$/i.test(n))) {
+    return false;
+  }
+  return true;
 }

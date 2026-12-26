@@ -103,6 +103,29 @@ export function wechatTimeLabel(ts: number, now = Date.now()): string {
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
+/** Group-name normalization (same rule as ToolboxModal): trim,
+ *  collapse inner whitespace, cap 32 chars. Empty = 未分组. */
+function normalizeGroupName(raw: string | undefined): string {
+  return Array.from((raw ?? '').trim().replace(/\s+/g, ' ')).slice(0, 32).join('');
+}
+
+/** Proxy-configuration bucket key for the shared-proxy warning:
+ *  empty = 系统/全局； otherwise scheme+host lowercased, trailing
+ *  slashes stripped (credentials/path keep their case). The key may
+ *  contain proxy credentials — comparison only, never displayed. */
+function normalizeProxyConfig(raw: string | undefined): string {
+  const value = (raw ?? '').trim().replace(/\/+$/, '');
+  if (!value) return '';
+  try {
+    const u = new URL(value);
+    return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}`
+      + `${u.username || u.password ? `|${u.username}:${u.password}` : ''}`
+      + `${u.pathname === '/' ? '' : u.pathname}`;
+  } catch {
+    return value.toLowerCase();
+  }
+}
+
 type ListView = 'messages' | 'contacts' | 'discover' | 'me';
 const GROUP_ORDER: AccountPlatform[] = PLATFORM_REGISTRY.map((d) => d.id);
 const GROUP_LABEL = Object.fromEntries(PLATFORM_REGISTRY.map((d) => [d.id, d.label])) as Record<AccountPlatform, string>;
@@ -118,6 +141,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | 'intl' | 'cn' | 'social' | 'custom'>('all');
+  // Account-group pill filter: 'all' | '' （未分组） | group name.
+  const [groupFilter, setGroupFilter] = useState<string>('all');
+  // Settings are not a prop; read the warning toggle from snapshots
+  // (default on until a snapshot says otherwise).
+  const [sharedIpWarningEnabled, setSharedIpWarningEnabled] = useState(true);
+  useEffect(() => {
+    let alive = true;
+    const apply = (enabled: boolean | undefined) => {
+      if (alive) setSharedIpWarningEnabled(enabled !== false);
+    };
+    void window.museDesk.getInitialSnapshot()
+      .then((snap) => apply(snap.settings.sharedIpWarningEnabled))
+      .catch(() => { /* keep default on */ });
+    const off = window.museDesk.onSnapshot(
+      (snap) => apply(snap.settings.sharedIpWarningEnabled));
+    return () => { alive = false; off(); };
+  }, []);
   const [view, setView] = useState<ListView>('messages');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [dragId, setDragId] = useState<string | null>(null);
@@ -146,9 +186,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ['synced', 'logged_in_syncing', 'sync_uncertain', 'sync_failed'].includes(rt.profileSyncState);
   }).length;
 
+  const accountGroups = useMemo(
+    () => [...new Set(accounts.map((a) => normalizeGroupName(a.group)).filter(Boolean))],
+    [accounts]
+  );
+  const ungroupedCount = accounts.filter((a) => !normalizeGroupName(a.group)).length;
+  // A dissolved/renamed-away group must not leave a dead filter.
+  useEffect(() => {
+    if (groupFilter !== 'all' && groupFilter !== ''
+        && !accountGroups.includes(groupFilter)) {
+      setGroupFilter('all');
+    }
+  }, [accountGroups, groupFilter]);
+
+  // 同代理配置多号告警： count per 平台 + 归一化 proxyUrl
+  // (empty = 系统/全局）; warn on the largest bucket at >=4.
+  // Wording says 共用同一代理配置 only — same config does not
+  // prove the same exit IP, so never claim 同 IP.
+  const sharedProxyWarning = useMemo(() => {
+    if (!sharedIpWarningEnabled) return null;
+    const buckets = new Map<string, { platform: AccountPlatform; system: boolean; count: number }>();
+    for (const a of accounts) {
+      const platform = accountPlatform(a);
+      const proxy = normalizeProxyConfig(a.proxyUrl);
+      const key = `${platform}\n${proxy}`;
+      const bucket = buckets.get(key)
+        ?? { platform, system: proxy === '', count: 0 };
+      bucket.count += 1;
+      buckets.set(key, bucket);
+    }
+    const worst = [...buckets.values()]
+      .filter((b) => b.count >= 4)
+      .sort((x, y) => y.count - x.count)[0];
+    if (!worst) return null;
+    const tier = worst.count >= 10
+      ? { label: '高度', color: 'var(--wf-flag)' }
+      : worst.count >= 7
+        ? { label: '中度', color: 'var(--wf-warning)' }
+        : { label: '轻度', color: 'var(--wf-accent)' };
+    return { ...worst, ...tier };
+  }, [accounts, sharedIpWarningEnabled]);
+
   const visibleAccounts = useMemo(() => {
     const q = query.trim().toLowerCase();
     return accounts.filter((a) => {
+      if (groupFilter !== 'all'
+          && normalizeGroupName(a.group) !== groupFilter) return false;
       if (platformFilter === 'social') {
         if (!isSocialPlatform(accountPlatform(a))) return false;
       } else if (platformFilter !== 'all'
@@ -159,7 +242,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         a.group ?? '', a.memo ?? '', ...(a.tags ?? [])]
         .join(' ').toLowerCase().includes(q);
     });
-  }, [accounts, query, platformFilter]);
+  }, [accounts, query, platformFilter, groupFilter]);
 
   // WeChat message order: pinned first, then most recently active.
   const messageOrder = useMemo(() => {
@@ -535,6 +618,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </>
           )}
         </div>
+
+        {(view === 'messages' || view === 'contacts') && accountGroups.length > 0 && (
+          <div className="flex gap-1.5 px-4 pb-2 overflow-x-auto shrink-0" role="group" aria-label="按分组筛选">
+            {[
+              { value: 'all', label: '全部', count: accounts.length },
+              ...accountGroups.map((g) => ({
+                value: g,
+                label: g,
+                count: accounts.filter((a) => normalizeGroupName(a.group) === g).length,
+              })),
+              ...(ungroupedCount > 0
+                ? [{ value: '', label: '未分组', count: ungroupedCount }]
+                : []),
+            ].map((pill) => (
+              <button key={pill.value || '__ungrouped__'} type="button"
+                aria-pressed={groupFilter === pill.value}
+                onClick={() => setGroupFilter(pill.value)}
+                className={`wf-press h-8 px-3 rounded-full text-[12px] shrink-0 whitespace-nowrap transition-colors ${
+                  groupFilter === pill.value
+                    ? 'bg-[var(--wf-primary)] text-white font-medium'
+                    : 'bg-[var(--wf-well)] text-[var(--wf-secondary)] hover:text-[var(--wf-ink)]'
+                }`}>
+                {pill.label}
+                <span className="ml-1 tabular-nums opacity-70">{pill.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {(view === 'messages' || view === 'contacts') && sharedProxyWarning && (
+          <div role="alert"
+            className="mx-4 mb-2 rounded-[10px] border px-3 py-2.5 shrink-0"
+            style={{
+              borderColor: `color-mix(in srgb, ${sharedProxyWarning.color} 45%, transparent)`,
+              backgroundColor: `color-mix(in srgb, ${sharedProxyWarning.color} 12%, var(--wf-list))`,
+            }}>
+            <p className="text-[12px] leading-relaxed text-[var(--wf-ink)]">
+              <span className="font-medium" style={{ color: sharedProxyWarning.color }}>
+                {sharedProxyWarning.label}提醒：
+              </span>
+              {PLATFORM_LABEL[sharedProxyWarning.platform]} 有 {sharedProxyWarning.count} 个账号
+              共用同一代理配置{sharedProxyWarning.system ? '（系统/全局）' : ''}，
+              同平台多号共用同一出口更容易被关联。
+            </p>
+            <button type="button" onClick={() => onOpenSettings('proxy')}
+              className="mt-1 text-[12px] font-medium text-[var(--wf-accent)] hover:underline">
+              去设置代理池
+            </button>
+          </div>
+        )}
 
         {(view === 'messages' || view === 'contacts') && platformFilter !== 'all' && (
           <button type="button" onClick={() => setPlatformFilter('all')}

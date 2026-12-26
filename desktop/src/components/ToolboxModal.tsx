@@ -17,7 +17,13 @@ import {
 } from '../lib/prefs';
 import { accountPlatform, PLATFORM_LABEL } from '../types';
 import { useModalA11y } from '../lib/useModalA11y';
-import type { Account, AppSettings } from '../types';
+import type { Account, AccountRuntimeState, AppSettings } from '../types';
+
+/** Group-name normalization shared by single edit, batch apply and
+ *  rename: trim, collapse inner whitespace, cap at 32 chars.
+ *  Empty result = no group （移出分组）. */
+const normalizeGroupName = (raw: string): string =>
+  Array.from(raw.trim().replace(/\s+/g, ' ')).slice(0, 32).join('');
 
 export type ToolboxTab = 'prompts' | 'export' | 'accounts' | 'system';
 
@@ -412,19 +418,100 @@ const AccountsTab: React.FC<{
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [memoPreview, setMemoPreview] = useState(false);
   const [memoDraft, setMemoDraft] = useState<string | null>(null);
+  const [batchGroup, setBatchGroup] = useState('');
+  const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDissolve, setConfirmDissolve] = useState<string | null>(null);
+  // Runtime is not a prop here (App owns it); subscribe to snapshots
+  // so 按状态勾选 reuses the same 在线/过期判定 as the sidebar list.
+  const [runtime, setRuntime] = useState<Record<string, AccountRuntimeState> | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void window.museDesk.getInitialSnapshot()
+      .then((snap) => { if (alive) setRuntime(snap.runtime); })
+      .catch(() => { /* status select stays disabled-ish via hint */ });
+    const off = window.museDesk.onSnapshot((snap) => setRuntime(snap.runtime));
+    return () => { alive = false; off(); };
+  }, []);
 
   const editAccount = accounts.find((a) => a.id === editId) ?? focused;
   const allTags = useMemo(() => collectTags(accounts), [accounts]);
   const allGroups = useMemo(
-    () => [...new Set(accounts.map((a) => a.group?.trim()).filter(Boolean))] as string[],
+    () => [...new Set(accounts.map((a) => normalizeGroupName(a.group ?? '')).filter(Boolean))],
     [accounts]
   );
   const filtered = useMemo(() => {
     let list = accounts;
     if (tagFilter) list = list.filter((a) => (a.tags ?? []).includes(tagFilter));
-    if (groupFilter) list = list.filter((a) => (a.group ?? '') === groupFilter);
+    if (groupFilter) list = list.filter((a) => normalizeGroupName(a.group ?? '') === groupFilter);
     return list;
   }, [accounts, tagFilter, groupFilter]);
+
+  const groupMembers = (group: string) =>
+    accounts.filter((a) => normalizeGroupName(a.group ?? '') === group);
+
+  const applyBatchGroup = async () => {
+    const ids = [...selected];
+    if (!ids.length) { say('请先勾选账号'); return; }
+    const group = normalizeGroupName(batchGroup);
+    for (const id of ids) await window.museDesk.updateAccount(id, { group });
+    say(group
+      ? `已把 ${ids.length} 个账号加入分组「${group}」`
+      : `已把 ${ids.length} 个账号移出分组`);
+  };
+
+  const renameGroup = async (oldName: string) => {
+    const next = normalizeGroupName(renameDraft);
+    if (!next) { say('分组名不能为空；想取消分组请用「解散」'); return; }
+    if (next === oldName) { setRenamingGroup(null); return; }
+    const members = groupMembers(oldName);
+    for (const a of members) await window.museDesk.updateAccount(a.id, { group: next });
+    if (groupFilter === oldName) setGroupFilter(next);
+    setRenamingGroup(null);
+    say(allGroups.includes(next)
+      ? `已把「${oldName}」的 ${members.length} 个账号合并到「${next}」`
+      : `分组「${oldName}」已重命名为「${next}」（${members.length} 个账号）`);
+  };
+
+  const dissolveGroup = async (group: string) => {
+    if (confirmDissolve !== group) {
+      setConfirmDissolve(group);
+      say(`再点一次「确认解散」：仅取消「${group}」的分组，不删除账号`);
+      return;
+    }
+    const members = groupMembers(group);
+    for (const a of members) await window.museDesk.updateAccount(a.id, { group: '' });
+    if (groupFilter === group) setGroupFilter('');
+    setConfirmDissolve(null);
+    say(`已解散分组「${group}」，${members.length} 个账号变为未分组（账号未删除）`);
+  };
+
+  // Same 在线/失效判定 as Sidebar: online = active/loading view;
+  // 失效 = 登录过期 / 待登录 / 未登录.
+  const isOnlineAcct = (a: Account) => {
+    const st = runtime?.[a.id]?.status;
+    return st === 'active' || st === 'loading';
+  };
+  const isInvalidAcct = (a: Account) => {
+    const rt = runtime?.[a.id];
+    return Boolean(rt && (rt.authExpired || rt.needsLogin
+      || rt.profileSyncState === 'not_logged_in'));
+  };
+  const selectByStatus = (kind: 'invalid' | 'online' | 'ungrouped') => {
+    if (kind !== 'ungrouped' && !runtime) {
+      say('账号状态还在读取中，稍后再试');
+      return;
+    }
+    const matched = filtered.filter((a) =>
+      kind === 'online' ? isOnlineAcct(a)
+        : kind === 'invalid' ? isInvalidAcct(a)
+          : !normalizeGroupName(a.group ?? ''));
+    setSelected(new Set(matched.map((a) => a.id)));
+    setConfirmDelete(false);
+    say(matched.length
+      ? `已勾选 ${matched.length} 个${kind === 'online' ? '在线' : kind === 'invalid' ? '失效（登录过期/待登录）' : '未分组'}账号`
+      : `当前列表没有${kind === 'online' ? '在线' : kind === 'invalid' ? '失效' : '未分组'}账号`);
+  };
 
   const batch = async (action: 'pin' | 'unpin' | 'mute' | 'unmute' | 'delete' | 'export') => {
     const ids = [...selected];
@@ -472,6 +559,44 @@ const AccountsTab: React.FC<{
             <span className={hintCls}>筛选出 {filtered.length} 个账号</span>
           )}
         </div>
+        {allGroups.length > 0 && (
+          <div className="mt-3 space-y-2">
+            {allGroups.map((g) => (
+              <div key={g} className="flex items-center gap-2 rounded-xl border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-3.5 py-2.5">
+                {renamingGroup === g ? (
+                  <>
+                    <input value={renameDraft} autoFocus
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void renameGroup(g); }}
+                      placeholder="新分组名（最长 32 字）" aria-label={`重命名分组 ${g}`}
+                      className={`${inputCls} !h-9`} />
+                    <button type="button" className={primaryCls} onClick={() => void renameGroup(g)}>保存</button>
+                    <button type="button" className={btnCls} onClick={() => setRenamingGroup(null)}>取消</button>
+                  </>
+                ) : (
+                  <>
+                    <span className="flex-1 min-w-0 text-[13px] text-[var(--wf-ink)] truncate">
+                      {g}
+                      <span className="ml-2 text-[12px] tabular-nums text-[var(--wf-tertiary)]">
+                        {groupMembers(g).length} 个账号
+                      </span>
+                    </span>
+                    <button type="button" className={btnCls}
+                      onClick={() => { setRenamingGroup(g); setRenameDraft(g); setConfirmDissolve(null); }}>
+                      重命名
+                    </button>
+                    <button type="button"
+                      className={confirmDissolve === g ? primaryCls : btnCls}
+                      onClick={() => void dissolveGroup(g)}>
+                      {confirmDissolve === g ? '确认解散' : '解散'}
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+            <p className={hintCls}>解散仅取消分组，不删除账号；重命名为已有分组名会把两组账号合并。</p>
+          </div>
+        )}
         {editAccount && (
           <div className="mt-3 rounded-xl border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-4 py-4 space-y-3">
             <div className="flex gap-2">
@@ -480,7 +605,7 @@ const AccountsTab: React.FC<{
                 onBlur={(e) => { void window.museDesk.updateAccount(editAccount.id, { tags: parseTags(e.target.value) }); say('标签已保存'); }} />
               <input key={`group-${editAccount.id}`} defaultValue={editAccount.group ?? ''}
                 placeholder="分组名（如：工作组）" className={`${inputCls} !w-[180px]`} aria-label="账号分组"
-                onBlur={(e) => { void window.museDesk.updateAccount(editAccount.id, { group: e.target.value.trim() }); say('分组已保存'); }} />
+                onBlur={(e) => { void window.museDesk.updateAccount(editAccount.id, { group: normalizeGroupName(e.target.value) }); say('分组已保存'); }} />
             </div>
             <textarea key={`memo-${editAccount.id}`} defaultValue={editAccount.memo ?? ''} rows={4}
               onChange={(e) => setMemoDraft(e.target.value)}
@@ -520,6 +645,12 @@ const AccountsTab: React.FC<{
             onClick={() => { setSelected(new Set(filtered.map((a) => a.id))); setConfirmDelete(false); }}>全选当前列表</button>
           <button type="button" className={btnCls} onClick={() => { setSelected(new Set()); setConfirmDelete(false); }}>清空选择</button>
         </div>
+        <div className="mt-2.5 flex items-center gap-2 flex-wrap">
+          <span className={hintCls}>按状态勾选（当前列表）：</span>
+          <button type="button" className={btnCls} onClick={() => selectByStatus('invalid')}>失效</button>
+          <button type="button" className={btnCls} onClick={() => selectByStatus('online')}>在线</button>
+          <button type="button" className={btnCls} onClick={() => selectByStatus('ungrouped')}>未分组</button>
+        </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           {filtered.map((a) => (
             <label key={a.id} className="flex items-center gap-2.5 min-h-[44px] rounded-xl border border-[var(--wf-hairline)] bg-[var(--wf-list)] px-3.5 py-2.5 cursor-pointer hover:bg-[var(--wf-list-hover)]">
@@ -527,6 +658,11 @@ const AccountsTab: React.FC<{
                 onChange={() => { setSelected(toggleSelection(selected, a.id)); setConfirmDelete(false); }}
                 className="accent-[var(--wf-accent)] w-4 h-4" />
               <span className="flex-1 min-w-0 text-[13px] text-[var(--wf-ink)] truncate">{a.note?.trim() || a.name}</span>
+              {normalizeGroupName(a.group ?? '') && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--wf-accent-soft)] text-[var(--wf-accent)] shrink-0">
+                  {normalizeGroupName(a.group ?? '')}
+                </span>
+              )}
               <span className="text-[12px] text-[var(--wf-tertiary)] shrink-0">{PLATFORM_LABEL[accountPlatform(a)]}</span>
               {a.pinned && <Pin className="w-3 h-3" style={{ color: 'var(--wf-accent)' }} />}
             </label>
@@ -542,6 +678,19 @@ const AccountsTab: React.FC<{
           </button>
           <button type="button" className={confirmDelete ? primaryCls : btnCls} disabled={selected.size === 0} onClick={() => void batch('delete')}>
             <Trash2 className="w-3.5 h-3.5" />{confirmDelete ? '确认删除所选' : '批量删除'}
+          </button>
+        </div>
+        <div className="mt-2.5 flex items-center gap-2">
+          <input value={batchGroup} onChange={(e) => setBatchGroup(e.target.value)}
+            list="toolbox-group-names"
+            placeholder="分组名（留空 = 移出分组，最长 32 字）" aria-label="批量分组名"
+            className={inputCls} />
+          <datalist id="toolbox-group-names">
+            {allGroups.map((g) => <option key={g} value={g} />)}
+          </datalist>
+          <button type="button" className={primaryCls} disabled={selected.size === 0}
+            onClick={() => void applyBatchGroup()}>
+            {normalizeGroupName(batchGroup) ? '应用分组' : '移出分组'}
           </button>
         </div>
       </section>

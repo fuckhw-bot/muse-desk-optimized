@@ -55,6 +55,7 @@ public final class DocExtract {
     public static boolean isDocument(String name, String mime) {
         String m = mime == null ? "" : mime.trim().toLowerCase(java.util.Locale.ROOT);
         if (m.startsWith("text/") || m.equals("application/pdf")
+                || m.equals("image/svg+xml")
                 || m.equals("application/json") || m.equals("application/xml")
                 || m.contains("wordprocessingml") || m.contains("spreadsheetml")
                 || m.contains("presentationml") || m.contains("opendocument")) {
@@ -64,7 +65,7 @@ public final class DocExtract {
             case "pdf": case "docx": case "pptx": case "xlsx": case "ods":
             case "csv": case "tsv": case "txt": case "md": case "markdown":
             case "json": case "xml": case "yaml": case "yml": case "log":
-            case "html": case "htm":
+            case "html": case "htm": case "svg":
                 return true;
             default:
                 return false;
@@ -87,7 +88,28 @@ public final class DocExtract {
         String m = mime == null ? "" : mime.trim().toLowerCase(java.util.Locale.ROOT);
         String raw;
         try {
-            if (e.equals("docx") || m.contains("wordprocessingml")) raw = extractDocx(bytes);
+            // Route by sniffed bytes first （叠号 v0.9.15
+            // doc_extract): renamed/octet-stream docs extract,
+            // fake PDFs that are really text extract as text,
+            // real media/generic ZIPs are not forced through a
+            // document parser. Declaration is the fallback.
+            // Desktop parity: docExtract.ts extractDocumentText.
+            String sniffed = DownloadFiles.sniffAttachmentKind(bytes);
+            if (sniffed.equals("image") || sniffed.equals("audio")
+                    || sniffed.equals("video")
+                    || sniffed.equals("zip")) {
+                return null;
+            } else if (sniffed.equals("docx")) raw = extractDocx(bytes);
+            else if (sniffed.equals("xlsx")) raw = extractXlsx(bytes);
+            else if (sniffed.equals("pptx")) raw = extractPptx(bytes);
+            else if (sniffed.equals("ods")) raw = extractOds(bytes);
+            else if (sniffed.equals("pdf")) raw = extractPdf(bytes);
+            else if (sniffed.equals("text") || sniffed.equals("svg")) {
+                String plain = decodePlain(bytes);
+                raw = (sniffed.equals("svg") || e.equals("html")
+                        || e.equals("htm") || m.equals("text/html"))
+                        ? htmlToText(plain) : plain;
+            } else if (e.equals("docx") || m.contains("wordprocessingml")) raw = extractDocx(bytes);
             else if (e.equals("xlsx") || m.contains("spreadsheetml")) raw = extractXlsx(bytes);
             else if (e.equals("pptx") || m.contains("presentationml")) raw = extractPptx(bytes);
             else if (e.equals("ods") || m.contains("opendocument.spreadsheet")) raw = extractOds(bytes);
@@ -599,6 +621,15 @@ public final class DocExtract {
     // ------------------------------------------------------------ plain
 
     private static String decodePlain(byte[] bytes) {
+        // UTF-16 with BOM (sniffAttachmentKind routes it as text).
+        if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFF
+                && (bytes[1] & 0xFF) == 0xFE) {
+            return new String(bytes, Charset.forName("UTF-16LE"));
+        }
+        if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFE
+                && (bytes[1] & 0xFF) == 0xFF) {
+            return new String(bytes, Charset.forName("UTF-16BE"));
+        }
         String utf8 = new String(bytes, StandardCharsets.UTF_8);
         int replacements = 0;
         for (int i = 0; i < utf8.length(); i++) if (utf8.charAt(i) == '�') replacements++;

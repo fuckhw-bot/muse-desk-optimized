@@ -1050,8 +1050,43 @@ final class NativeQuota {
     private static final class Response {
         int status;
         String text = "";
+        /** Non-2xx body snippet (capped), for WAF/proxy error
+         *  classification only; {@code text} stays 2xx-only so
+         *  existing parsers never see an error page. */
+        String errorText = "";
         String finalUrl = "";
         String location = "";
+    }
+
+    /**
+     * Proxy/WAF HTML error （叠号 v0.9.15 protocol_client, narrowed
+     * to HTML/challenge markers only — upstream also counted every
+     * 5xx and any 403 mentioning "proxy", too broad here): a 403
+     * whose body is an HTML challenge page is a proxy/risk-control
+     * block, not proof the session logged out. JSON 403s stay auth
+     * rejections. 407 is a proxy-auth error. Error classification
+     * only; no quota change. Desktop parity:
+     * nativeQuota.ts isProxyOrWafHtmlError.
+     */
+    static boolean isProxyOrWafHtmlError(int status, String body) {
+        if (status == 407) return true;
+        if (status != 403 || body == null) return false;
+        String trimmed = body.trim();
+        if (trimmed.isEmpty()
+                || trimmed.startsWith("{")
+                || trimmed.startsWith("[")) return false;
+        String low = trimmed.toLowerCase(Locale.ROOT);
+        return trimmed.startsWith("<")
+                || low.contains("<!doctype html")
+                || low.contains("<html")
+                || low.contains("just a moment")
+                || low.contains("cloudflare")
+                || low.contains("attention required");
+    }
+
+    private static String errorSnippet(String body) {
+        if (body == null) return "";
+        return body.length() > 4096 ? body.substring(0, 4096) : body;
     }
 
     // ------------------------------------------ per-account proxy
@@ -1690,7 +1725,10 @@ final class NativeQuota {
                     out.endpoints.add(chain + ":" + r.status);
                     out.finalUrl = r.finalUrl;
                     if (r.status >= 200 && r.status < 300) out.okCount++;
-                    else r.text = "";
+                    else {
+                        r.errorText = errorSnippet(r.text);
+                        r.text = "";
+                    }
                     return r;
                 }
                 conn = (HttpURLConnection)
@@ -1772,6 +1810,28 @@ final class NativeQuota {
                         }
                     }
                     r.text = sb.toString();
+                } else {
+                    // Capped error-body snippet for WAF/proxy
+                    // classification (isProxyOrWafHtmlError);
+                    // text stays empty on non-2xx as before.
+                    try {
+                        InputStream err = conn.getErrorStream();
+                        if (err != null) {
+                            StringBuilder sb = new StringBuilder();
+                            try (BufferedReader br = new BufferedReader(
+                                    new InputStreamReader(err,
+                                            StandardCharsets.UTF_8))) {
+                                char[] buf = new char[1024];
+                                int n;
+                                while (sb.length() < 4096
+                                        && (n = br.read(buf)) > 0) {
+                                    sb.append(buf, 0, Math.min(n,
+                                            4096 - sb.length()));
+                                }
+                            }
+                            r.errorText = sb.toString();
+                        }
+                    } catch (Exception ignored) { }
                 }
                 return r;
             } catch (Exception e) {
@@ -1904,11 +1964,24 @@ final class NativeQuota {
         Map<String, String> json = harkHeaders();
         Response session = request(out, origin + "/api/auth/get-session",
                 "GET", cookie, ua, json, null, null, proxy);
+        // 407 = proxy-auth failure (fail-closed, never "未登录").
+        // A WAF/proxy HTML 403 is a network/risk-control block, not
+        // a logout: fall through to billing, which gets its own
+        // verdict (JSON 403 there still means NeedsAuth).
+        if (session.status == 407) {
+            out.proxyFailed = true;
+            out.detail = "代理认证失败（HTTP 407），已阻止直连";
+            return;
+        }
         // Strict top-level user/session object (叠号 check_session):
         // "null" / {"user":null} / quoted "user" text = no login.
         // 叠号 protocol_hark: 401/403 on get-session or billing =
-        // NeedsAuth (Muse keeps the 403 fall-through, see fetchMuse).
-        if (isUnauth(session.status) || session.status == 403
+        // NeedsAuth (Muse keeps the 403 fall-through, see fetchMuse),
+        // except a WAF/proxy HTML 403 (see above).
+        if (isUnauth(session.status)
+                || (session.status == 403
+                        && !isProxyOrWafHtmlError(
+                                session.status, session.errorText))
                 || (session.status >= 200 && session.status < 300
                         && !harkSessionLoggedIn(session.text))) {
             out.unauthenticated = true;
@@ -1917,6 +1990,18 @@ final class NativeQuota {
         }
         Response billing = request(out, origin + "/api/billing/summary",
                 "GET", cookie, ua, json, null, null, proxy);
+        if (billing.status == 407) {
+            out.proxyFailed = true;
+            out.detail = "代理认证失败（HTTP 407），已阻止直连";
+            return;
+        }
+        if (isProxyOrWafHtmlError(billing.status, billing.errorText)) {
+            // Network/proxy failure shape: empty label, NOT
+            // unauthenticated — caller may still probe the page.
+            out.detail = "原生接口被代理/风控拦截（HTTP "
+                    + billing.status + "），非未登录";
+            return;
+        }
         if (isUnauth(billing.status) || billing.status == 403) {
             out.unauthenticated = true;
             out.detail = "原生接口未登录";
@@ -1952,10 +2037,21 @@ final class NativeQuota {
             noteActionResult(actionId, "");
             return "";
         }
+        if (res.status == 407) {
+            // Proxy-auth failure: fail-closed, not a stale id and
+            // not a logout; the cached id stays valid.
+            out.proxyFailed = true;
+            out.detail = "代理认证失败（HTTP 407），已阻止直连";
+            return "";
+        }
         String label = res.status >= 200 && res.status < 300
                 ? parseMuseSubscriptionRsc(res.text) : "";
-        // Cache only on verified success; failure invalidates cache.
-        noteActionResult(actionId, label);
+        // Cache only on verified success; failure invalidates
+        // cache — except a WAF/proxy HTML 403, which says nothing
+        // about the id (network/risk-control block, not 未登录）.
+        if (!isProxyOrWafHtmlError(res.status, res.errorText)) {
+            noteActionResult(actionId, label);
+        }
         return label;
     }
 
@@ -1970,6 +2066,13 @@ final class NativeQuota {
         jsonHeaders.put("Content-Type", "application/json");
         Response auth = request(out, origin + "/api/auth/check", "POST",
                 cookie, ua, jsonHeaders, "{}", null, proxy);
+        if (auth.status == 407) {
+            out.proxyFailed = true;
+            out.detail = "代理认证失败（HTTP 407），已阻止直连";
+            return;
+        }
+        // A WAF/proxy HTML 403 here is not 未登录 either: it falls
+        // through with other 403s to the action POST verdict.
         if (isUnauth(auth.status)
                 || (auth.status >= 200 && auth.status < 300
                         && !museAuthOk(auth.text))) {
@@ -1985,17 +2088,29 @@ final class NativeQuota {
                 ? discoveredActionId : DEFAULT_MUSE_SUB_ACTION_ID;
         out.actionFound = true;
         out.label = postMuseSubAction(out, cookie, ua, actionId, proxy);
-        if (!out.label.isEmpty() || out.unauthenticated) {
-            out.detail = out.label.isEmpty()
-                    ? "原生接口未登录" : "原生接口（Cookie 直连）";
+        if (!out.label.isEmpty() || out.unauthenticated
+                || out.proxyFailed) {
+            if (!out.proxyFailed) {
+                out.detail = out.label.isEmpty()
+                        ? "原生接口未登录" : "原生接口（Cookie 直连）";
+            }
             return;
         }
         Map<String, String> html = museHeaders();
         Response home = request(out, origin + "/", "GET", cookie, ua,
                 html, null, null, proxy);
+        if (home.status == 407) {
+            out.proxyFailed = true;
+            out.detail = "代理认证失败（HTTP 407），已阻止直连";
+            return;
+        }
         if (home.text.isEmpty()) {
-            out.detail = "原生接口未取到首页（action "
-                    + out.actionStatus + "）";
+            out.detail = isProxyOrWafHtmlError(
+                    home.status, home.errorText)
+                    ? "原生接口被代理/风控拦截（HTTP " + home.status
+                            + "），非未登录"
+                    : "原生接口未取到首页（action "
+                            + out.actionStatus + "）";
             return;
         }
         List<String> chunks =
@@ -2057,12 +2172,15 @@ final class NativeQuota {
             // this POST returns a verified quota label.
             out.label = postMuseSubAction(
                     out, cookie, ua, candidate, proxy);
-            if (!out.label.isEmpty() || out.unauthenticated) break;
+            if (!out.label.isEmpty() || out.unauthenticated
+                    || out.proxyFailed) break;
         }
-        out.detail = out.label.isEmpty()
-                ? (out.unauthenticated ? "原生接口未登录"
-                        : "原生接口无额度信号（action "
-                                + out.actionStatus + "）")
-                : "原生接口（Cookie 直连）";
+        if (!out.proxyFailed) {
+            out.detail = out.label.isEmpty()
+                    ? (out.unauthenticated ? "原生接口未登录"
+                            : "原生接口无额度信号（action "
+                                    + out.actionStatus + "）")
+                    : "原生接口（Cookie 直连）";
+        }
     }
 }

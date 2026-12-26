@@ -140,3 +140,24 @@ export function stripForbiddenImportedSettings(
   for (const key of IMPORT_FORBIDDEN_SETTING_KEYS) delete out[key];
   return out;
 }
+
+/**
+ * Avatar URL from untrusted input (叠号 v0.9.14
+ * sanitize_custom_avatar_url, rewritten): https link ≤512 chars
+ * with no whitespace, or an inline data:image (png/jpeg/webp/gif
+ * base64) ≤260KB. Anything else (http, javascript:, oversized
+ * data:) is dropped instead of persisted/rendered.
+ */
+export function sanitizeAvatarUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  if (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(value)) {
+    return value.length <= 260 * 1024 ? value : undefined;
+  }
+  if (value.length > 512 || /\s/.test(value)) return undefined;
+  try {
+    const u = new URL(value);
+    return u.protocol === 'https:' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}

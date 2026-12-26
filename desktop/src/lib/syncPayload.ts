@@ -969,3 +969,33 @@ export function friendlySyncError(input: {
   return '连不上 NAS。怎么办：确认地址没填错、NAS 开机且 AI Pro 同步应用在运行，'
     + '本机与 NAS 在同一网络（外网需先连 VPN 或 FN Connect），再试一次。';
 }
+
+/**
+ * Ancestor directory URLs of a WebDAV file URL, shallow to deep
+ * (叠号 v0.9.15 sync_bundle::webdav_ancestor_dir_urls, rewritten).
+ * A leading dav/webdav segment is the server root (e.g. Jianguoyun
+ * /dav/) and is never MKCOL'd. Empty when the file sits at root.
+ */
+export function webdavAncestorDirUrls(fullUrl: string): string[] {
+  let parsed: URL;
+  try {
+    parsed = new URL(fullUrl);
+  } catch {
+    return [];
+  }
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  if (segments.length <= 1) return [];
+  const dirSegments = segments.slice(0, -1);
+  const out: string[] = [];
+  let acc = '';
+  dirSegments.forEach((seg, idx) => {
+    acc += `/${seg}`;
+    if (idx === 0 && /^(dav|webdav)$/i.test(seg)) return;
+    const dir = new URL(parsed.toString());
+    dir.pathname = `${acc}/`;
+    dir.search = '';
+    dir.hash = '';
+    out.push(dir.toString());
+  });
+  return out;
+}

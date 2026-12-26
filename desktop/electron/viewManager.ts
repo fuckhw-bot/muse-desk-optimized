@@ -3997,6 +3997,24 @@ export class ViewManager {
       const allowed = this.allowedCookieDomains(account);
       const ses = session.fromPartition(this.getPartition(account.id));
       const nowSec = Math.floor(Date.now() / 1000);
+      // Identical-cookie guard (叠号 v0.9.15 cloud_sync): when the
+      // incoming session is byte-identical to what this device
+      // already has, skip the write and the page reload entirely.
+      if (!force && meta?.hash) {
+        const incoming = syncSession.cookies
+          .filter((c) => cookieDomainAllowed(c.domain, allowed))
+          .filter((c) => !c.expires || c.expires > nowSec)
+          .map((c) => ({
+            ...c,
+            domain: c.domain.toLowerCase(),
+            path: c.path || '/',
+          }));
+        if (incoming.length > 0
+            && this.sessionHash(incoming) === meta.hash) {
+          skipped += 1;
+          continue;
+        }
+      }
       let count = 0;
       this.applyingSessions.add(account.id);
       try {
@@ -4034,7 +4052,18 @@ export class ViewManager {
           }, { touch: false });
           await this.applySyncedLocalStorage(account, syncSession);
           const tab = this.getActiveTab(account.id);
-          if (tab && !tab.view.webContents.isDestroyed()) {
+          const rtBefore = this.runtime.get(account.id);
+          // Authenticated live view guard (叠号 v0.9.15): a sync
+          // must not reload a page that is already logged in —
+          // that interrupts whatever the user is doing and can
+          // look like a logout. Only (re)load when the live page
+          // was not authenticated.
+          const wasAuthenticated = Boolean(
+            tab?.hadAuthenticatedPage
+            && rtBefore && !rtBefore.needsLogin && !rtBefore.authExpired
+          );
+          if (tab && !tab.view.webContents.isDestroyed()
+              && !wasAuthenticated) {
             tab.hadAuthenticatedPage = false;
             void tab.view.webContents.loadURL(normalizeUrl(account.url)).catch(() => { /* did-fail-load shows error UI */ });
           }

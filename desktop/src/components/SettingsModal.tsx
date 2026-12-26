@@ -124,6 +124,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [poolBusy, setPoolBusy] = useState('');
   const [poolResults, setPoolResults] = useState<Record<string, ProxyTestResult>>({});
   const [onlyEmptyProxy, setOnlyEmptyProxy] = useState(true);
+  const [singleNodeUrl, setSingleNodeUrl] = useState('');
   const [quotaRefreshing, setQuotaRefreshing] = useState<Record<string, boolean>>({});
   const [healthChecking, setHealthChecking] = useState(false);
   // Extension channel: browser bridge + IM channel config (local only).
@@ -1655,6 +1656,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               或拉取 Clash 订阅。vmess/vless/ss/trojan 等协议桌面端无客户端，会被计为不支持并跳过——
               这类节点请先在 Clash 等本地客户端里转成 http/socks 端口再填。
             </p>
+            <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+              多号可共用同一节点，固定节点更稳：账号长期固定在同一个节点上，
+              出口不漂移，比频繁换节点更不容易触发平台风控。
+            </p>
+            <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer">
+              <div>
+                <div className="text-[14px] text-[var(--wf-ink)]">同代理配置多号告警</div>
+                <div className="text-[12px] leading-relaxed text-[var(--wf-tertiary)] mt-1">
+                  同一平台有 4 个及以上账号共用同一代理配置（未设置代理的按系统/全局计）时，
+                  在账号列表顶部提醒；仅本机生效，不随同步到其他设备
+                </div>
+              </div>
+              <input
+                type="checkbox" aria-label="同代理配置多号告警"
+                checked={settings.sharedIpWarningEnabled !== false}
+                onChange={(e) => void onUpdateSettings({ sharedIpWarningEnabled: e.target.checked })}
+                className="w-4 h-4 shrink-0 accent-[var(--wf-accent)]"
+              />
+            </label>
             <textarea value={poolText} onChange={(e) => { setPoolText(e.target.value); setPoolResults({}); }}
               rows={5} spellCheck={false} placeholder={'http://127.0.0.1:7890\nsocks5://user:pass@1.2.3.4:1080'}
               aria-label="代理列表"
@@ -1751,6 +1771,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }}
                       className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-primary)] hover:bg-[var(--wf-primary-hover)] text-white text-[13px] font-medium disabled:opacity-50">
                       {poolBusy === 'assign' ? '分配中…' : '轮流分配到账号'}
+                    </button>
+                  </div>
+                  <p className="text-[12px] leading-relaxed text-[var(--wf-tertiary)]">
+                    轮流分配的风险：节点本身若是轮换出口，账号的出口 IP 会漂移，
+                    登录地频繁变化更容易触发验证；能固定节点时优先固定。
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <select
+                      aria-label="批量指定节点"
+                      value={parsed.proxies.some((p) => p.url === singleNodeUrl)
+                        ? singleNodeUrl
+                        : (parsed.proxies[0]?.url ?? '')}
+                      onChange={(e) => setSingleNodeUrl(e.target.value)}
+                      className="h-10 px-3.5 rounded-xl bg-[var(--wf-well)] text-[13px] text-[var(--wf-ink)] outline-none max-w-[320px]">
+                      {parsed.proxies.map((proxy) => (
+                        <option key={proxy.url} value={proxy.url}>
+                          {proxy.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="button"
+                      disabled={parsed.proxies.length === 0 || poolBusy !== '' || (accounts ?? []).length === 0}
+                      onClick={async () => {
+                        const node = parsed.proxies.some((p) => p.url === singleNodeUrl)
+                          ? singleNodeUrl
+                          : parsed.proxies[0]?.url;
+                        if (!node) return;
+                        const targets = accounts ?? [];
+                        if (!window.confirm(
+                          `把全部 ${targets.length} 个账号的代理都指定为同一节点？已单独设置代理的账号也会被覆盖。`
+                        )) return;
+                        setPoolBusy('single');
+                        try {
+                          for (const a of targets) {
+                            await window.museDesk.updateAccount(a.id, { proxyUrl: node });
+                          }
+                          setFeedback(`已把同一节点指定给全部 ${targets.length} 个账号`);
+                        } finally { setPoolBusy(''); }
+                      }}
+                      className="wf-press h-10 px-4 rounded-full shrink-0 bg-[var(--wf-well)] hover:bg-[var(--wf-well-hover)] text-[13px] font-medium text-[var(--wf-ink)] disabled:opacity-50">
+                      {poolBusy === 'single' ? '指定中…' : '批量指定同一节点（全部账号）'}
                     </button>
                   </div>
                 </div>

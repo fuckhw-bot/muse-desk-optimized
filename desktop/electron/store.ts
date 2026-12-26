@@ -14,7 +14,7 @@ import {
 import { mergeSyncPayload, type SyncAccount, type SyncPayload } from '../src/lib/syncPayload';
 import {
   IMPORT_CAPS, capString, clampZoom, dedupeById, sanitizeAccountUrl,
-  sanitizeColor, stripForbiddenImportedSettings,
+  sanitizeAvatarUrl, sanitizeColor, stripForbiddenImportedSettings,
 } from '../src/lib/sanitize.ts';
 import type { MaamMappedImport } from './maamImport';
 import type {
@@ -853,7 +853,7 @@ export class ConfigStore {
           typeof item.avatarText === 'string' && item.avatarText
             ? item.avatarText.slice(0, 2)
             : String(idx + 1),
-        avatarUrl: typeof item.avatarUrl === 'string' ? item.avatarUrl : undefined,
+        avatarUrl: sanitizeAvatarUrl(item.avatarUrl),
         accentHexLight:
           typeof item.accentHexLight === 'string' ? item.accentHexLight : undefined,
         accentHexDark:

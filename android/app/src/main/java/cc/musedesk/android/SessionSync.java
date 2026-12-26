@@ -184,6 +184,47 @@ final class SessionSync {
         return PLAN_NONE;
     }
 
+    /**
+     * Ancestor collection URLs of a WebDAV file URL, shallowest
+     * first, for level-by-level MKCOL before a PUT retry （叠号
+     * v0.9.14/15: PUT 404/405/409 usually means a parent chain
+     * does not exist yet; creating only the direct parent fails
+     * when grandparents are missing too). A leading dav/webdav
+     * segment is the server's WebDAV root mount, not a creatable
+     * collection, so that level is skipped (deeper levels keep
+     * it in their URL). Encoded segments pass through verbatim.
+     * Root-level file / unparseable URL = empty list.
+     */
+    static List<String> webdavAncestorDirs(String fileUrl) {
+        List<String> out = new ArrayList<>();
+        if (fileUrl == null) return out;
+        String url = fileUrl.trim();
+        int schemeEnd = url.indexOf("://");
+        if (schemeEnd < 0) return out;
+        int pathStart = url.indexOf('/', schemeEnd + 3);
+        if (pathStart < 0) return out;
+        String origin = url.substring(0, pathStart);
+        String path = url.substring(pathStart);
+        int query = path.indexOf('?');
+        if (query >= 0) path = path.substring(0, query);
+        int hash = path.indexOf('#');
+        if (hash >= 0) path = path.substring(0, hash);
+        String[] segments = path.split("/");
+        // segments[0] is "" (leading slash); last segment is the
+        // file name, never a collection to create.
+        StringBuilder cur = new StringBuilder(origin);
+        for (int i = 1; i < segments.length - 1; i++) {
+            if (segments[i].isEmpty()) continue;
+            cur.append('/').append(segments[i]);
+            if (i == 1 && (segments[i].equalsIgnoreCase("dav")
+                    || segments[i].equalsIgnoreCase("webdav"))) {
+                continue;
+            }
+            out.add(cur.toString() + "/");
+        }
+        return out;
+    }
+
     /** Parse a CookieManager.getCookie() header into name -> value. */
     static Map<String, String> parseCookiePairs(String header) {
         Map<String, String> out = new LinkedHashMap<>();

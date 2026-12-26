@@ -103,3 +103,50 @@ export function classifyMediaUrl(rawUrl: string): MediaUrlKind {
   if (/imagex|byteimg|image_skill/.test(hostPath)) return 'image';
   return 'file';
 }
+
+/**
+ * Attachment kind from bytes alone (叠号 v0.9.15 doc_extract
+ * sniff_mime_from_bytes, rewritten + pptx which upstream missed):
+ * a renamed or octet-stream document still routes correctly, and
+ * a fake ".pdf" that is really Markdown extracts as text instead
+ * of failing PDF parsing. Declaration is only a fallback.
+ */
+export type AttachmentKind =
+  | 'docx' | 'xlsx' | 'pptx' | 'ods' | 'pdf'
+  | 'image' | 'audio' | 'video' | 'zip' | 'text' | 'svg' | 'unknown';
+
+export function sniffAttachmentKind(bytes: Uint8Array): AttachmentKind {
+  if (!bytes || !bytes.length) return 'unknown';
+  const media = sniffMediaMime(bytes);
+  if (media === 'application/pdf') return 'pdf';
+  if (media?.startsWith('image/')) return 'image';
+  if (media?.startsWith('audio/')) return 'audio';
+  if (media?.startsWith('video/')) return 'video';
+  if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04])) {
+    // ZIP container: OOXML/ODF member names sit in local headers.
+    const head = ascii(bytes, 0, Math.min(bytes.length, 262144));
+    if (head.includes('word/document.xml') || head.includes('word/')) return 'docx';
+    if (head.includes('xl/workbook.xml') || head.includes('xl/worksheets/')) return 'xlsx';
+    if (head.includes('ppt/presentation.xml') || head.includes('ppt/slides/')) return 'pptx';
+    if (head.includes('application/vnd.oasis.opendocument')) return 'ods';
+    return 'zip';
+  }
+  // UTF-16 text with BOM.
+  if (startsWith(bytes, [0xff, 0xfe]) || startsWith(bytes, [0xfe, 0xff])) {
+    return 'text';
+  }
+  const sample = bytes.subarray(0, Math.min(bytes.length, 4096));
+  let control = 0;
+  for (const b of sample) {
+    if (b === 0) return 'unknown';
+    if (b < 0x09 || (b > 0x0d && b < 0x20)) control += 1;
+  }
+  if (control / sample.length > 0.05) return 'unknown';
+  const headText = new TextDecoder('utf-8', { fatal: false })
+    .decode(sample).trimStart().toLowerCase();
+  if (headText.startsWith('<svg')
+      || (headText.startsWith('<?xml') && headText.includes('<svg'))) {
+    return 'svg';
+  }
+  return 'text';
+}

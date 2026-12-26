@@ -514,6 +514,11 @@ export interface AppSettings {
   /** 协议直连 master gate for the background sweep (mirrored from
    *  shell prefs; manual refresh unaffected). Device-local. */
   protocolDirectEnabled?: boolean;
+  /** 同代理配置多号告警 (叠号 v0.9.14/15): warn in the sidebar when
+   *  >=4 accounts of one platform share the same proxy configuration
+   *  (empty proxyUrl counts as 系统/全局）. Default on (undefined = on);
+   *  device-local: not in the syncPayload whitelist, never synced. */
+  sharedIpWarningEnabled?: boolean;
 }
 
 export interface SyncResult {

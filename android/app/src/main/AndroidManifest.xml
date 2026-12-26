@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.musedesk.android" android:versionCode="20509" android:versionName="2.5.9">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cc.musedesk.android" android:versionCode="20600" android:versionName="2.6.0">
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Android 16 local-network access (LAN NAS / local services);
          unknown on older releases, which ignore it. No maxSdkVersion:
@@ -27,7 +27,9 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <!-- Cleartext allowed only so user-configured LAN NAS WebDAV/service (http://host:5005/18787) works; WebView mixed content stays blocked except Gemini compat mode. -->
+    <!-- Cleartext allowed only so user-configured LAN NAS WebDAV/service (http://host:5005/18787) works; WebView mixed content stays blocked except Gemini compat mode.
+         largeHeap: many live account WebViews (group chat) OOM-crash
+         on the default heap cap （叠号 v0.9.15 same fix). -->
     <application
         android:name=".AiProApplication"
         android:label="AI Pro"
@@ -35,6 +37,7 @@
         android:roundIcon="@mipmap/aipro_launcher_round"
         android:theme="@style/Theme.MuseDesk"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:usesCleartextTraffic="true">
         <!-- windowSoftInputMode=adjustResize: pre-API-30 keyboard
              handling. On API 30+ MainActivity is edge-to-edge

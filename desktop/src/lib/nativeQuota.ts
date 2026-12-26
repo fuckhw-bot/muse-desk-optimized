@@ -827,9 +827,14 @@ async function request(
       loginRedirect ? `${path}:login` : `${path}:${res.status}`
     );
     if (loginRedirect) return { status: res.status, text: '', loginRedirect };
+    // 403/407 bodies are read (bounded) so a proxy/WAF HTML
+    // challenge can be told apart from a JSON auth rejection
+    // (叠号 v0.9.15 is_proxy_or_waf_html_error, narrowed).
     const text = res.status >= 200 && res.status < 300
       ? (await res.text()).slice(0, 2_000_000)
-      : '';
+      : (res.status === 403 || res.status === 407)
+        ? (await res.text().catch(() => '')).slice(0, 8192)
+        : '';
     return { status: res.status, text, loginRedirect: false };
   })();
   // The loser of the race must not surface as unhandled rejection.
@@ -858,7 +863,31 @@ function safePath(url: string): string {
   }
 }
 
-const isUnauth = (status: number) => status === 401 || status === 403;
+/**
+ * Proxy/WAF HTML error (叠号 v0.9.15 protocol_client, narrowed to
+ * HTML/challenge markers only — upstream also counted every 5xx
+ * and any 403 mentioning "proxy", which is too broad here): a 403
+ * whose body is an HTML challenge page is a proxy/risk-control
+ * block, not proof the session logged out. JSON 403s stay auth
+ * rejections. Error classification only; no quota change.
+ */
+export function isProxyOrWafHtmlError(status: number, body: string): boolean {
+  if (status === 407) return true;
+  if (status !== 403) return false;
+  const trimmed = (body || '').trimStart();
+  if (!trimmed) return false;
+  const low = trimmed.toLowerCase();
+  return trimmed.startsWith('<')
+    || low.includes('<!doctype html')
+    || low.includes('<html')
+    || low.includes('just a moment')
+    || low.includes('cloudflare')
+    || low.includes('attention required');
+}
+
+const isUnauth = (res: NativeResponse) =>
+  res.status === 401
+  || (res.status === 403 && !isProxyOrWafHtmlError(res.status, res.text));
 
 /** Strict JSON object parse; null for arrays/scalars/garbage. */
 function parseJsonObject(text: string): Record<string, unknown> | null {
@@ -1040,7 +1069,7 @@ async function fetchHarkQuota(ctx: Ctx): Promise<NativeQuotaResult> {
     headers: harkHeaders(),
   });
   // Strict: 200 must carry a non-null user/session object.
-  if (session.loginRedirect || isUnauth(session.status)
+  if (session.loginRedirect || isUnauth(session)
       || (session.status === 200
         && sessionVerdict('hark', session.text) === 'out')) {
     return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
@@ -1048,7 +1077,7 @@ async function fetchHarkQuota(ctx: Ctx): Promise<NativeQuotaResult> {
   const billing = await request(ctx, `${origin}/api/billing/summary`, {
     headers: harkHeaders(),
   });
-  if (billing.loginRedirect || isUnauth(billing.status)) {
+  if (billing.loginRedirect || isUnauth(billing)) {
     return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
   }
   const label = billing.text ? parseHarkBillingSummary(billing.text) : null;
@@ -1080,7 +1109,7 @@ async function fetchChatGptQuota(ctx: Ctx): Promise<NativeQuotaResult> {
   const session = await request(ctx, `${origin}/api/auth/session`, {
     headers: { Accept: 'application/json' },
   });
-  if (session.loginRedirect || isUnauth(session.status)
+  if (session.loginRedirect || isUnauth(session)
       || (session.status === 200
         && sessionVerdict('chatgpt', session.text) === 'out')) {
     return done(ctx, null, { unauthenticated: true, detail: '原生接口未登录' });
@@ -1100,7 +1129,7 @@ async function fetchChatGptQuota(ctx: Ctx): Promise<NativeQuotaResult> {
       },
       ...(cand.body ? { body: cand.body } : {}),
     });
-    if (res.loginRedirect || isUnauth(res.status)) {
+    if (res.loginRedirect || isUnauth(res)) {
       sawUnauth = true;
       continue;
     }

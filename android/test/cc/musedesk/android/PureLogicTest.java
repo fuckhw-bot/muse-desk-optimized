@@ -1727,6 +1727,144 @@ public class PureLogicTest {
                 "application/pdf");
         check("sniff unknown", DownloadFiles.sniffMime(
                 new byte[]{1, 2, 3, 4}), null);
+        check("sniff mp3 id3", DownloadFiles.sniffMime(
+                "ID3....".getBytes(StandardCharsets.US_ASCII)),
+                "audio/mpeg");
+
+        // 叠号 v0.9.15 WAF/proxy HTML error classification
+        check("waf 403 doctype", NativeQuota.isProxyOrWafHtmlError(
+                403, "<!DOCTYPE html><html><title>Just a moment..."
+                        + "</title></html>"), true);
+        check("waf 403 html tag", NativeQuota.isProxyOrWafHtmlError(
+                403, "  <html>blocked</html>"), true);
+        check("waf 403 cloudflare text",
+                NativeQuota.isProxyOrWafHtmlError(
+                        403, "Attention Required! | Cloudflare"), true);
+        check("waf 403 json not waf", NativeQuota.isProxyOrWafHtmlError(
+                403, "{\"error\":\"unauthorized\"}"), false);
+        check("waf 403 json cloudflare word not waf",
+                NativeQuota.isProxyOrWafHtmlError(
+                        403, "{\"error\":\"cloudflare\"}"), false);
+        check("waf 403 empty not waf",
+                NativeQuota.isProxyOrWafHtmlError(403, ""), false);
+        check("waf 401 html not waf", NativeQuota.isProxyOrWafHtmlError(
+                401, "<html>login</html>"), false);
+        check("waf 407 proxy auth", NativeQuota.isProxyOrWafHtmlError(
+                407, ""), true);
+        check("waf 200 html not waf", NativeQuota.isProxyOrWafHtmlError(
+                200, "<html>ok</html>"), false);
+
+        // Auto-approve review prompt words （需要审核 / needs review;
+        // bare "preview" must not count as review)
+        String approveScript = AutoApprove.script(true);
+        check("autoapprove needs-review zh",
+                approveScript.contains("需要审核"), true);
+        check("autoapprove needs review en",
+                approveScript.contains("needs\\s+review"), true);
+        check("autoapprove preview not review",
+                approveScript.contains("preview"), false);
+
+        // 叠号 v0.9.14/15 WebDAV ancestor MKCOL chain
+        check("webdav ancestors dav root skipped",
+                SessionSync.webdavAncestorDirs(
+                        "http://nas:5005/dav/home/ai-pro/"
+                                + "ai-pro-sync.enc.json").toString(),
+                "[http://nas:5005/dav/home/, "
+                        + "http://nas:5005/dav/home/ai-pro/]");
+        check("webdav ancestors webdav root skipped",
+                SessionSync.webdavAncestorDirs(
+                        "https://nas:5006/webdav/a/b/file.json")
+                        .toString(),
+                "[https://nas:5006/webdav/a/, "
+                        + "https://nas:5006/webdav/a/b/]");
+        check("webdav ancestors plain",
+                SessionSync.webdavAncestorDirs(
+                        "http://nas/ai-pro/file.json").toString(),
+                "[http://nas/ai-pro/]");
+        check("webdav ancestors root file",
+                SessionSync.webdavAncestorDirs(
+                        "http://nas/file.json").toString(), "[]");
+        check("webdav ancestors encoded kept",
+                SessionSync.webdavAncestorDirs(
+                        "http://nas/dav/%E5%90%8C%E6%AD%A5/x/file.json")
+                        .toString(),
+                "[http://nas/dav/%E5%90%8C%E6%AD%A5/, "
+                        + "http://nas/dav/%E5%90%8C%E6%AD%A5/x/]");
+
+        // 叠号 v0.9.15 attachment byte sniffing + DocExtract routing
+        check("attach kind png", DownloadFiles.sniffAttachmentKind(
+                new byte[]{(byte) 0x89, 'P', 'N', 'G', 13, 10}),
+                "image");
+        check("attach kind mp3", DownloadFiles.sniffAttachmentKind(
+                "ID3....".getBytes(StandardCharsets.US_ASCII)),
+                "audio");
+        check("attach kind mp4", DownloadFiles.sniffAttachmentKind(
+                new byte[]{0, 0, 0, 24, 'f', 't', 'y', 'p',
+                        'i', 's', 'o', 'm'}), "video");
+        check("attach kind generic zip",
+                DownloadFiles.sniffAttachmentKind(zipOf(
+                        new String[][]{{"a.txt", "hi"}})), "zip");
+        check("attach kind docx", DownloadFiles.sniffAttachmentKind(
+                zipOf(new String[][]{
+                        {"word/document.xml", docxXml}})), "docx");
+        check("attach kind pptx", DownloadFiles.sniffAttachmentKind(
+                zipOf(new String[][]{{"ppt/presentation.xml",
+                        "<p:presentation/>"}})), "pptx");
+        check("attach kind ods", DownloadFiles.sniffAttachmentKind(
+                zipOf(new String[][]{
+                        {"mimetype", "application/vnd.oasis."
+                                + "opendocument.spreadsheet"},
+                        {"content.xml", "<x/>"}})), "ods");
+        check("attach kind text", DownloadFiles.sniffAttachmentKind(
+                "# 标题\n正文".getBytes(StandardCharsets.UTF_8)),
+                "text");
+        check("attach kind svg", DownloadFiles.sniffAttachmentKind(
+                "<svg xmlns=\"x\"><text>hi</text></svg>"
+                        .getBytes(StandardCharsets.UTF_8)), "svg");
+        check("attach kind binary unknown",
+                DownloadFiles.sniffAttachmentKind(
+                        new byte[]{1, 2, 0, 4, 5}), "unknown");
+        String renamedDocx = DocExtract.extract("download.bin",
+                "application/octet-stream",
+                zipOf(new String[][]{{"word/document.xml", docxXml}}));
+        check("doc renamed docx extracts",
+                renamedDocx != null
+                        && renamedDocx.contains("第一段正文"), true);
+        check("doc fake pdf is text", DocExtract.extract("a.pdf",
+                "application/pdf",
+                "# 真标题\n正文内容".getBytes(StandardCharsets.UTF_8)),
+                "# 真标题\n正文内容");
+        check("doc png named pdf null", DocExtract.extract("a.pdf",
+                "application/pdf",
+                new byte[]{(byte) 0x89, 'P', 'N', 'G', 13, 10,
+                        26, 10, 0, 0, 0, 13}), null);
+        check("doc generic zip named docx null",
+                DocExtract.extract("a.docx", "", zipOf(
+                        new String[][]{{"a.txt", "hi"}})), null);
+        String svgText = DocExtract.extract("a.svg", "image/svg+xml",
+                "<svg xmlns=\"x\"><text>你好世界</text></svg>"
+                        .getBytes(StandardCharsets.UTF_8));
+        check("doc svg extracts",
+                svgText != null && svgText.contains("你好世界"), true);
+        String pptxText = DocExtract.extract("slides.bin",
+                "application/octet-stream", zipOf(new String[][]{
+                        {"ppt/presentation.xml", "<p:presentation/>"},
+                        {"ppt/slides/slide1.xml",
+                                "<p:sld><a:p><a:r><a:t>第一页标题</a:t>"
+                                        + "</a:r></a:p></p:sld>"}}));
+        check("doc renamed pptx extracts",
+                pptxText != null && pptxText.contains("第一页标题"),
+                true);
+        String odsText = DocExtract.extract("sheet.bin",
+                "application/octet-stream", zipOf(new String[][]{
+                        {"mimetype", "application/vnd.oasis."
+                                + "opendocument.spreadsheet"},
+                        {"content.xml", "<table-row><table-cell>"
+                                + "<p>甲</p></table-cell><table-cell>"
+                                + "<p>乙</p></table-cell></table-row>"}}));
+        check("doc renamed ods extracts",
+                odsText != null && odsText.contains("| 甲 | 乙 |"),
+                true);
 
         System.out.println("ALL PASS");
     }

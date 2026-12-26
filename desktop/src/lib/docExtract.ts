@@ -12,6 +12,8 @@
  * extracted text is only injected into the accounts the user picked.
  */
 
+import { sniffAttachmentKind } from './mediaSniff.ts';
+
 export const DOC_MAX_BYTES = 50 * 1024 * 1024;
 export const DOC_MAX_CHARS_PER_DOC = 36_000;
 export const DOC_MAX_CHARS_TOTAL = 60_000;
@@ -526,9 +528,26 @@ export async function extractDocumentText(
   if (!bytes.length || bytes.length > DOC_MAX_BYTES) return null;
   const ext = docExt(name);
   const m = mime.trim().toLowerCase();
+  // Route by sniffed bytes first (叠号 v0.9.15 doc_extract):
+  // renamed/octet-stream docs extract, fake PDFs that are really
+  // text extract as text, real media/generic ZIPs are not forced
+  // through a document parser. Declaration is the fallback.
+  const sniffed = sniffAttachmentKind(bytes);
   let raw: string | null = null;
   try {
-    if (ext === 'docx' || m.includes('wordprocessingml')) raw = await extractDocx(bytes);
+    if (sniffed === 'image' || sniffed === 'audio'
+        || sniffed === 'video' || sniffed === 'zip') return null;
+    else if (sniffed === 'docx') raw = await extractDocx(bytes);
+    else if (sniffed === 'xlsx') raw = await extractXlsx(bytes);
+    else if (sniffed === 'pptx') raw = await extractPptx(bytes);
+    else if (sniffed === 'ods') raw = await extractOds(bytes);
+    else if (sniffed === 'pdf') raw = await extractPdf(bytes);
+    else if (sniffed === 'text' || sniffed === 'svg') {
+      const plain = decodePlain(bytes);
+      raw = sniffed === 'svg' || ext === 'html' || ext === 'htm'
+        || m === 'text/html' ? htmlToText(plain) : plain;
+    }
+    else if (ext === 'docx' || m.includes('wordprocessingml')) raw = await extractDocx(bytes);
     else if (ext === 'xlsx' || m.includes('spreadsheetml')) raw = await extractXlsx(bytes);
     else if (ext === 'pptx' || m.includes('presentationml')) raw = await extractPptx(bytes);
     else if (ext === 'ods' || m.includes('opendocument.spreadsheet')) raw = await extractOds(bytes);

@@ -62,6 +62,7 @@ import {
   planAutoSync,
   syncRetryDelayMs,
   tryParseSyncPayload,
+  webdavAncestorDirUrls,
   type SyncPayload,
   type SyncStatusInfo,
 } from '../src/lib/syncPayload';
@@ -752,6 +753,14 @@ async function syncHttp(
             error: '同步地址重定向到不安全的 http，已拒绝' };
         }
         if (next.origin !== new URL(currentUrl).origin) {
+          // Body-carrying writes never follow a cross-origin
+          // redirect (叠号 v0.9.15): the encrypted sync blob must
+          // not be POSTed/PUT to a third party, credentials or not.
+          if (method === 'PUT' || method === 'MKCOL'
+              || method === 'POST') {
+            return { ok: false, status: res.status,
+              error: '同步地址重定向到其他域名，已拒绝发送同步数据' };
+          }
           currentHeaders = { ...currentHeaders };
           delete currentHeaders.Authorization;
           delete currentHeaders.authorization;
@@ -909,9 +918,25 @@ async function syncPutRemote(
       ...(ifMatchEtag ? { 'If-Match': ifMatchEtag } : {}),
     }, blob);
   }
-  return syncHttp(
-    webdavFileUrl('ai-pro-sync.enc.json'), 'PUT', webdavHeaders(), blob
-  );
+  const fileUrl = webdavFileUrl('ai-pro-sync.enc.json');
+  const first = await syncHttp(fileUrl, 'PUT', webdavHeaders(), blob);
+  if (first.ok || ![404, 405, 409].includes(first.status)) return first;
+  // Parent directory may not exist yet (叠号 v0.9.15): create every
+  // ancestor level with MKCOL (single-level failures ignored —
+  // already-exists answers 405), then retry the PUT once.
+  const dirs = webdavAncestorDirUrls(fileUrl);
+  if (!dirs.length) return first;
+  for (const dir of dirs) {
+    await syncHttp(dir, 'MKCOL', webdavHeaders(), undefined, 0);
+  }
+  const retry = await syncHttp(fileUrl, 'PUT', webdavHeaders(), blob);
+  if (!retry.ok && retry.status === 405) {
+    return { ...retry,
+      error: 'WebDAV 拒绝写入（405）：同步路径可能指向目录本身，'
+        + '或该目录不允许直接写文件。怎么办：把同步路径改到一个'
+        + '子目录（如 /ai-pro/），确认账号有写权限后重试。' };
+  }
+  return retry;
 }
 
 function thisDevice(): 'windows' | 'macos' {

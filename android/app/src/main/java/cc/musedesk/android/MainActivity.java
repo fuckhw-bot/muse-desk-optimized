@@ -161,7 +161,7 @@ public class MainActivity extends Activity {
     private static int BADGE_MUTED = Color.parseColor("#B2B2B2"); // WeChat muted （免打扰） gray
     private static int WARN_BG = Color.parseColor("#FDF0E2");
     private static int WARN_INK = Color.parseColor("#9A5B13");
-    private static final String APP_VERSION = "2.5.9";
+    private static final String APP_VERSION = "2.6.0";
 
     static final class Account {
         String id;
@@ -6580,7 +6580,15 @@ public class MainActivity extends Activity {
                     }
                 } catch (Exception ignored) { }
                 String mime = getContentResolver().getType(uri);
-                if (!DocExtract.isDocument(name, mime)) {
+                // octet-stream / undeclared types pass the gate:
+                // DocExtract routes by sniffed bytes （叠号 v0.9.15),
+                // so a renamed doc still extracts and real media
+                // comes back unextracted instead of misparsed.
+                String mimeNorm = mime == null ? ""
+                        : mime.trim().toLowerCase(Locale.ROOT);
+                if (!DocExtract.isDocument(name, mime)
+                        && !mimeNorm.isEmpty()
+                        && !mimeNorm.equals("application/octet-stream")) {
                     error = "「" + name + "」不是支持的文档格式";
                     continue;
                 }
@@ -6940,6 +6948,16 @@ public class MainActivity extends Activity {
                             + "复制的那个（带 :18787 端口），且飞牛里 AI Pro 同步应用正在运行。"
                     : "NAS 上还没有同步文件或目录不存在。怎么办：核对高级设置里的 WebDAV 路径，"
                             + "或先在另一台设备保存并同步一次。";
+        }
+        if (code == 405) {
+            return nasServiceMode()
+                    ? "NAS 同步服务拒绝了这次请求（HTTP 405）。怎么办：确认地址是 NAS "
+                            + "状态页上复制的那个（带 :18787 端口），且飞牛里 AI Pro "
+                            + "同步应用是最新版并正在运行。"
+                    : "NAS 拒绝写入同步文件（HTTP 405）。怎么办：核对高级设置里的 "
+                            + "WebDAV 路径——它应指向一个可写目录（如 /ai-pro/），"
+                            + "路径本身若已是目录或账号对该目录没有写权限都会这样；"
+                            + "确认飞牛账号对该目录有读写权限后再试。";
         }
         if (code == 409 || code == 412) {
             return "另一台设备刚刚同步过。怎么办：不用处理，稍等几秒再点一次"
@@ -8277,11 +8295,18 @@ public class MainActivity extends Activity {
                                     envelope.getBytes(StandardCharsets.UTF_8), null)
                             : webdav("PUT", fileUrl,
                                     envelope.getBytes(StandardCharsets.UTF_8), null);
-                    if (!nasServiceMode() && (code == 409 || code == 404)) {
-                        String parent = fileUrl.substring(
-                                0, fileUrl.lastIndexOf('/') + 1);
-                        try { webdav("MKCOL", parent, null, null); }
-                        catch (Exception ignored) { }
+                    if (!nasServiceMode() && (code == 404
+                            || code == 405 || code == 409)) {
+                        // Parent chain may not exist yet （叠号
+                        // v0.9.14/15): MKCOL every ancestor level
+                        // (dav/webdav root mount skipped), ignoring
+                        // per-level failures (405/409 = already
+                        // there), then retry the PUT once.
+                        for (String dir : SessionSync
+                                .webdavAncestorDirs(fileUrl)) {
+                            try { webdav("MKCOL", dir, null, null); }
+                            catch (Exception ignored) { }
+                        }
                         code = webdav("PUT", fileUrl,
                                 envelope.getBytes(StandardCharsets.UTF_8), null);
                     }

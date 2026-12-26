@@ -111,6 +111,13 @@ final class DownloadFiles {
         String head4 = new String(b, 0, 4, java.nio.charset.StandardCharsets.US_ASCII);
         if ("GIF8".equals(head4)) return "image/gif";
         if ("%PDF".equals(head4)) return "application/pdf";
+        if (head4.startsWith("ID3")
+                || ((b[0] & 0xFF) == 0xFF
+                        && ((b[1] & 0xFF) == 0xFB
+                                || (b[1] & 0xFF) == 0xF3
+                                || (b[1] & 0xFF) == 0xF2))) {
+            return "audio/mpeg";
+        }
         if (b.length >= 12 && "RIFF".equals(head4)) {
             String form = new String(b, 8, 4,
                     java.nio.charset.StandardCharsets.US_ASCII);
@@ -122,11 +129,18 @@ final class DownloadFiles {
             String brand = new String(b, 8, 4,
                     java.nio.charset.StandardCharsets.US_ASCII)
                     .toLowerCase(Locale.ROOT);
-            if (brand.startsWith("heic") || brand.startsWith("mif1")) {
+            if (brand.startsWith("heic") || brand.startsWith("heix")
+                    || brand.startsWith("hevc")
+                    || brand.startsWith("mif1")
+                    || brand.startsWith("msf1")) {
                 return "image/heic";
             }
-            if (brand.startsWith("avif")) return "image/avif";
-            if (brand.startsWith("m4a")) return "audio/mp4";
+            if (brand.startsWith("avif") || brand.startsWith("avis")) {
+                return "image/avif";
+            }
+            if (brand.startsWith("m4a") || brand.startsWith("m4b")) {
+                return "audio/mp4";
+            }
             return "video/mp4";
         }
         if ((b[0] & 0xFF) == 0x1A && (b[1] & 0xFF) == 0x45
@@ -134,6 +148,70 @@ final class DownloadFiles {
             return "video/webm";
         }
         return null;
+    }
+
+    /**
+     * Attachment kind from bytes alone （叠号 v0.9.15 doc_extract
+     * sniff_mime_from_bytes, rewritten + pptx which upstream
+     * missed): a renamed or octet-stream document still routes
+     * correctly, and a fake ".pdf" that is really Markdown
+     * extracts as text instead of failing PDF parsing.
+     * Declaration is only a fallback. Desktop parity:
+     * mediaSniff.ts sniffAttachmentKind.
+     * Returns docx/xlsx/pptx/ods/pdf/image/audio/video/zip/
+     * text/svg/unknown.
+     */
+    static String sniffAttachmentKind(byte[] b) {
+        if (b == null || b.length == 0) return "unknown";
+        String media = sniffMime(b);
+        if ("application/pdf".equals(media)) return "pdf";
+        if (media != null && media.startsWith("image/")) return "image";
+        if (media != null && media.startsWith("audio/")) return "audio";
+        if (media != null && media.startsWith("video/")) return "video";
+        if (b.length >= 4 && b[0] == 0x50 && b[1] == 0x4B
+                && b[2] == 0x03 && b[3] == 0x04) {
+            // ZIP container: OOXML/ODF member names (and the ODF
+            // mimetype content) sit in local headers.
+            String head = new String(b, 0,
+                    Math.min(b.length, 262144),
+                    java.nio.charset.StandardCharsets.US_ASCII);
+            if (head.contains("word/document.xml")) return "docx";
+            if (head.contains("xl/workbook.xml")) return "xlsx";
+            if (head.contains("ppt/presentation.xml")) return "pptx";
+            if (head.contains("application/vnd.oasis.opendocument")
+                    || (head.contains("mimetype")
+                            && head.contains("content.xml"))) {
+                return "ods";
+            }
+            return "zip";
+        }
+        // UTF-16 text with BOM.
+        if (b.length >= 2 && (((b[0] & 0xFF) == 0xFF
+                        && (b[1] & 0xFF) == 0xFE)
+                || ((b[0] & 0xFF) == 0xFE
+                        && (b[1] & 0xFF) == 0xFF))) {
+            return "text";
+        }
+        int sample = Math.min(b.length, 4096);
+        int control = 0;
+        for (int i = 0; i < sample; i++) {
+            int v = b[i] & 0xFF;
+            if (v == 0) return "unknown";
+            if (v < 0x09 || (v > 0x0D && v < 0x20)) control++;
+        }
+        if ((double) control / sample > 0.05) return "unknown";
+        String headText = new String(b, 0, sample,
+                java.nio.charset.StandardCharsets.UTF_8)
+                .trim().toLowerCase(Locale.ROOT);
+        if (headText.startsWith("\uFEFF")) {
+            headText = headText.substring(1).trim();
+        }
+        if (headText.startsWith("<svg")
+                || (headText.startsWith("<?xml")
+                        && headText.contains("<svg"))) {
+            return "svg";
+        }
+        return "text";
     }
 
     static String normalizeMime(String filename, String mime) {
